@@ -1,0 +1,11 @@
+# Scheduling exposure, not provider invoices. Standard Tavily pay-as-you-go rate.
+adaptive_reservations: true
+minimum_task_reservation: 2
+cold_model_estimate: 1.5
+historical_multiplier: 2
+reservation_step: 0.25
+search_usd_per_credit: 0.008
+search_contingency_usd: 0.5
+interrupted_contingency_fraction: 0.25
+worker_budget_fraction: 0.65
+reporting_delay_hours: 48

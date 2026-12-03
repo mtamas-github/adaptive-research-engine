@@ -1,0 +1,200 @@
+{
+  "checked_at": "2026-12-01T17:12:06.305280+00:00",
+  "request_kind": "unpaid catalogue/documentation GET only",
+  "models": {
+    "luna_low": {
+      "model": "gpt-6-luna",
+      "provider": "openai",
+      "source": "https://developers.openai.com/api/docs/models/gpt-6-luna.md",
+      "input_per_million": "0.1",
+      "output_per_million": "0.5",
+      "structured_output": true,
+      "reasoning_effort": "low",
+      "tools_note": "OpenAI tool calling depends on API family and reasoning effort; engine structured agents do not send tools"
+    },
+    "terra_medium": {
+      "model": "gpt-6.1-terra",
+      "provider": "openai",
+      "source": "https://developers.openai.com/api/docs/models/gpt-6.1-terra.md",
+      "input_per_million": "1",
+      "output_per_million": "5",
+      "structured_output": true,
+      "reasoning_effort": "medium",
+      "tools_note": "OpenAI tool calling depends on API family and reasoning effort; engine structured agents do not send tools"
+    },
+    "terra_high": {
+      "model": "gpt-6.1-terra",
+      "provider": "openai",
+      "source": "https://developers.openai.com/api/docs/models/gpt-6.1-terra.md",
+      "input_per_million": "1",
+      "output_per_million": "5",
+      "structured_output": true,
+      "reasoning_effort": "high",
+      "tools_note": "OpenAI tool calling depends on API family and reasoning effort; engine structured agents do not send tools"
+    },
+    "sol_high": {
+      "model": "gpt-6.2-sol",
+      "provider": "openai",
+      "source": "https://developers.openai.com/api/docs/models/gpt-6.2-sol.md",
+      "input_per_million": "2",
+      "output_per_million": "10",
+      "structured_output": true,
+      "reasoning_effort": "high",
+      "tools_note": "OpenAI tool calling depends on API family and reasoning effort; engine structured agents do not send tools"
+    },
+    "astra_high": {
+      "model": "gpt-6.2-astra",
+      "provider": "openai",
+      "source": "https://developers.openai.com/api/docs/models/gpt-6.2-astra.md",
+      "input_per_million": "8",
+      "output_per_million": "40",
+      "structured_output": true,
+      "reasoning_effort": "high",
+      "tools_note": "OpenAI tool calling depends on API family and reasoning effort; engine structured agents do not send tools"
+    },
+    "hydrogen_low": {
+      "model": "google/gemini-4-hydrogen",
+      "provider": "openrouter",
+      "pricing": {
+        "prompt": "0.0000015",
+        "completion": "0.0000075",
+        "image": "0.0000015",
+        "audio": "0.0000015",
+        "input_audio_cache": "0.000000075",
+        "web_search": "0.014",
+        "internal_reasoning": "0.0000075",
+        "input_cache_read": "0.000000075",
+        "input_cache_write": "0.0000000833333333333333"
+      },
+      "supported_parameters": [
+        "include_reasoning",
+        "max_tokens",
+        "reasoning",
+        "reasoning_effort",
+        "response_format",
+        "seed",
+        "stop",
+        "structured_outputs",
+        "temperature",
+        "tool_choice",
+        "tools",
+        "top_p"
+      ],
+      "reasoning": {
+        "mandatory": true,
+        "supported_efforts": [
+          "xhigh",
+          "high",
+          "medium",
+          "low"
+        ],
+        "default_effort": "medium"
+      },
+      "canonical_slug": "google/gemini-4-hydrogen-20261112",
+      "source": "https://openrouter.ai/api/v1/models"
+    },
+    "carbon_high": {
+      "model": "google/gemini-4-carbon",
+      "provider": "openrouter",
+      "pricing": {
+        "prompt": "0.000004",
+        "completion": "0.00002",
+        "image": "0.000004",
+        "audio": "0.000004",
+        "input_audio_cache": "0.0000002",
+        "web_search": "0.014",
+        "internal_reasoning": "0.00002",
+        "input_cache_read": "0.0000002",
+        "input_cache_write": "0.000000375"
+      },
+      "supported_parameters": [
+        "include_reasoning",
+        "max_tokens",
+        "reasoning",
+        "reasoning_effort",
+        "response_format",
+        "seed",
+        "stop",
+        "structured_outputs",
+        "temperature",
+        "tool_choice",
+        "tools",
+        "top_p"
+      ],
+      "reasoning": {
+        "mandatory": true,
+        "supported_efforts": [
+          "high",
+          "medium",
+          "low"
+        ],
+        "default_effort": "medium"
+      },
+      "canonical_slug": "google/gemini-4-carbon-20261110",
+      "source": "https://openrouter.ai/api/v1/models"
+    },
+    "opus_high": {
+      "model": "anthropic/claude-opus-5.5",
+      "provider": "openrouter",
+      "pricing": {
+        "prompt": "0.000004",
+        "completion": "0.00002",
+        "web_search": "0.01",
+        "input_cache_read": "0.0000002",
+        "input_cache_write": "0.000005",
+        "input_cache_write_1h": "0.000008"
+      },
+      "supported_parameters": [
+        "include_reasoning",
+        "max_completion_tokens",
+        "max_tokens",
+        "reasoning",
+        "reasoning_effort",
+        "response_format",
+        "stop",
+        "structured_outputs",
+        "tool_choice",
+        "tools",
+        "verbosity"
+      ],
+      "reasoning": {
+        "mandatory": true,
+        "supported_efforts": [
+          "max",
+          "xhigh",
+          "high",
+          "medium",
+          "low"
+        ],
+        "default_effort": "high"
+      },
+      "canonical_slug": "anthropic/claude-opus-5.5-20260921",
+      "source": "https://openrouter.ai/api/v1/models"
+    },
+    "embedding_small": {
+      "model": "text-embedding-3-small",
+      "provider": "openai",
+      "source": "https://developers.openai.com/api/docs/models/text-embedding-3-small.md",
+      "input_per_million": "0.02",
+      "output_per_million": "0",
+      "structured_output": false,
+      "reasoning_effort": null,
+      "tools_note": "OpenAI tool calling depends on API family and reasoning effort; engine structured agents do not send tools"
+    },
+    "sol_strategic": {
+      "model": "gpt-6.2-sol",
+      "provider": "openai",
+      "source": "https://developers.openai.com/api/docs/models/gpt-6.2-sol.md",
+      "input_per_million": "2",
+      "output_per_million": "10",
+      "structured_output": true,
+      "reasoning_effort": "high",
+      "tools_note": "OpenAI tool calling depends on API family and reasoning effort; engine structured agents do not send tools",
+      "model_max_output_tokens": 128000,
+      "configured_max_output_tokens": 32768,
+      "timeout_seconds": 900,
+      "verification_kind": "Official OpenAI model documentation GET; no inference",
+      "checked_at": "2026-12-01T19:21:13.160606+00:00"
+    }
+  }
+}

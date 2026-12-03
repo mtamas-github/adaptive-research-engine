@@ -1,0 +1,21 @@
+name: Synthetic documentation demonstration
+description: Infrastructure-only fixture for domain reports and document history.
+objectives:
+  - Record supported component modes and explicit uncertainties.
+domains:
+  - Capabilities
+  - Reliability
+tasks:
+  - text: Inspect the synthetic component's supported modes
+    domains: [Capabilities]
+  - text: Assess synthetic component reliability constraints
+    domains: [Reliability]
+hypotheses:
+  - Additional tests may be necessary before making a decision.
+decisions: []
+documents: []
+documentation:
+  strategic_wave_interval: 0
+  document_types:
+    strategic_review:
+      title: '{{ project.name }}: decision checkpoint'

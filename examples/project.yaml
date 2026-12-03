@@ -1,0 +1,8 @@
+# Replace with your own project content; the engine contains no domain backlog.
+name: Example project
+description: User-defined research scope
+objectives: []
+tasks: []
+hypotheses: []
+decisions: []
+documents: [] # paths relative to this manifest; imported as unverified documents

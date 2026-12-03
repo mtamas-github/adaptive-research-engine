@@ -1,0 +1,17 @@
+{
+  "description": "Deterministic transport recording for engine validation; not business evidence or a live source claim.",
+  "question": "Which limit is established by the recorded standard, including contrary evidence and source independence?",
+  "fact": "The recorded standard sets the operating limit to 42 units per day.",
+  "languages": ["en", "hu", "ro"],
+  "jurisdiction": "Example jurisdiction",
+  "sources": [
+    {"url":"https://alpha.example.org/standard", "title":"Recorded original standard A", "independence_group":"fixture-a"},
+    {"url":"https://beta.example.org/standard", "title":"Recorded independent original standard B", "independence_group":"fixture-b"}
+  ],
+  "queries": [
+    {"query":"recorded official operating standard", "language":"en", "intent":"original"},
+    {"query":"  RECORDED   official operating standard  ", "language":"en", "intent":"original"},
+    {"query":"hivatalos működési szabvány korlát", "language":"hu", "intent":"original"}
+  ],
+  "followup": {"query":"standard oficial dovezi contrare limita zilnică", "language":"ro", "intent":"disconfirm"}
+}

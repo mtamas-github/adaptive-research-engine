@@ -1,0 +1,24 @@
+agents:
+  extractor: terra_medium
+  verifier: sol_high
+  verifier_secondary: opus_high
+research:
+  mode: deep
+  depth: 3
+  breadth: 3
+  max_iterations: 3
+  worker_reasoning_effort: high
+  timeout: 1200
+workflow:
+  verification_passes: 2
+limits:
+  max_cost: 25
+  task_cost: 25
+  max_tasks: 10
+  max_waves: 3
+  max_seconds: 3600
+  concurrency: 1
+  max_retries: 0
+
+acquisition:
+  enabled: true

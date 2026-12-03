@@ -1,0 +1,93 @@
+# Generic versioned documentation; model synthesis is separately opt-in per project.
+enabled: true
+document_types:
+  investigation_report:
+    level: investigation
+    title: 'Investigation: {{ scope.name }}'
+    template: standard
+    sections:
+    - objective_progress
+    - research_gaps
+    - investigation_strategy
+    - verified_facts
+    - inferences
+    - unsupported_claims
+    - assumptions
+    - recommendations
+    - contradictions
+    - approved_decisions
+    - decision_history
+    - risks
+    - opportunities
+    - open_questions
+    - investigation
+    - execution
+    triggers:
+    - task_completed
+    - wave_completed
+    - decision_milestone
+    - manual
+    domains: []
+    enabled: true
+  domain_review:
+    level: domain
+    title: 'Domain review: {{ scope.name }}'
+    template: standard
+    sections:
+    - objective_progress
+    - research_gaps
+    - investigation_strategy
+    - verified_facts
+    - inferences
+    - unsupported_claims
+    - assumptions
+    - recommendations
+    - contradictions
+    - approved_decisions
+    - decision_history
+    - risks
+    - opportunities
+    - open_questions
+    triggers:
+    - wave_completed
+    - decision_milestone
+    - manual
+    domains: []
+    enabled: true
+  strategic_review:
+    level: strategic
+    title: '{{ project.name }}: strategic review'
+    template: standard
+    sections:
+    - objective_progress
+    - research_gaps
+    - investigation_strategy
+    - verified_facts
+    - inferences
+    - unsupported_claims
+    - assumptions
+    - recommendations
+    - contradictions
+    - approved_decisions
+    - decision_history
+    - risks
+    - opportunities
+    - open_questions
+    - milestones
+    triggers:
+    - decision_milestone
+    - research_milestone
+    - manual
+    domains: []
+    enabled: true
+templates: {}
+default_domain: General
+strategic_milestones:
+- decision_proposed
+- decision_resolved
+- run_completed
+- manual
+- strategy_revised
+- plan_resolved
+strategic_wave_interval: 0
+max_render_attempts: 3

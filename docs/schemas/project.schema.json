@@ -1,0 +1,794 @@
+{
+  "$defs": {
+    "AcquisitionScope": {
+      "additionalProperties": false,
+      "properties": {
+        "languages": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 20,
+          "title": "Languages",
+          "type": "array"
+        },
+        "jurisdictions": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 30,
+          "title": "Jurisdictions",
+          "type": "array"
+        },
+        "preferred_source_types": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 30,
+          "title": "Preferred Source Types",
+          "type": "array"
+        },
+        "preferred_domains": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 100,
+          "title": "Preferred Domains",
+          "type": "array"
+        },
+        "restricted_domains": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 100,
+          "title": "Restricted Domains",
+          "type": "array"
+        },
+        "known_original_urls": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 100,
+          "title": "Known Original Urls",
+          "type": "array"
+        }
+      },
+      "title": "AcquisitionScope",
+      "type": "object"
+    },
+    "BackgroundDocument": {
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "title": "Path",
+          "type": "string"
+        },
+        "classification": {
+          "default": "reported_unverified",
+          "enum": [
+            "reported_unverified",
+            "preliminary",
+            "inference",
+            "hypothesis",
+            "assumption",
+            "estimate",
+            "strategic_preference",
+            "open_question"
+          ],
+          "title": "Classification",
+          "type": "string"
+        },
+        "origin": {
+          "default": "project_import",
+          "title": "Origin",
+          "type": "string"
+        },
+        "description": {
+          "default": "",
+          "title": "Description",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path"
+      ],
+      "title": "BackgroundDocument",
+      "type": "object"
+    },
+    "DecisionSeed": {
+      "additionalProperties": false,
+      "properties": {
+        "key": {
+          "maxLength": 100,
+          "minLength": 1,
+          "title": "Key",
+          "type": "string"
+        },
+        "text": {
+          "maxLength": 12000,
+          "minLength": 1,
+          "title": "Text",
+          "type": "string"
+        },
+        "acceptance_criteria": {
+          "items": {
+            "$ref": "#/$defs/EvidenceRequirement"
+          },
+          "maxItems": 30,
+          "title": "Acceptance Criteria",
+          "type": "array"
+        },
+        "alternatives": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 30,
+          "title": "Alternatives",
+          "type": "array"
+        },
+        "evaluation_criteria": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 30,
+          "title": "Evaluation Criteria",
+          "type": "array"
+        },
+        "required_evidence": {
+          "items": {
+            "$ref": "#/$defs/EvidenceRequirement"
+          },
+          "maxItems": 30,
+          "title": "Required Evidence",
+          "type": "array"
+        },
+        "dependencies": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 30,
+          "title": "Dependencies",
+          "type": "array"
+        },
+        "unresolved_questions": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 30,
+          "title": "Unresolved Questions",
+          "type": "array"
+        },
+        "requires_human_approval": {
+          "default": true,
+          "title": "Requires Human Approval",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "key",
+        "text"
+      ],
+      "title": "DecisionSeed",
+      "type": "object"
+    },
+    "DeliverableSeed": {
+      "additionalProperties": false,
+      "properties": {
+        "key": {
+          "maxLength": 100,
+          "minLength": 1,
+          "title": "Key",
+          "type": "string"
+        },
+        "text": {
+          "maxLength": 12000,
+          "minLength": 1,
+          "title": "Text",
+          "type": "string"
+        },
+        "acceptance_criteria": {
+          "items": {
+            "$ref": "#/$defs/EvidenceRequirement"
+          },
+          "maxItems": 30,
+          "title": "Acceptance Criteria",
+          "type": "array"
+        },
+        "document_type": {
+          "maxLength": 100,
+          "minLength": 1,
+          "title": "Document Type",
+          "type": "string"
+        },
+        "mandatory": {
+          "default": true,
+          "title": "Mandatory",
+          "type": "boolean"
+        },
+        "objective_keys": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Objective Keys",
+          "type": "array"
+        },
+        "decision_keys": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Decision Keys",
+          "type": "array"
+        }
+      },
+      "required": [
+        "key",
+        "text",
+        "document_type"
+      ],
+      "title": "DeliverableSeed",
+      "type": "object"
+    },
+    "EvidencePolicy": {
+      "additionalProperties": false,
+      "properties": {
+        "imported_status": {
+          "const": "reported_unverified",
+          "default": "reported_unverified",
+          "title": "Imported Status",
+          "type": "string"
+        },
+        "require_original_sources": {
+          "const": true,
+          "default": true,
+          "title": "Require Original Sources",
+          "type": "boolean"
+        },
+        "require_independent_validation": {
+          "const": true,
+          "default": true,
+          "title": "Require Independent Validation",
+          "type": "boolean"
+        },
+        "investigate_disconfirmation": {
+          "default": true,
+          "title": "Investigate Disconfirmation",
+          "type": "boolean"
+        },
+        "min_independent_sources": {
+          "default": 2,
+          "maximum": 20,
+          "minimum": 1,
+          "title": "Min Independent Sources",
+          "type": "integer"
+        }
+      },
+      "title": "EvidencePolicy",
+      "type": "object"
+    },
+    "EvidenceRequirement": {
+      "additionalProperties": false,
+      "properties": {
+        "key": {
+          "maxLength": 100,
+          "pattern": "^[a-z][a-z0-9_-]*$",
+          "title": "Key",
+          "type": "string"
+        },
+        "text": {
+          "maxLength": 4000,
+          "minLength": 1,
+          "title": "Text",
+          "type": "string"
+        },
+        "min_independent_sources": {
+          "default": 2,
+          "maximum": 20,
+          "minimum": 1,
+          "title": "Min Independent Sources",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "key",
+        "text"
+      ],
+      "title": "EvidenceRequirement",
+      "type": "object"
+    },
+    "HumanGates": {
+      "additionalProperties": false,
+      "properties": {
+        "objective_changes": {
+          "const": true,
+          "default": true,
+          "title": "Objective Changes",
+          "type": "boolean"
+        },
+        "approved_decision_changes": {
+          "const": true,
+          "default": true,
+          "title": "Approved Decision Changes",
+          "type": "boolean"
+        },
+        "completion": {
+          "default": false,
+          "title": "Completion",
+          "type": "boolean"
+        }
+      },
+      "title": "HumanGates",
+      "type": "object"
+    },
+    "Methodology": {
+      "additionalProperties": false,
+      "properties": {
+        "instructions": {
+          "default": "",
+          "maxLength": 12000,
+          "title": "Instructions",
+          "type": "string"
+        },
+        "scope": {
+          "default": "",
+          "maxLength": 4000,
+          "title": "Scope",
+          "type": "string"
+        },
+        "source_preferences": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 30,
+          "title": "Source Preferences",
+          "type": "array"
+        },
+        "critical_constraints": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 30,
+          "title": "Critical Constraints",
+          "type": "array"
+        },
+        "alternative_explanations": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 30,
+          "title": "Alternative Explanations",
+          "type": "array"
+        }
+      },
+      "title": "Methodology",
+      "type": "object"
+    },
+    "ObjectiveSeed": {
+      "additionalProperties": false,
+      "properties": {
+        "key": {
+          "maxLength": 100,
+          "minLength": 1,
+          "title": "Key",
+          "type": "string"
+        },
+        "text": {
+          "maxLength": 12000,
+          "minLength": 1,
+          "title": "Text",
+          "type": "string"
+        },
+        "acceptance_criteria": {
+          "items": {
+            "$ref": "#/$defs/EvidenceRequirement"
+          },
+          "maxItems": 30,
+          "title": "Acceptance Criteria",
+          "type": "array"
+        }
+      },
+      "required": [
+        "key",
+        "text"
+      ],
+      "title": "ObjectiveSeed",
+      "type": "object"
+    },
+    "PlanningPolicy": {
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "default": true,
+          "title": "Enabled",
+          "type": "boolean"
+        },
+        "objectives_as_tasks": {
+          "default": false,
+          "title": "Objectives As Tasks",
+          "type": "boolean"
+        },
+        "approve_initial_plan": {
+          "default": false,
+          "title": "Approve Initial Plan",
+          "type": "boolean"
+        },
+        "wave_planning": {
+          "default": true,
+          "title": "Wave Planning",
+          "type": "boolean"
+        },
+        "operation_budget": {
+          "default": 2,
+          "exclusiveMinimum": 0,
+          "title": "Operation Budget",
+          "type": "number"
+        },
+        "context_chars": {
+          "default": 30000,
+          "maximum": 200000,
+          "minimum": 8000,
+          "title": "Context Chars",
+          "type": "integer"
+        },
+        "max_plan_tasks": {
+          "default": 20,
+          "maximum": 100,
+          "minimum": 1,
+          "title": "Max Plan Tasks",
+          "type": "integer"
+        },
+        "max_domains": {
+          "default": 50,
+          "maximum": 200,
+          "minimum": 1,
+          "title": "Max Domains",
+          "type": "integer"
+        },
+        "strategic_synthesis_milestones": {
+          "items": {
+            "enum": [
+              "initial",
+              "run_completed"
+            ],
+            "type": "string"
+          },
+          "title": "Strategic Synthesis Milestones",
+          "type": "array"
+        }
+      },
+      "title": "PlanningPolicy",
+      "type": "object"
+    },
+    "SourcePermission": {
+      "additionalProperties": false,
+      "properties": {
+        "domain": {
+          "minLength": 1,
+          "title": "Domain",
+          "type": "string"
+        },
+        "access": {
+          "default": true,
+          "title": "Access",
+          "type": "boolean"
+        },
+        "processing": {
+          "default": true,
+          "title": "Processing",
+          "type": "boolean"
+        },
+        "quotation": {
+          "default": true,
+          "title": "Quotation",
+          "type": "boolean"
+        },
+        "redistribution": {
+          "default": false,
+          "title": "Redistribution",
+          "type": "boolean"
+        },
+        "review_status": {
+          "default": "trusted",
+          "enum": [
+            "trusted",
+            "pending"
+          ],
+          "title": "Review Status",
+          "type": "string"
+        },
+        "path_prefixes": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 100,
+          "title": "Path Prefixes",
+          "type": "array"
+        },
+        "excluded_path_prefixes": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 100,
+          "title": "Excluded Path Prefixes",
+          "type": "array"
+        },
+        "license_urls": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 20,
+          "title": "License Urls",
+          "type": "array"
+        },
+        "excluded_url_substrings": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 100,
+          "title": "Excluded Url Substrings",
+          "type": "array"
+        },
+        "restriction_markers": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 40,
+          "title": "Restriction Markers",
+          "type": "array"
+        },
+        "attribution": {
+          "default": "",
+          "title": "Attribution",
+          "type": "string"
+        },
+        "terms_urls": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 20,
+          "title": "Terms Urls",
+          "type": "array"
+        },
+        "full_document": {
+          "default": false,
+          "title": "Full Document",
+          "type": "boolean"
+        },
+        "passages": {
+          "default": false,
+          "title": "Passages",
+          "type": "boolean"
+        },
+        "max_passage_chars": {
+          "default": 8000,
+          "maximum": 10000000,
+          "minimum": 0,
+          "title": "Max Passage Chars",
+          "type": "integer"
+        },
+        "permission_basis": {
+          "maxLength": 2000,
+          "minLength": 3,
+          "title": "Permission Basis",
+          "type": "string"
+        },
+        "authority": {
+          "default": "unknown",
+          "enum": [
+            "primary",
+            "secondary",
+            "unknown"
+          ],
+          "title": "Authority",
+          "type": "string"
+        },
+        "independence_group": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Independence Group"
+        }
+      },
+      "required": [
+        "domain",
+        "permission_basis"
+      ],
+      "title": "SourcePermission",
+      "type": "object"
+    },
+    "TaskSeed": {
+      "additionalProperties": false,
+      "properties": {
+        "text": {
+          "minLength": 1,
+          "title": "Text",
+          "type": "string"
+        },
+        "domains": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Domains",
+          "type": "array"
+        }
+      },
+      "required": [
+        "text"
+      ],
+      "title": "TaskSeed",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "acquisition_scope": {
+      "$ref": "#/$defs/AcquisitionScope"
+    },
+    "acquisition_permissions": {
+      "items": {
+        "$ref": "#/$defs/SourcePermission"
+      },
+      "maxItems": 200,
+      "title": "Acquisition Permissions",
+      "type": "array"
+    },
+    "methodology": {
+      "$ref": "#/$defs/Methodology"
+    },
+    "evidence_policy": {
+      "$ref": "#/$defs/EvidencePolicy"
+    },
+    "planning": {
+      "$ref": "#/$defs/PlanningPolicy"
+    },
+    "research_depth": {
+      "anyOf": [
+        {
+          "maximum": 10,
+          "minimum": 1,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Research Depth"
+    },
+    "research_breadth": {
+      "anyOf": [
+        {
+          "maximum": 10,
+          "minimum": 1,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Research Breadth"
+    },
+    "human_review_gates": {
+      "$ref": "#/$defs/HumanGates"
+    },
+    "agent_instructions": {
+      "additionalProperties": {
+        "type": "string"
+      },
+      "title": "Agent Instructions",
+      "type": "object"
+    },
+    "required_deliverables": {
+      "items": {
+        "$ref": "#/$defs/DeliverableSeed"
+      },
+      "maxItems": 30,
+      "title": "Required Deliverables",
+      "type": "array"
+    },
+    "name": {
+      "maxLength": 250,
+      "minLength": 1,
+      "title": "Name",
+      "type": "string"
+    },
+    "description": {
+      "default": "",
+      "title": "Description",
+      "type": "string"
+    },
+    "objectives": {
+      "items": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "$ref": "#/$defs/ObjectiveSeed"
+          }
+        ]
+      },
+      "title": "Objectives",
+      "type": "array"
+    },
+    "domains": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Domains",
+      "type": "array"
+    },
+    "tasks": {
+      "items": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "$ref": "#/$defs/TaskSeed"
+          }
+        ]
+      },
+      "title": "Tasks",
+      "type": "array"
+    },
+    "documentation": {
+      "additionalProperties": true,
+      "title": "Documentation",
+      "type": "object"
+    },
+    "hypotheses": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Hypotheses",
+      "type": "array"
+    },
+    "assumptions": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Assumptions",
+      "type": "array"
+    },
+    "strategic_preferences": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Strategic Preferences",
+      "type": "array"
+    },
+    "decisions": {
+      "items": {
+        "$ref": "#/$defs/DecisionSeed"
+      },
+      "title": "Decisions",
+      "type": "array"
+    },
+    "documents": {
+      "items": {
+        "anyOf": [
+          {
+            "format": "path",
+            "type": "string"
+          },
+          {
+            "$ref": "#/$defs/BackgroundDocument"
+          }
+        ]
+      },
+      "title": "Documents",
+      "type": "array"
+    }
+  },
+  "required": [
+    "name"
+  ],
+  "title": "ProjectSpec",
+  "type": "object"
+}

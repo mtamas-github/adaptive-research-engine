@@ -1,0 +1,593 @@
+name: M3 — Official crop yield and drought data in Hungary
+description: Fresh question-driven factual investigation of official wheat/maize and drought/environmental data
+  availability and comparability. Proposed USD 2 maximum; no commercial or causal analysis.
+objectives:
+- key: hungarian-crop-drought-data
+  text: What official data sources provide historical wheat and maize yields and drought indicators in Hungary,
+    and at what geographical and historical levels can these datasets be meaningfully compared?
+  acceptance_criteria:
+  - key: crop-statistics
+    text: Identify official original statistical products providing historical wheat and maize production and
+      yields in Hungary. Establish publisher, product/table identifier or original link, crop/measure definitions,
+      units, geographical levels, actual first/latest covered periods and continuity, frequency, access and update
+      practices. Distinguish production, harvested area and yield; do not infer unseen series or require downloading
+      every historical observation.
+    min_independent_sources: 1
+  - key: drought-environment
+    text: Identify official original datasets providing historical drought indicators and relevant environmental
+      measurements applicable to Hungary. Establish publisher/product identity, what each indicator or measurement
+      means, units or index scale, spatial support, historical coverage, frequency/reference period, access and
+      update practices. Distinguish observations, derived indices and modelled products; record inaccessible data
+      honestly.
+    min_independent_sources: 1
+  - key: definitions-access
+    text: Establish material definitions, units, geographical granularity, historical coverage, frequency, access
+      methods, revision/update practices and methodological qualifications for the identified crop and environmental
+      products from their original tables or metadata. State which details are established and which remain unestablished;
+      a link to an unread dataset is only an access lead.
+    min_independent_sources: 1
+  - key: overlapping-coverage
+    text: Determine the evidenced overlapping geographical and temporal coverage at which the identified crop
+      and drought/environmental datasets can meaningfully be compared. Identify compatible units of analysis,
+      aggregation/reference periods and any required crosswalk or harmonisation. Qualify proposed alignment when
+      originals do not establish it. Do not calculate correlations, join unseen data or infer causal relationships.
+    min_independent_sources: 1
+  - key: comparability
+    text: Identify material differences in definitions, crop/area denominators, spatial resolution/support, temporal
+      reference periods, frequency, methodology, revisions and source vintages that affect comparability. Distinguish
+      directly established comparability from supported qualified inference and unresolved alignment. Do not assume
+      that similarly named measures or shared publisher coverage are equivalent.
+    min_independent_sources: 1
+  - key: gaps-limitations
+    text: Identify genuine material data gaps and limitations relevant to the original question, distinguishing
+      unavailable, inaccessible, withheld, unprocessed and not-yet-established information. Preserve contrary
+      evidence and source-specific qualifications; do not claim global absence from an unsuccessful search or
+      demand an exhaustive inventory of every product.
+    min_independent_sources: 1
+domains:
+- Official agricultural and environmental statistics
+tasks: []
+decisions: []
+documents: []
+planning:
+  enabled: false
+  objectives_as_tasks: true
+  approve_initial_plan: false
+  wave_planning: false
+  max_plan_tasks: 1
+  max_domains: 1
+  operation_budget: 0.05
+  strategic_synthesis_milestones: []
+evidence_policy:
+  require_original_sources: true
+  require_independent_validation: true
+  investigate_disconfirmation: true
+  min_independent_sources: 1
+human_review_gates:
+  completion: false
+methodology:
+  scope: Inventory original official crop and environmental data products applicable to Hungary and explain evidenced
+    geographical/temporal comparability. No correlation, causal inference, commercial evaluation, investment recommendation
+    or business decision.
+  required_search_languages:
+  - hu
+  - en
+  instructions: Autonomously discover relevant originals with focused Hungarian and English queries generated
+    from the original question and six criteria. No statistical document URL, dataset identifier, prewritten query,
+    expected finding or previous project knowledge is supplied. Reviewed publisher scopes and permission/terms
+    URLs are policy context only, never research-document seeds. Search both languages; retained originals need
+    not exist in both languages. Prioritise unresolved material questions and metadata/table headers over exhaustive
+    observation extraction. Reuse retained originals and adjacent passages; do not repeat successful search/retrieval/verification.
+    Use exact retained passage identifiers and separate independent model verification for evidence used in answers.
+    One authoritative original can establish its own definitions or product coverage; republication is not independent
+    institutional corroboration. Examine contrary statements, alternative interpretations, revisions, methodological
+    differences and limitations within acquired permitted originals for each criterion; record disconfirmation_examined
+    only after examination. Independent contrary-evidence search is not a mandatory ritual for this descriptive
+    inventory, but targeted follow-up is warranted by genuine unresolved conflicts/gaps. Establish observed first/latest
+    coverage and update practices from original evidence; do not infer historical ranges from a single release.
+    Keep production, area, yield, indicator scales, spatial support and time periods distinct. Where alignment
+    is inferential, label the inference and prerequisites; do not compute correlation, perform statistical harmonisation
+    or infer causation. Preserve source vintages and qualifications. Use public aggregate textual data/metadata
+    only; no microdata, personal information, account access, access-control/robots bypass or bespoke requests.
+    Document-specific restrictions override publisher grants. HungaroMet permission covers only odp.met.hu unaltered
+    original material; general met.hu pages and unreviewed publishers remain leads, not retained supporting evidence.
+    The worker reads static HTML/plain text/text PDFs; binary XLS/XLSX, raster/gridded formats, archives, JavaScript-only
+    views and API pagination are not newly supported. Record access methods without claiming unread contents were
+    examined. Do not alter underlying ODP observations or produce derived data. Stop once material criteria and
+    configured methodology are satisfied, or meaningful progress cannot continue within resources. Produce a useful
+    partial factual synthesis when coverage is incomplete; do not declare unresolved requirements satisfied.
+  source_preferences:
+  - Public official national aggregate-statistics tables, metadata and methodological publications
+  - Public official meteorological/environmental indicator metadata and permitted original observations
+  - Public EU-owned statistical and environmental methodology and original product documentation
+  critical_constraints:
+  - No commercial evaluation, investment recommendation, business decision, statistical correlation or causal
+    inference.
+  - No prior M2/benchmark claims, evidence, responses or checkpoints are imported.
+  - Original permissions, URL security, provenance and independent model verification remain mandatory.
+  - Do not equate recorded retrieval provenance, independent model verification and independent institutional
+    corroboration.
+  - Unknown publishers or unretained/restricted/unprocessed material remain explicit limitations; never promote
+    unsupported findings.
+  alternative_explanations: []
+acquisition_scope:
+  languages:
+  - hu
+  - en
+  jurisdictions:
+  - Hungary
+  preferred_source_types:
+  - Official aggregate statistical tables and publications
+  - Official environmental/meteorological indicator datasets and metadata
+  - Original methodology, definitions, revision and access documentation
+  preferred_domains:
+  - ksh.hu
+  - odp.met.hu
+  - drought.emergency.copernicus.eu
+  - ec.europa.eu
+  - joint-research-centre.ec.europa.eu
+  - publications.jrc.ec.europa.eu
+  restricted_domains:
+  - ksh.hu
+  - data.ksh.hu
+  - ec.europa.eu
+  - odp.met.hu
+  - drought.emergency.copernicus.eu
+  - joint-research-centre.ec.europa.eu
+  - publications.jrc.ec.europa.eu
+  known_original_urls: []
+acquisition_permissions:
+- access: true
+  processing: true
+  quotation: true
+  full_document: false
+  passages: true
+  redistribution: false
+  max_passage_chars: 40000
+  review_status: trusted
+  authority: primary
+  license_urls:
+  - https://creativecommons.org/licenses/by/4.0/
+  excluded_url_substrings:
+  - .jpg
+  - .jpeg
+  - .png
+  - .gif
+  - .svg
+  - .ico
+  - .mp4
+  - .mp3
+  - .webm
+  - .wav
+  - .tif
+  - .xlsx
+  - .xls
+  - .zip
+  - .7z
+  - .gz
+  restriction_markers:
+  - reproduction prohibited
+  - permission required for reproduction
+  - a dokumentum nem sokszorosítható
+  domain: ksh.hu
+  independence_group: ksh-hcso
+  attribution: 'Source: Hungarian Central Statistical Office (KSH/HCSO), original product title/identifier, active
+    original link and access date; identify paraphrases, translations and changes. No endorsement implied.'
+  terms_urls:
+  - https://www.ksh.hu/copyright_eng
+  - https://www.ksh.hu/copyright
+  excluded_path_prefixes:
+  - /docs/szolgaltatasok/adatigenyles/
+  - /public-use-files
+  - /mikroadatok
+  - /login
+  - /admin
+  permission_basis: 'Reviewed 2026-12-03: KSH website copyright terms license public content, including aggregate
+    tables and explanatory text, under CC BY 4.0 with visible attribution and active source link. Grant covers
+    public KSH-authored aggregate statistics and metadata only. Exclude third-party works, microdata/personal
+    information, bespoke/custom-request/internal deliveries, login/restricted services, photos/logos/illustrations
+    and media. Specific restrictions prevail. Retain permitted passages only, not complete source files; redistribution
+    remains disabled by project policy.'
+- access: true
+  processing: true
+  quotation: true
+  full_document: false
+  passages: true
+  redistribution: false
+  max_passage_chars: 40000
+  review_status: trusted
+  authority: primary
+  license_urls:
+  - https://creativecommons.org/licenses/by/4.0/
+  excluded_url_substrings:
+  - .jpg
+  - .jpeg
+  - .png
+  - .gif
+  - .svg
+  - .ico
+  - .mp4
+  - .mp3
+  - .webm
+  - .wav
+  - .tif
+  - .xlsx
+  - .xls
+  - .zip
+  - .7z
+  - .gz
+  restriction_markers:
+  - reproduction prohibited
+  - permission required for reproduction
+  - a dokumentum nem sokszorosítható
+  domain: data.ksh.hu
+  independence_group: ksh-hcso
+  attribution: 'Source: Hungarian Central Statistical Office (KSH/HCSO), original product title/identifier, active
+    original link and access date; identify paraphrases, translations and changes. No endorsement implied.'
+  terms_urls:
+  - https://data.ksh.hu/en/documentation
+  - https://www.ksh.hu/copyright_eng
+  excluded_path_prefixes:
+  - /docs/szolgaltatasok/adatigenyles/
+  - /public-use-files
+  - /mikroadatok
+  - /login
+  - /admin
+  permission_basis: 'Reviewed 2026-12-03: official data.ksh.hu documentation permits unauthenticated public API
+    access and adopts KSH copyright terms (CC BY 4.0). Respect responsible low-volume queries. Permit public aggregate-statistics
+    metadata and plain-text data only; exclude microdata, third-party/restricted/custom-request data and media.
+    The engine does not gain a new API client or binary decoder. Keep passage retention only with attribution;
+    no full-file retention or redistribution.'
+- domain: ec.europa.eu
+  access: false
+  processing: false
+  quotation: false
+  full_document: false
+  passages: false
+  redistribution: false
+  review_status: trusted
+  permission_basis: M3 reviews Eurostat under /eurostat/ and separately named JRC hosts only; unrelated Commission
+    routes remain outside this grant.
+- access: true
+  processing: true
+  quotation: true
+  full_document: false
+  passages: true
+  redistribution: false
+  max_passage_chars: 40000
+  review_status: trusted
+  authority: primary
+  license_urls:
+  - https://creativecommons.org/licenses/by/4.0/
+  excluded_url_substrings:
+  - .jpg
+  - .jpeg
+  - .png
+  - .gif
+  - .svg
+  - .ico
+  - .mp4
+  - .mp3
+  - .webm
+  - .wav
+  - .tif
+  - .xlsx
+  - .xls
+  - .zip
+  - .7z
+  - .gz
+  restriction_markers:
+  - reproduction prohibited
+  - permission required for reproduction
+  - a dokumentum nem sokszorosítható
+  domain: ec.europa.eu
+  path_prefixes:
+  - /eurostat/
+  excluded_path_prefixes:
+  - /eurostat/tgm/
+  - /eurostat/SDMX/diss-web/rest/
+  - /eurostat/cros/
+  - /eurostat/microdata/
+  independence_group: eurostat
+  terms_urls:
+  - https://ec.europa.eu/eurostat/help/copyright-notice
+  - https://commission.europa.eu/legal-notice_en
+  - https://ec.europa.eu/robots.txt
+  attribution: 'Source: European Commission/Eurostat; original product title, data code/DOI or source link and
+    access date. Identify translations/changes and state that Eurostat is not responsible for them; no endorsement
+    implied.'
+  permission_basis: 'Reviewed 2026-12-03: Eurostat authorises attributed reuse of public statistics, metadata
+    and publications; EU-owned editorial content is CC BY 4.0. Public Hungarian aggregate-statistics material
+    and EU-owned metadata only. Exclude third-party/restricted notices, personal/microdata, logos/media, custom/restricted
+    access and robots-disallowed legacy endpoints. Individual notices prevail. Retain permitted passages only;
+    full-file retention and redistribution are not enabled. Eurostat republication of KSH data is not independent
+    corroboration.'
+- domain: met.hu
+  access: false
+  processing: false
+  quotation: false
+  full_document: false
+  passages: false
+  redistribution: false
+  review_status: trusted
+  permission_basis: 'Reviewed 2026-12-03: general HungaroMet website copyright restricts reproduction and database
+    storage without written permission. No grant for general met.hu/eghajlat.met.hu/agrometeorological website
+    content; only the separately reviewed odp.met.hu exception may supply retained evidence. Terms: https://www.met.hu/methu/szerzoi_jogok/'
+- access: true
+  processing: true
+  quotation: true
+  full_document: false
+  passages: true
+  redistribution: false
+  max_passage_chars: 60000
+  review_status: trusted
+  authority: primary
+  license_urls: []
+  excluded_url_substrings:
+  - .jpg
+  - .jpeg
+  - .png
+  - .gif
+  - .svg
+  - .ico
+  - .mp4
+  - .mp3
+  - .webm
+  - .wav
+  - .tif
+  - .xlsx
+  - .xls
+  - .zip
+  - .7z
+  - .gz
+  - .nc
+  - .grib
+  - .grb
+  - .h5
+  - .hdf
+  - .shp
+  - .geojson
+  - .7zip
+  - .bz2
+  - .tar
+  restriction_markers:
+  - reproduction prohibited
+  - permission required for reproduction
+  - a dokumentum nem sokszorosítható
+  - all rights reserved by third parties
+  - reproduction is prohibited
+  - redistribution prohibited
+  domain: odp.met.hu
+  independence_group: hungaromet
+  terms_urls:
+  - https://odp.met.hu/ODP_General_Term_of_Use.pdf
+  - https://odp.met.hu/ODP_altalanos_felhasznalasi_feltetelek.pdf
+  attribution: 'Database: Meteorological Database, HungaroMet Nonprofit Zrt.; original product/title, original
+    link and access date. Preserve original values and exact passages; no endorsement.'
+  permission_basis: 'Reviewed 2026-12-03: current ODP terms (23 April 2026) permit use of the Meteorological Database
+    with attribution. M3 permits public original metadata and exact unaltered source passages/observations only;
+    do not transform underlying data, create derived observations, retain full documents or redistribute. Exclude
+    separately restricted/third-party content, imagery, warning products, personal information and restricted
+    access. Published document-specific restrictions prevail. This grant does not extend to other met.hu hosts.'
+  excluded_path_prefixes:
+  - /login
+  - /admin
+- access: true
+  processing: true
+  quotation: true
+  full_document: false
+  passages: true
+  redistribution: false
+  max_passage_chars: 60000
+  review_status: trusted
+  authority: primary
+  license_urls: []
+  excluded_url_substrings:
+  - .jpg
+  - .jpeg
+  - .png
+  - .gif
+  - .svg
+  - .ico
+  - .mp4
+  - .mp3
+  - .webm
+  - .wav
+  - .tif
+  - .xlsx
+  - .xls
+  - .zip
+  - .7z
+  - .gz
+  - .nc
+  - .grib
+  - .grb
+  - .h5
+  - .hdf
+  - .shp
+  - .geojson
+  - .7zip
+  - .bz2
+  - .tar
+  restriction_markers:
+  - reproduction prohibited
+  - permission required for reproduction
+  - a dokumentum nem sokszorosítható
+  - all rights reserved by third parties
+  - reproduction is prohibited
+  - redistribution prohibited
+  domain: drought.emergency.copernicus.eu
+  independence_group: eu-commission-jrc
+  terms_urls:
+  - https://drought.emergency.copernicus.eu/terms&conditions
+  attribution: 'Source: Copernicus Emergency Management Service / European Commission Joint Research Centre; original
+    product/title, link and access date. Identify translations/paraphrases; no endorsement.'
+  permission_basis: 'Reviewed 2026-12-03: portal terms authorise reproduction, adaptation and combination of public
+    CEMS-produced information with attribution. Grant only CEMS/EU-owned public textual metadata, methodology
+    and data passages. Exclude individually restricted/third-party material, personal information, imagery/logos,
+    authentication and unsupported binary/archive products. Retain bounded passages only; no full-document retention
+    or redistribution.'
+- access: true
+  processing: true
+  quotation: true
+  full_document: false
+  passages: true
+  redistribution: false
+  max_passage_chars: 60000
+  review_status: trusted
+  authority: primary
+  license_urls:
+  - https://creativecommons.org/licenses/by/4.0/
+  excluded_url_substrings:
+  - .jpg
+  - .jpeg
+  - .png
+  - .gif
+  - .svg
+  - .ico
+  - .mp4
+  - .mp3
+  - .webm
+  - .wav
+  - .tif
+  - .xlsx
+  - .xls
+  - .zip
+  - .7z
+  - .gz
+  - .nc
+  - .grib
+  - .grb
+  - .h5
+  - .hdf
+  - .shp
+  - .geojson
+  - .7zip
+  - .bz2
+  - .tar
+  restriction_markers:
+  - reproduction prohibited
+  - permission required for reproduction
+  - a dokumentum nem sokszorosítható
+  - all rights reserved by third parties
+  - reproduction is prohibited
+  - redistribution prohibited
+  domain: joint-research-centre.ec.europa.eu
+  independence_group: eu-commission-jrc
+  terms_urls:
+  - https://commission.europa.eu/legal-notice_en
+  attribution: 'Source: European Commission Joint Research Centre; original title/link and access date. Identify
+    translations/changes and no endorsement.'
+  permission_basis: 'Reviewed 2026-12-03: JRC footer adopts Commission legal notice, CC BY 4.0 for Commission-owned
+    editorial content unless otherwise indicated. Grant public EU-owned textual metadata/methodology only; individual
+    restrictions and third-party notices prevail. Exclude personal information, restricted access and media. Bounded
+    passage retention only, no full documents or redistribution.'
+- domain: publications.jrc.ec.europa.eu
+  access: false
+  processing: false
+  quotation: false
+  full_document: false
+  passages: false
+  redistribution: false
+  review_status: trusted
+  permission_basis: Only the reviewed public EU-owned /repository/ publication paths are granted; other repository
+    services remain outside this grant.
+- access: true
+  processing: true
+  quotation: true
+  full_document: false
+  passages: true
+  redistribution: false
+  max_passage_chars: 60000
+  review_status: trusted
+  authority: primary
+  license_urls:
+  - https://creativecommons.org/licenses/by/4.0/
+  excluded_url_substrings:
+  - .jpg
+  - .jpeg
+  - .png
+  - .gif
+  - .svg
+  - .ico
+  - .mp4
+  - .mp3
+  - .webm
+  - .wav
+  - .tif
+  - .xlsx
+  - .xls
+  - .zip
+  - .7z
+  - .gz
+  - .nc
+  - .grib
+  - .grb
+  - .h5
+  - .hdf
+  - .shp
+  - .geojson
+  - .7zip
+  - .bz2
+  - .tar
+  restriction_markers:
+  - reproduction prohibited
+  - permission required for reproduction
+  - a dokumentum nem sokszorosítható
+  - all rights reserved by third parties
+  - reproduction is prohibited
+  - redistribution prohibited
+  domain: publications.jrc.ec.europa.eu
+  path_prefixes:
+  - /repository/
+  excluded_path_prefixes:
+  - /repository/login
+  - /repository/admin
+  independence_group: eu-commission-jrc
+  terms_urls:
+  - https://commission.europa.eu/legal-notice_en
+  attribution: 'Source: European Commission Joint Research Centre; publication title, identifier/DOI or original
+    link and access date; identify translations/changes, no endorsement.'
+  permission_basis: 'Reviewed 2026-12-03: JRC Publications Repository footer adopts Commission legal notice. Public
+    EU-owned textual publications/metadata under /repository/ may be processed and quoted with attribution unless
+    a publication-specific restriction applies. Exclude third-party works/rights, separately restricted material,
+    personal information, restricted access and media. Bounded passages only; do not infer permission for linked
+    external datasets, full-file retention or redistribution.'
+agent_instructions:
+  acquisition_coverage: Assess the six original requirements using materially relevant verified evidence. Distinguish
+    substantive missing answers from ordinary qualifications. Focus targeted acquisition/extraction on the highest-priority
+    unresolved requirement, reusing retained originals before searching. Do not require exhaustive corpus processing,
+    duplicate source downloads, bilingual copies of every source, multiple institutions for a product-metadata
+    fact or a separate independent contrary-search ritual. Combined completion derives from constituent criteria
+    and mandatory hu/en discovery plus retained-original examination. Do not turn coverage into the final synthesis.
+  acquisition_extractor: Prioritise product identity, crop/indicator definition, units/denominators, actual spatial
+    support/geographical levels, historical and reference periods, frequency, methodology/revision/update practices,
+    access routes and comparability limitations. Bind exact retained passages. Preserve material time/geographic
+    qualifications and contrary information; avoid indiscriminate extraction of individual historical numeric
+    observations.
+  verifier: Independently evaluate each claim-evidence link against exact retained permitted original text and
+    recorded retrieval provenance. Check measure, crop/indicator, publisher authorship, spatial/time applicability,
+    units, vintages and qualifiers. Do not invent a requirement that the verifier download the same original again
+    or that separate institutions corroborate a publisher describing its own product. Unseen data are not verified.
+  acquisition_writer: Consolidate all materially relevant admissible accumulated knowledge, including partial
+    findings and linked attempts, by research question and subject. Include original product/source identifiers,
+    definitions and units, geographical and historical coverage, frequency/access/update practices, evidenced
+    overlaps, methodological comparability and genuine gaps. Merge duplicate facts without losing qualifiers or
+    vintages. Distinguish verified facts, supported inferences, provisional findings, contradictions and unresolved
+    questions. Reconcile local excerpt uncertainty against other verified findings. Use existing claim/evidence
+    relationships and declared premises; no invented references. Do not reproduce a coverage checklist in place
+    of factual synthesis; give a concise usable answer even when criteria are partial.
+documentation:
+  strategic_milestones: []
+  document_types:
+    investigation_report:
+      sections:
+      - verified_facts
+      - unsupported_claims
+      - contradictions
+      - open_questions
+      - execution
+    domain_review:
+      enabled: false
+    strategic_review:
+      enabled: false

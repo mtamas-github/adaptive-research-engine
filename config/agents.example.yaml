@@ -1,0 +1,8 @@
+director: planner
+researcher: planner
+extractor: planner
+verifier: reviewer
+critic: reviewer
+analyst: planner
+synthesis: planner
+# Optional embeddings profile must be explicitly configured if used.

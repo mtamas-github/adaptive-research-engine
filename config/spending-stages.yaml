@@ -1,0 +1,23 @@
+# Proposals, not spending authorization. Every paid command is an explicit action.
+automatic_progression: false
+stages:
+  connectivity:
+    proposed_usd: 5
+    authorized: false
+  worker_quality:
+    proposed_usd: 10
+    authorized: false
+  adaptive_pilot:
+    proposed_usd: 25
+    authorized: false
+  model_comparison:
+    proposed_usd: 25
+    authorized: false
+  full_investigation:
+    proposed_min_usd: 150
+    proposed_max_usd: 300
+    authorized: false
+  additional_investigations:
+    proposed_min_usd: 100
+    proposed_max_usd: 200
+    authorized: false

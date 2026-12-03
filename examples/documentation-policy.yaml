@@ -1,0 +1,47 @@
+# Apply using: research-engine documents configure PROJECT --policy FILE
+# Overrides merge with config/documentation.yaml; unspecified types remain enabled.
+documentation:
+  default_domain: General
+  strategic_milestones:
+    - decision_proposed
+    - decision_resolved
+    - run_completed
+    - manual
+  strategic_wave_interval: 0
+  max_render_attempts: 3
+  templates:
+    compact_domain: |
+      # {{ title | md }}
+      Project: {{ project.name | md }}
+      {% for section in sections %}
+      ## {{ section.label }}
+      {% for item in section.entries %}
+      - {{ item.text }} {{ item.citations }} ({{ item.status }})
+      {% endfor %}
+      {% endfor %}
+  document_types:
+    domain_review:
+      template: compact_domain
+      sections:
+        - verified_facts
+        - inferences
+        - assumptions
+        - contradictions
+        - recommendations
+        - approved_decisions
+        - open_questions
+    # Additional project-specific document type; no domain-specific engine code.
+    risk_register:
+      level: strategic
+      title: '{{ project.name }}: risk and uncertainty register'
+      template: standard
+      sections:
+        - risks
+        - assumptions
+        - contradictions
+        - open_questions
+      triggers:
+        - decision_milestone
+        - research_milestone
+        - manual
+      enabled: true

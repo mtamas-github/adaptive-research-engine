@@ -1,0 +1,10 @@
+name: Synthetic component investigation
+description: Deterministic infrastructure fixture. No real business research.
+objectives:
+  - Establish which modes a synthetic component supports and record missing tests.
+tasks:
+  - Inspect the synthetic component's supported modes
+hypotheses:
+  - The synthetic component may support more than one mode.
+decisions: []
+documents: []

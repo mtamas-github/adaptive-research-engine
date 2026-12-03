@@ -1,0 +1,98 @@
+# Proposed narrow factual acceptance run; loading this file never authorises dispatch.
+agents:
+  director: luna_low
+  researcher: luna_low
+  extractor: luna_low
+  verifier: terra_medium
+  verifier_secondary: terra_medium
+  critic: luna_low
+  analyst: luna_low
+  synthesis: luna_low
+  acquisition_writer: luna_low
+models:
+  luna_low:
+    max_output_tokens: 8192
+    max_context_chars: 28000
+    timeout: 120
+    retries: 0
+    concurrency: 1
+    fallbacks: []
+  terra_medium:
+    max_output_tokens: 4096
+    max_context_chars: 28000
+    timeout: 180
+    retries: 0
+    concurrency: 1
+    fallbacks: []
+workflow:
+  research_only: true
+  require_human_review: true
+  verification_passes: 1
+research:
+  mode: standard
+  source: web
+  depth: 1
+  breadth: 1
+  timeout: 900
+  max_iterations: 1
+  max_search_results: 5
+  fast_profile: luna_low
+  smart_profile: luna_low
+  strategic_profile: luna_low
+  worker_reasoning_effort: low
+  allow_unrestricted_worker_network: false
+  allowed_domains: [oceanservice.noaa.gov]
+  max_download_bytes: 1000000
+limits:
+  max_cost: 0.50
+  task_cost: 0.50
+  max_tasks: 1
+  max_waves: 1
+  max_depth: 0
+  max_followups: 0
+  max_seconds: 1200
+  concurrency: 1
+  max_retries: 0
+accounting:
+  minimum_task_reservation: 0.50
+  cold_model_estimate: 0.05
+  historical_multiplier: 1
+  reservation_step: 0.01
+  interrupted_minimum_contingency_usd: 0.01
+  search_contingency_usd: 0.01
+acquisition:
+  enabled: true
+  processing_version: 2
+  planner_profile: luna_low
+  extractor_profile: luna_low
+  coverage_profile: luna_low
+  writer_profile: luna_low
+  semantic_correction_attempts: 2
+  downstream_reserve_usd: 0.08
+  search_depth: advanced
+  results_per_query: 5
+  max_rounds: 2
+  max_queries: 4
+  queries_per_round: 2
+  max_sources: 6
+  max_fetch_attempts: 12
+  max_passages: 60
+  passage_chars: 1600
+  batch_chars: 12000
+  max_model_calls: 24
+  max_pdf_pages: 20
+  max_search_attempts: 1
+  require_language_coverage: true
+  require_jurisdiction_coverage: false
+  require_disconfirmation: true
+  question_driven:
+    enabled: true
+    baseline_id: canonical-factual-benchmark-v1
+    protected_stages: [coverage, report]
+    stages:
+      acquisition: {max_model_calls: 2, max_search_calls: 4, max_cost_usd: 0.08}
+      extraction: {max_model_calls: 4, max_search_calls: 0, max_cost_usd: 0.08}
+      verification: {max_model_calls: 6, max_search_calls: 0, max_cost_usd: 0.12}
+      coverage: {max_model_calls: 6, max_search_calls: 0, max_cost_usd: 0.06}
+      report: {max_model_calls: 1, max_search_calls: 0, max_cost_usd: 0.08}
+      criticism: {max_model_calls: 0, max_search_calls: 0, max_cost_usd: 0.02}

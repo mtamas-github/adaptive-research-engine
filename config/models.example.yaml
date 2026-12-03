@@ -1,0 +1,24 @@
+planner:
+  provider: openai
+  model: ${ARE_OPENAI_MODEL}
+  api_key_env: OPENAI_API_KEY
+  structured_output: true
+  tools: false
+  max_output_tokens: 2048
+  retries: 2
+  concurrency: 2
+reviewer:
+  provider: openrouter
+  model: ${ARE_OPENROUTER_MODEL}
+  api_key_env: OPENROUTER_API_KEY
+  structured_output: true
+  max_output_tokens: 2048
+  retries: 2
+  concurrency: 2
+# Example separate embedding assignment; optional, keyword retrieval is the default.
+# embedding:
+#   provider: openai
+#   purpose: embedding
+#   model: ${ARE_EMBEDDING_MODEL}
+#   api_key_env: OPENAI_API_KEY
+#   structured_output: false

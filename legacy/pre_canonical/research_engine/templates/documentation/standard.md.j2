@@ -1,0 +1,15 @@
+# {{ title | md }}
+
+Project: {{ project.name | md }}
+Scope: {{ scope.level }} / {{ scope.name | md }}
+
+This document reproduces persisted research records. Automated source verification is distinct from human approval. Recommendations remain proposals until an explicit human resolution.
+{% for section in sections %}
+## {{ section.label }}
+{% for item in section.entries %}
+- **{{ item.status }}** {{ item.text }} {{ item.citations }}
+  Record: `{{ item.kind }}:{{ item.id }}`{% if item.note %} — {{ item.note }}{% endif %}
+{% else %}
+No records in this category.
+{% endfor %}
+{% endfor %}

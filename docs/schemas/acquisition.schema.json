@@ -1,0 +1,380 @@
+{
+  "$defs": {
+    "AcquisitionScope": {
+      "additionalProperties": false,
+      "properties": {
+        "languages": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 20,
+          "title": "Languages",
+          "type": "array"
+        },
+        "jurisdictions": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 30,
+          "title": "Jurisdictions",
+          "type": "array"
+        },
+        "preferred_source_types": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 30,
+          "title": "Preferred Source Types",
+          "type": "array"
+        },
+        "preferred_domains": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 100,
+          "title": "Preferred Domains",
+          "type": "array"
+        },
+        "restricted_domains": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 100,
+          "title": "Restricted Domains",
+          "type": "array"
+        },
+        "known_original_urls": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 100,
+          "title": "Known Original Urls",
+          "type": "array"
+        }
+      },
+      "title": "AcquisitionScope",
+      "type": "object"
+    },
+    "SourcePermission": {
+      "additionalProperties": false,
+      "properties": {
+        "domain": {
+          "minLength": 1,
+          "title": "Domain",
+          "type": "string"
+        },
+        "access": {
+          "default": true,
+          "title": "Access",
+          "type": "boolean"
+        },
+        "processing": {
+          "default": true,
+          "title": "Processing",
+          "type": "boolean"
+        },
+        "quotation": {
+          "default": true,
+          "title": "Quotation",
+          "type": "boolean"
+        },
+        "redistribution": {
+          "default": false,
+          "title": "Redistribution",
+          "type": "boolean"
+        },
+        "review_status": {
+          "default": "trusted",
+          "enum": [
+            "trusted",
+            "pending"
+          ],
+          "title": "Review Status",
+          "type": "string"
+        },
+        "path_prefixes": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 100,
+          "title": "Path Prefixes",
+          "type": "array"
+        },
+        "excluded_path_prefixes": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 100,
+          "title": "Excluded Path Prefixes",
+          "type": "array"
+        },
+        "license_urls": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 20,
+          "title": "License Urls",
+          "type": "array"
+        },
+        "excluded_url_substrings": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 100,
+          "title": "Excluded Url Substrings",
+          "type": "array"
+        },
+        "restriction_markers": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 40,
+          "title": "Restriction Markers",
+          "type": "array"
+        },
+        "attribution": {
+          "default": "",
+          "title": "Attribution",
+          "type": "string"
+        },
+        "terms_urls": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 20,
+          "title": "Terms Urls",
+          "type": "array"
+        },
+        "full_document": {
+          "default": false,
+          "title": "Full Document",
+          "type": "boolean"
+        },
+        "passages": {
+          "default": false,
+          "title": "Passages",
+          "type": "boolean"
+        },
+        "max_passage_chars": {
+          "default": 8000,
+          "maximum": 10000000,
+          "minimum": 0,
+          "title": "Max Passage Chars",
+          "type": "integer"
+        },
+        "permission_basis": {
+          "maxLength": 2000,
+          "minLength": 3,
+          "title": "Permission Basis",
+          "type": "string"
+        },
+        "authority": {
+          "default": "unknown",
+          "enum": [
+            "primary",
+            "secondary",
+            "unknown"
+          ],
+          "title": "Authority",
+          "type": "string"
+        },
+        "independence_group": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Independence Group"
+        }
+      },
+      "required": [
+        "domain",
+        "permission_basis"
+      ],
+      "title": "SourcePermission",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "enabled": {
+      "default": false,
+      "title": "Enabled",
+      "type": "boolean"
+    },
+    "processing_version": {
+      "default": 1,
+      "enum": [
+        1,
+        2
+      ],
+      "title": "Processing Version",
+      "type": "integer"
+    },
+    "semantic_correction_attempts": {
+      "default": 2,
+      "maximum": 2,
+      "minimum": 0,
+      "title": "Semantic Correction Attempts",
+      "type": "integer"
+    },
+    "downstream_reserve_usd": {
+      "default": 0.8,
+      "minimum": 0,
+      "title": "Downstream Reserve Usd",
+      "type": "number"
+    },
+    "scope": {
+      "$ref": "#/$defs/AcquisitionScope"
+    },
+    "permissions": {
+      "items": {
+        "$ref": "#/$defs/SourcePermission"
+      },
+      "maxItems": 200,
+      "title": "Permissions",
+      "type": "array"
+    },
+    "search_depth": {
+      "default": "advanced",
+      "enum": [
+        "basic",
+        "advanced"
+      ],
+      "title": "Search Depth",
+      "type": "string"
+    },
+    "results_per_query": {
+      "default": 10,
+      "maximum": 20,
+      "minimum": 1,
+      "title": "Results Per Query",
+      "type": "integer"
+    },
+    "max_rounds": {
+      "default": 6,
+      "maximum": 50,
+      "minimum": 1,
+      "title": "Max Rounds",
+      "type": "integer"
+    },
+    "max_queries": {
+      "default": 48,
+      "maximum": 1000,
+      "minimum": 1,
+      "title": "Max Queries",
+      "type": "integer"
+    },
+    "queries_per_round": {
+      "default": 8,
+      "maximum": 100,
+      "minimum": 1,
+      "title": "Queries Per Round",
+      "type": "integer"
+    },
+    "max_sources": {
+      "default": 80,
+      "maximum": 2000,
+      "minimum": 1,
+      "title": "Max Sources",
+      "type": "integer"
+    },
+    "max_fetch_attempts": {
+      "default": 240,
+      "maximum": 10000,
+      "minimum": 1,
+      "title": "Max Fetch Attempts",
+      "type": "integer"
+    },
+    "max_passages": {
+      "default": 1000,
+      "maximum": 100000,
+      "minimum": 1,
+      "title": "Max Passages",
+      "type": "integer"
+    },
+    "passage_chars": {
+      "default": 2400,
+      "maximum": 12000,
+      "minimum": 200,
+      "title": "Passage Chars",
+      "type": "integer"
+    },
+    "batch_chars": {
+      "default": 14000,
+      "maximum": 80000,
+      "minimum": 1000,
+      "title": "Batch Chars",
+      "type": "integer"
+    },
+    "max_model_calls": {
+      "default": 160,
+      "maximum": 10000,
+      "minimum": 1,
+      "title": "Max Model Calls",
+      "type": "integer"
+    },
+    "max_pdf_pages": {
+      "default": 2000,
+      "maximum": 100000,
+      "minimum": 1,
+      "title": "Max Pdf Pages",
+      "type": "integer"
+    },
+    "search_cache_seconds": {
+      "default": 3600,
+      "maximum": 604800,
+      "minimum": 0,
+      "title": "Search Cache Seconds",
+      "type": "integer"
+    },
+    "max_search_attempts": {
+      "default": 1,
+      "maximum": 3,
+      "minimum": 1,
+      "title": "Max Search Attempts",
+      "type": "integer"
+    },
+    "require_language_coverage": {
+      "default": true,
+      "title": "Require Language Coverage",
+      "type": "boolean"
+    },
+    "require_jurisdiction_coverage": {
+      "default": true,
+      "title": "Require Jurisdiction Coverage",
+      "type": "boolean"
+    },
+    "require_disconfirmation": {
+      "default": true,
+      "title": "Require Disconfirmation",
+      "type": "boolean"
+    },
+    "planner_profile": {
+      "default": "luna_low",
+      "title": "Planner Profile",
+      "type": "string"
+    },
+    "extractor_profile": {
+      "default": "luna_low",
+      "title": "Extractor Profile",
+      "type": "string"
+    },
+    "coverage_profile": {
+      "default": "terra_medium",
+      "title": "Coverage Profile",
+      "type": "string"
+    },
+    "writer_profile": {
+      "default": "sol_high",
+      "title": "Writer Profile",
+      "type": "string"
+    }
+  },
+  "title": "AcquisitionConfig",
+  "type": "object"
+}

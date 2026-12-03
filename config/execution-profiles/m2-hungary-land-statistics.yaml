@@ -1,0 +1,124 @@
+# Dedicated proposed USD 1 M2 factual-discovery profile; no paid dispatch authorised by loading.
+agents:
+  director: luna_low
+  researcher: luna_low
+  extractor: luna_low
+  verifier: terra_medium
+  verifier_secondary: terra_medium
+  critic: luna_low
+  analyst: luna_low
+  synthesis: luna_low
+  acquisition_writer: luna_low
+models:
+  luna_low:
+    max_output_tokens: 8192
+    max_context_chars: 40000
+    timeout: 120
+    retries: 0
+    concurrency: 1
+    fallbacks: []
+  terra_medium:
+    max_output_tokens: 4096
+    max_context_chars: 40000
+    timeout: 180
+    retries: 0
+    concurrency: 1
+    fallbacks: []
+workflow:
+  research_only: true
+  require_human_review: true
+  verification_passes: 1
+research:
+  mode: standard
+  source: web
+  depth: 1
+  breadth: 1
+  timeout: 1200
+  max_iterations: 1
+  max_search_results: 5
+  fast_profile: luna_low
+  smart_profile: luna_low
+  strategic_profile: luna_low
+  worker_reasoning_effort: low
+  allow_unrestricted_worker_network: false
+  allowed_domains:
+  - ksh.hu
+  - ec.europa.eu
+  max_download_bytes: 5000000
+  source_urls: []
+  document_paths: []
+limits:
+  max_cost: 1.0
+  task_cost: 1.0
+  max_tasks: 1
+  max_waves: 1
+  max_depth: 0
+  max_followups: 0
+  max_seconds: 1800
+  concurrency: 1
+  max_retries: 0
+accounting:
+  minimum_task_reservation: 1.0
+  cold_model_estimate: 0.05
+  historical_multiplier: 1
+  reservation_step: 0.01
+  interrupted_minimum_contingency_usd: 0.01
+  search_contingency_usd: 0.01
+acquisition:
+  enabled: true
+  processing_version: 2
+  planner_profile: luna_low
+  extractor_profile: luna_low
+  coverage_profile: luna_low
+  writer_profile: luna_low
+  semantic_correction_attempts: 2
+  downstream_reserve_usd: 0.08
+  search_depth: advanced
+  results_per_query: 5
+  max_rounds: 3
+  max_queries: 6
+  queries_per_round: 2
+  max_sources: 12
+  max_fetch_attempts: 36
+  max_passages: 120
+  passage_chars: 2000
+  batch_chars: 14000
+  max_model_calls: 32
+  max_pdf_pages: 20
+  max_search_attempts: 1
+  require_language_coverage: false
+  require_jurisdiction_coverage: false
+  require_disconfirmation: false
+  question_driven:
+    enabled: true
+    baseline_id: m2-official-land-statistics-v1
+    protected_stages:
+    - coverage
+    - report
+    stages:
+      acquisition:
+        max_model_calls: 2
+        max_search_calls: 6
+        max_cost_usd: 0.1
+      extraction:
+        max_model_calls: 8
+        max_search_calls: 0
+        max_cost_usd: 0.12
+      verification:
+        max_model_calls: 8
+        max_search_calls: 0
+        max_cost_usd: 0.4
+      coverage:
+        max_model_calls: 10
+        max_search_calls: 0
+        max_cost_usd: 0.18
+      report:
+        max_model_calls: 1
+        max_search_calls: 0
+        max_cost_usd: 0.08
+      criticism:
+        max_model_calls: 0
+        max_search_calls: 0
+        max_cost_usd: 0
+  scope:
+    known_original_urls: []

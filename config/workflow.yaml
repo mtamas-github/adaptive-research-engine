@@ -1,0 +1,6 @@
+require_human_review: true
+stop_on_critical_blocker: true
+information_weight: 1
+priority_weight: 1
+cost_weight: 1
+duplicate_similarity: 0.94

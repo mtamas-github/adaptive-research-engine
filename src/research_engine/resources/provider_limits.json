@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "models": {
+    "openai:gpt-6-luna": {
+      "revision": "2026-12-02-standard",
+      "maximum_input_tokens": 922000,
+      "maximum_output_tokens": 128000,
+      "input_per_million": "0.10",
+      "cache_write_per_million": "0.125",
+      "output_per_million": "0.50",
+      "long_context_threshold": 272000,
+      "long_context_input_multiplier": "2",
+      "long_context_output_multiplier": "1.5",
+      "documentation_source": "https://developers.openai.com/api/docs/models/gpt-6-luna",
+      "documentation_sha256": "b8ae32391b54f60c1c14026959908bcf7ec0776b53d2f9cf6b1cdcb01da85df8",
+      "reviewed_at": "2026-12-02",
+      "scope": "Global endpoint, default service tier, text Chat Completions, no tools. Unknown models or changed capabilities remain unbounded."
+    }
+  }
+}

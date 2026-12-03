@@ -1,0 +1,8 @@
+director: sol_high
+researcher: sol_high
+extractor: luna_low
+verifier: terra_medium
+critic: opus_high
+analyst: sol_high
+synthesis: carbon_high
+embeddings: embedding_small

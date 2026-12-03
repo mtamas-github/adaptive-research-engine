@@ -1,0 +1,10 @@
+max_cost: 25
+task_cost: 1
+max_tasks: 20
+max_depth: 3
+max_followups: 5
+max_waves: 3
+# Cumulative active processing; human approval and idle driver time are excluded.
+max_seconds: 1800
+concurrency: 2
+max_retries: 2

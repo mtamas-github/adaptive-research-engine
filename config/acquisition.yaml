@@ -1,0 +1,31 @@
+# Canonical question-driven execution. Historical snapshots are data only.
+enabled: true
+processing_version: 2
+question_driven:
+  enabled: true
+planner_profile: luna_low
+extractor_profile: luna_low
+coverage_profile: terra_medium
+writer_profile: sol_high
+search_depth: advanced
+results_per_query: 10
+max_rounds: 6
+max_queries: 48
+queries_per_round: 8
+max_sources: 80
+max_fetch_attempts: 240
+max_passages: 1000
+passage_chars: 2400
+batch_chars: 14000
+max_model_calls: 160
+search_cache_seconds: 3600
+max_search_attempts: 1
+scope:
+  languages: []
+  jurisdictions: []
+  preferred_domains: []
+  restricted_domains: []
+permissions: []
+# No domain is assumed to permit full-copy or passage retention. Supply explicit
+# project-approved permission rules before live evidence acquisition. Setting
+# research.preserve_sources does not grant permission in the evidence-first path.

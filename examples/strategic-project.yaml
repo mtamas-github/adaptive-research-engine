@@ -1,0 +1,84 @@
+# Illustrative configuration only. Importing or validating it performs no research.
+name: Objective-led project example
+description: Evaluate whether a proposed business opportunity merits a limited pilot.
+objectives:
+  - key: viability
+    text: Determine whether the opportunity merits a pilot and identify conditions that would invalidate it.
+    acceptance_criteria:
+      - key: demand
+        text: Establish demand, competing explanations and contrary indications using independent original evidence.
+        min_independent_sources: 2
+      - key: execution
+        text: Establish practical execution constraints and major unresolved risks.
+        min_independent_sources: 2
+domains: [Demand, Execution]
+tasks: []
+hypotheses: [The proposed customer problem may be important enough to justify a pilot.]
+assumptions: [The background description is incomplete and requires external validation.]
+strategic_preferences: [Prefer a reversible pilot before committing significant capital.]
+documents:
+  - path: background-brief.txt
+    classification: reported_unverified
+    origin: founder_brief
+    description: Background narrative and hypotheses; not independently validated evidence.
+methodology:
+  instructions: Triangulate original publications, test alternative explanations, and explicitly report evidence gaps.
+  scope: Assess the opportunity and pilot conditions within the project execution budget.
+  source_preferences: [Original publications, Primary datasets, Directly applicable official guidance]
+  critical_constraints: [Do not treat background figures or generated reports as verified facts.]
+  alternative_explanations: [The reported demand may reflect a temporary or unrepresentative sample.]
+evidence_policy:
+  imported_status: reported_unverified
+  require_original_sources: true
+  require_independent_validation: true
+  investigate_disconfirmation: true
+  min_independent_sources: 2
+planning:
+  enabled: true
+  objectives_as_tasks: false
+  approve_initial_plan: true
+  wave_planning: true
+  operation_budget: 2
+  context_chars: 30000
+  max_plan_tasks: 12
+  max_domains: 30
+  strategic_synthesis_milestones: [] # Optional paid narrative: [run_completed]; default exports need no model.
+research_depth: 2
+research_breadth: 3
+human_review_gates:
+  objective_changes: true
+  approved_decision_changes: true
+  completion: true
+agent_instructions:
+  director: Identify decision-critical unknowns before proposing work. Preserve important contrary findings.
+  researcher: Test the strongest competing explanation and identify inaccessible originals.
+  analyst: Compare all stated alternatives and preserve approval boundaries.
+decisions:
+  - key: pilot
+    text: Should we proceed with a pilot, defer, or reject the opportunity?
+    alternatives: [Proceed with conditions, Defer, Reject]
+    evaluation_criteria: [Evidence quality, Practical feasibility, Reversibility]
+    required_evidence:
+      - key: pilot_basis
+        text: Original evidence covering the benefits, constraints and strongest contrary explanation for each viable alternative.
+        min_independent_sources: 2
+    acceptance_criteria:
+      - key: decision_coverage
+        text: Compare the alternatives against every evaluation criterion and explain remaining uncertainties.
+        min_independent_sources: 2
+    dependencies: []
+    unresolved_questions: []
+    requires_human_approval: true
+required_deliverables:
+  - key: pilot_memo
+    text: Evidence-backed pilot decision memorandum with clear remaining uncertainties.
+    document_type: strategic_review
+    mandatory: true
+    objective_keys: [viability]
+    decision_keys: [pilot]
+    acceptance_criteria:
+      - key: coverage
+        text: Cover demand, execution constraints, alternatives, disconfirmation and unresolved risks with traceable evidence.
+        min_independent_sources: 2
+documentation:
+  strategic_milestones: [strategy_revised, plan_resolved, decision_proposed, decision_resolved, run_completed, manual]

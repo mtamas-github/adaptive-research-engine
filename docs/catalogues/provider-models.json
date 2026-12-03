@@ -1,0 +1,200 @@
+{
+  "checked_at": "2026-12-01T17:04:54.997575+00:00",
+  "request_kind": "unpaid catalogue GET; no inference",
+  "openai": {
+    "url": "https://api.openai.com/v1/models",
+    "available": {
+      "text-embedding-3-small": {
+        "id": "text-embedding-3-small",
+        "object": "model",
+        "created": 1705948997,
+        "owned_by": "system",
+        "shutdown_date": null
+      },
+      "gpt-6.1-terra": {
+        "id": "gpt-6.1-terra",
+        "object": "model",
+        "created": 1791908780,
+        "owned_by": "system",
+        "shutdown_date": null
+      },
+      "gpt-6.2-sol": {
+        "id": "gpt-6.2-sol",
+        "object": "model",
+        "created": 1793642820,
+        "owned_by": "system",
+        "shutdown_date": null
+      },
+      "gpt-6-luna": {
+        "id": "gpt-6-luna",
+        "object": "model",
+        "created": 1789406102,
+        "owned_by": "system",
+        "shutdown_date": null
+      },
+      "gpt-6.2-astra": {
+        "id": "gpt-6.2-astra",
+        "object": "model",
+        "created": 1793430042,
+        "owned_by": "system",
+        "shutdown_date": null
+      }
+    },
+    "missing": []
+  },
+  "openrouter": {
+    "url": "https://openrouter.ai/api/v1/models",
+    "available": {
+      "google/gemini-4-hydrogen": {
+        "id": "google/gemini-4-hydrogen",
+        "canonical_slug": "google/gemini-4-hydrogen-20261112",
+        "context_length": 1048576,
+        "pricing": {
+          "prompt": "0.0000015",
+          "completion": "0.0000075",
+          "image": "0.0000015",
+          "audio": "0.0000015",
+          "input_audio_cache": "0.000000075",
+          "web_search": "0.014",
+          "internal_reasoning": "0.0000075",
+          "input_cache_read": "0.000000075",
+          "input_cache_write": "0.0000000833333333333333"
+        },
+        "top_provider": {
+          "context_length": 1048576,
+          "max_completion_tokens": 943718,
+          "is_moderated": false
+        },
+        "supported_parameters": [
+          "include_reasoning",
+          "max_tokens",
+          "reasoning",
+          "reasoning_effort",
+          "response_format",
+          "seed",
+          "stop",
+          "structured_outputs",
+          "temperature",
+          "tool_choice",
+          "tools",
+          "top_p"
+        ],
+        "endpoints": [
+          "/api/v1/chat/completions",
+          "/api/v1/completions",
+          "/api/v1/messages",
+          "/api/v1/responses"
+        ],
+        "reasoning": {
+          "mandatory": true,
+          "supported_efforts": [
+            "xhigh",
+            "high",
+            "medium",
+            "low"
+          ],
+          "default_effort": "medium"
+        }
+      },
+      "google/gemini-4-carbon": {
+        "id": "google/gemini-4-carbon",
+        "canonical_slug": "google/gemini-4-carbon-20261110",
+        "context_length": 1048576,
+        "pricing": {
+          "prompt": "0.000004",
+          "completion": "0.00002",
+          "image": "0.000004",
+          "audio": "0.000004",
+          "input_audio_cache": "0.0000002",
+          "web_search": "0.014",
+          "internal_reasoning": "0.00002",
+          "input_cache_read": "0.0000002",
+          "input_cache_write": "0.000000375"
+        },
+        "top_provider": {
+          "context_length": 1048576,
+          "max_completion_tokens": 943718,
+          "is_moderated": false
+        },
+        "supported_parameters": [
+          "include_reasoning",
+          "max_tokens",
+          "reasoning",
+          "reasoning_effort",
+          "response_format",
+          "seed",
+          "stop",
+          "structured_outputs",
+          "temperature",
+          "tool_choice",
+          "tools",
+          "top_p"
+        ],
+        "endpoints": [
+          "/api/v1/chat/completions",
+          "/api/v1/completions",
+          "/api/v1/messages",
+          "/api/v1/responses"
+        ],
+        "reasoning": {
+          "mandatory": true,
+          "supported_efforts": [
+            "high",
+            "medium",
+            "low"
+          ],
+          "default_effort": "medium"
+        }
+      },
+      "anthropic/claude-opus-5.5": {
+        "id": "anthropic/claude-opus-5.5",
+        "canonical_slug": "anthropic/claude-opus-5.5-20260921",
+        "context_length": 1000000,
+        "pricing": {
+          "prompt": "0.000004",
+          "completion": "0.00002",
+          "web_search": "0.01",
+          "input_cache_read": "0.0000002",
+          "input_cache_write": "0.000005",
+          "input_cache_write_1h": "0.000008"
+        },
+        "top_provider": {
+          "context_length": 1000000,
+          "max_completion_tokens": 128000,
+          "is_moderated": true
+        },
+        "supported_parameters": [
+          "include_reasoning",
+          "max_completion_tokens",
+          "max_tokens",
+          "reasoning",
+          "reasoning_effort",
+          "response_format",
+          "stop",
+          "structured_outputs",
+          "tool_choice",
+          "tools",
+          "verbosity"
+        ],
+        "endpoints": [
+          "/api/v1/chat/completions",
+          "/api/v1/completions",
+          "/api/v1/messages",
+          "/api/v1/responses"
+        ],
+        "reasoning": {
+          "mandatory": true,
+          "supported_efforts": [
+            "max",
+            "xhigh",
+            "high",
+            "medium",
+            "low"
+          ],
+          "default_effort": "high"
+        }
+      }
+    },
+    "missing": []
+  }
+}

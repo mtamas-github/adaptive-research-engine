@@ -1,0 +1,3 @@
+provider: tavily
+api_key_env: TAVILY_API_KEY
+retries: 2

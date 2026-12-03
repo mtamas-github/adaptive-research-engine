@@ -1,0 +1,83 @@
+# Opt in only. Does not change existing runs or monetary limits.
+agents:
+  director: sol_strategic
+  researcher: sol_worker
+  extractor: luna_low
+  verifier: terra_medium
+  critic: opus_high
+  analyst: sol_high
+  synthesis: carbon_high
+  embeddings: embedding_small
+workflow:
+  strategic_context_chars: 100000
+  verification_passes: 1
+limits:
+  max_cost: 25
+  task_cost: 10
+  max_seconds: 7200
+  max_retries: 0
+research:
+  source: hybrid
+  allow_unrestricted_worker_network: true
+  timeout: 1800
+  fast_profile: luna_worker
+  smart_profile: sol_worker
+  strategic_profile: sol_worker
+models:
+  sol_worker:
+    provider: openai
+    model: gpt-6.2-sol
+    api_key_env: OPENAI_API_KEY
+    reasoning_effort: high
+    supported_reasoning_efforts:
+    - low
+    - medium
+    - high
+    - xhigh
+    - max
+    supports_reasoning: true
+    supports_temperature: false
+    temperature: null
+    structured_output: true
+    tools: true
+    max_output_tokens: 32768
+    max_context_chars: 60000
+    timeout: 600
+    retries: 0
+    concurrency: 2
+    fallbacks: []
+    input_per_million: 2
+    output_per_million: 10
+    requires_approval: false
+    token_limit_parameter: max_completion_tokens
+  luna_worker:
+    provider: openai
+    model: gpt-6-luna
+    api_key_env: OPENAI_API_KEY
+    reasoning_effort: low
+    supported_reasoning_efforts:
+    - none
+    - low
+    - medium
+    - high
+    - xhigh
+    - max
+    supports_reasoning: true
+    supports_temperature: false
+    temperature: null
+    structured_output: true
+    tools: true
+    max_output_tokens: 4096
+    max_context_chars: 60000
+    timeout: 600
+    retries: 0
+    concurrency: 2
+    fallbacks: []
+    input_per_million: 0.1
+    output_per_million: 0.5
+    requires_approval: false
+    token_limit_parameter: max_completion_tokens
+
+acquisition:
+  enabled: true
+  writer_profile: sol_worker

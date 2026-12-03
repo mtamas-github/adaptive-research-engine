@@ -1,0 +1,62 @@
+agents:
+  director: terra_medium
+  researcher: sol_high
+  extractor: luna_low
+  verifier: luna_low
+  critic: hydrogen_low
+  analyst: terra_medium
+  synthesis: hydrogen_low
+models:
+  luna_low:
+    max_output_tokens: 4096
+    max_context_chars: 30000
+    retries: 0
+  terra_medium:
+    max_output_tokens: 4096
+    max_context_chars: 30000
+    retries: 0
+  terra_high:
+    max_output_tokens: 4096
+    max_context_chars: 30000
+    retries: 0
+  sol_high:
+    max_output_tokens: 4096
+    max_context_chars: 30000
+    retries: 0
+  astra_high:
+    max_output_tokens: 4096
+    max_context_chars: 30000
+    retries: 0
+  hydrogen_low:
+    max_output_tokens: 4096
+    max_context_chars: 30000
+    retries: 0
+  carbon_high:
+    max_output_tokens: 4096
+    max_context_chars: 30000
+    retries: 0
+  opus_high:
+    max_output_tokens: 4096
+    max_context_chars: 30000
+    retries: 0
+research:
+  mode: standard
+  depth: 1
+  breadth: 1
+  max_iterations: 1
+  max_search_results: 3
+  worker_reasoning_effort: low
+workflow:
+  verification_passes: 1
+limits:
+  max_cost: 5
+  task_cost: 5
+  max_tasks: 3
+  max_waves: 2
+  max_followups: 1
+  max_seconds: 600
+  concurrency: 1
+  max_retries: 0
+
+acquisition:
+  enabled: true
