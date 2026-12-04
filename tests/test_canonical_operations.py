@@ -11,7 +11,6 @@ import httpx
 import pytest
 from sqlalchemy import select
 
-from research_engine.agents.acquisition import SearchQuery
 from research_engine.config import load_configuration
 from research_engine.config_base import StrictModel
 from research_engine.db.models import (
@@ -19,18 +18,13 @@ from research_engine.db.models import (
     Artifact,
     AuditEvent,
     ResearchBudget,
-    ResearchProject,
     ResearchTask,
     UsageRecord,
 )
-from research_engine.providers.diagnostics import ExecutionDeadlineError
-from research_engine.providers.dispatch import observer
 from research_engine.providers.openai import ProviderFailure, StructuredProvider
 from research_engine.services.accounting import execution_components
-from research_engine.services.acquisition_resources import StageBudgetExhausted
 from research_engine.services.budgets import BudgetExhausted
 from research_engine.services.operation_exposure import bound_model_request
-from research_engine.services.search import TavilySearchClient
 from research_engine.services.tasks import TaskRepository
 from research_engine.workflow.engine import Engine, UncertainOperation
 
@@ -227,48 +221,6 @@ async def test_one_physical_adapter_attempt_even_when_configured_retries(monkeyp
     assert len(calls) == 1 and len(error.value.attempts) == 1
 
 
-@pytest.mark.parametrize("kind", ["budget", "deadline"])
-async def test_adapters_preserve_resource_exception_before_transport(monkeypatch, kind):
-    error = (
-        StageBudgetExhausted("Recorded stage ceiling")
-        if kind == "budget"
-        else ExecutionDeadlineError("Recorded deadline")
-    )
-
-    async def deny(event, details):
-        if event == "provider_dispatch_started":
-            raise error
-
-    config = load_configuration(Path("config"), "balanced")
-    profile = config.models[config.agents["acquisition_extractor"]]
-    profile.api_key_env = "CANONICAL_TEST_KEY"
-    monkeypatch.setenv("CANONICAL_TEST_KEY", "offline-invalid")
-    monkeypatch.setenv("TAVILY_API_KEY", "offline-invalid")
-    calls = []
-    token = observer.set(deny)
-    try:
-        with pytest.raises(type(error)) as model_error:
-            await StructuredProvider(
-                config, transport=httpx.MockTransport(lambda req: calls.append(req))
-            ).generate("acquisition_extractor", {}, Answer)
-        query = SearchQuery(
-            query="Recorded original",
-            requirement_ids=["req-1"],
-            language="en",
-            jurisdiction="Example",
-            source_type="original",
-            intent="original",
-        )
-        with pytest.raises(type(error)) as search_error:
-            await TavilySearchClient(
-                "TAVILY_API_KEY", transport=httpx.MockTransport(lambda req: calls.append(req))
-            ).search(query, config.acquisition, 0.008)
-    finally:
-        observer.reset(token)
-    assert model_error.value is search_error.value is error
-    assert not calls and error.failure_diagnostics["dispatched"] is False
-
-
 async def test_engine_retries_transport_within_one_logical_operation(
     database, project, settings, monkeypatch
 ):
@@ -335,54 +287,6 @@ def test_exposure_uses_bundled_limits_without_incident_directory(monkeypatch, tm
     bound = bound_model_request(request, profile)
     assert bound is not None and bound["missing_receipt"]
     assert Decimal(bound["unreconciled_upper_bound"]) > 0
-
-
-async def test_central_repair_stage_cap_preserves_the_first_receipt(
-    database, project, settings, monkeypatch
-):
-    from research_engine.acquisition_resources_config import ResearchStagePolicy, StageLimit
-
-    calls = []
-
-    def recorded(request):
-        calls.append(request)
-        return response(request, {"answer": "invalid"})
-
-    engine, run, task = await seed(database, project, settings, monkeypatch, recorded)
-    engine.config.acquisition.question_driven = ResearchStagePolicy(
-        enabled=True,
-        stages={"coverage": StageLimit(max_model_calls=1, max_cost_usd=Decimal(".20"))},
-        protected_stages=[],
-    )
-
-    def validate(value):
-        if value.answer != "valid":
-            raise ValueError("Recorded semantic correction required")
-
-    with pytest.raises(StageBudgetExhausted) as error:
-        await engine.agent(
-            project.id,
-            run.id,
-            task.id,
-            "qd:coverage:stage-cap",
-            "acquisition_planner",
-            Answer,
-            {"_research_stage": "coverage"},
-            validate=validate,
-        )
-    assert len(calls) == 1
-    assert len(error.value.usage_metadata["usage_receipts"]) == 1
-    assert error.value.usage_metadata["accounted_cost"] == pytest.approx(0.000015)
-    assert error.value.failure_diagnostics["dispatched"] is True
-    async with database.transaction() as session:
-        starts = list(
-            await session.scalars(
-                select(AuditEvent).where(
-                    AuditEvent.run_id == run.id, AuditEvent.event == "provider_dispatch_started"
-                )
-            )
-        )
-    assert len(starts) == 1
 
 
 async def test_started_dispatched_unknown_operation_stays_blocked(
@@ -590,75 +494,3 @@ async def test_uncertain_director_retains_reservation_for_review(
             )
         )
     assert all(b.reserved == 2 and b.spent == 0 for b in budgets)
-
-
-async def test_coverage_local_labels_are_bound_to_the_exact_physical_request(
-    database, project, settings, monkeypatch
-):
-    from research_engine.agents.answers import QuestionAssessment
-
-    calls = []
-
-    def recorded(http):
-        wire = json.loads(json.loads(http.content)["messages"][-1]["content"].split("\n", 1)[1])
-        assert [e["id"] for r in wire["support"] for e in r["evidence"]] == ["E1"]
-        assert "reference_bindings" not in wire
-        calls.append(wire)
-        return response(
-            http,
-            dict(
-                requirement_id="r",
-                state="partial",
-                provisional_answer="Fixture premise",
-                supporting_evidence_ids=["E1"],
-                gaps=[],
-                followup_queries=[],
-                additional_research_justified=False,
-            ),
-        )
-
-    engine, run, task = await seed(database, project, settings, monkeypatch, recorded)
-    engine.config.agents["acquisition_coverage"] = "luna_low"
-    ids = [str(uuid.uuid4()) for _ in range(2)]
-
-    async def invoke(index, *, owner=project.id):
-        return await engine.agent(
-            owner,
-            run.id,
-            task.id,
-            f"qd:local-{index}",
-            "acquisition_coverage",
-            QuestionAssessment,
-            {"support": [{"evidence": [{"id": ids[index]}]}]},
-        )
-
-    for index in range(2):
-        assert (await invoke(index)).supporting_evidence_ids == [ids[index]]
-    async with database.transaction() as session:
-        other = ResearchProject(name=f"scope-test-{uuid.uuid4()}")
-        session.add(other)
-        await session.flush()
-    try:
-        with pytest.raises(ValueError, match="different project"):
-            await invoke(0, owner=other.id)
-    finally:
-        async with database.transaction() as session:
-            await session.delete(await session.get(ResearchProject, other.id))
-    rows = sorted(await operation_rows(database, run), key=lambda r: r.operation_key)
-    async with database.transaction() as session:
-        first = await session.get(AgentExecution, rows[0].id)
-        first.status = "started"
-        first.output = None
-    assert (await invoke(0)).supporting_evidence_ids == [ids[0]]
-    async with database.transaction() as session:
-        first = await session.get(AgentExecution, rows[0].id)
-        first.status = "started"
-        first.output = None
-        # Both physical requests say E1. The wrong frozen request must still fail.
-        first.provenance = {
-            **first.provenance,
-            "request_artifact": rows[1].provenance["request_artifact"],
-        }
-    with pytest.raises(UncertainOperation):
-        await invoke(0)
-    assert len(calls) == 2

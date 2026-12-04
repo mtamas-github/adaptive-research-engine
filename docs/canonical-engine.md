@@ -42,7 +42,7 @@ There is one extraction implementation and one verification implementation in `s
 - Replay, scale-validation and old smoke execution drivers and CLI routes.
 - The mandatory GPT Researcher dependency and its unused dependency tree. LangGraph/PostgreSQL, provider clients, safe retrieval, provenance, source permissions, project/Director planning, human approvals, accounting and documentation remain.
 
-The validated original source/test snapshot is in `legacy/pre_canonical`, outside the wheel, default test discovery and static checks. No production module imports that archive. The generic validated plan-repair capability now resides with transactional plan application in `services/strategy.py`.
+The validated original source/test snapshot was in `legacy/pre_canonical` (now available only at git tag `pre-replacement`), outside the wheel, default test discovery and static checks. No production module imports that archive. The generic validated plan-repair capability now resides with transactional plan application in `services/strategy.py`.
 
 ## Corrected defects
 

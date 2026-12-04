@@ -1,0 +1,452 @@
+"""The project corpus on the existing schema: the database is the work queue (plan §3).
+
+- Retained material: ``sources``, ``source_documents`` (original bytes, content
+  addressed on disk), ``acquisition_documents`` and ``source_passages``.
+- Pending extraction: a permitted passage whose ``provenance.extracted_for`` lacks
+  one of the brief's criterion keys.
+- Pending verification: ``evidence`` rows still ``unverified``.
+- Criteria are ``tasks`` keyed by a hash of their text, so claims (which need a
+  task) carry over between runs and briefs of the project.
+- Denials are ``audit_events`` (``source_denied``), reported, never fetched again.
+
+Every query filters by project.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import os
+import tempfile
+import uuid
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from research_engine.db.models import (
+    AcquisitionDocument,
+    AgentExecution,
+    AuditEvent,
+    Claim,
+    Evidence,
+    ResearchTask,
+    Source,
+    SourceDocument,
+    SourcePassage,
+)
+from research_engine.db.session import Database
+from research_engine.pipeline.brief import Brief, Criterion, SourceRule
+from research_engine.pipeline.errors import IntegrityViolation
+from research_engine.pipeline.repository import RunState
+from research_engine.services.document_text import TEXT_TRANSFORM, normalize_text
+
+PASSAGE_CHARS = 2_400
+
+
+def digest(value: str | bytes) -> str:
+    return hashlib.sha256(value.encode() if isinstance(value, str) else value).hexdigest()
+
+
+def criterion_key(criterion: Criterion) -> str:
+    return digest(f"criterion:{criterion.text}")
+
+
+@dataclass(frozen=True)
+class PassageRow:
+    passage_id: uuid.UUID
+    source_id: uuid.UUID
+    document_id: uuid.UUID
+    locator: str
+    text: str
+
+
+@dataclass(frozen=True)
+class LinkRow:
+    evidence_id: uuid.UUID
+    claim: str
+    stance: str
+    passage: str
+
+
+@dataclass(frozen=True)
+class ClaimDraft:
+    text: str
+    kind: str
+    criterion_ids: tuple[str, ...]
+    jurisdictions: tuple[str, ...]
+    time_period: str | None
+    units: str | None
+    references: tuple[tuple[uuid.UUID, str], ...]  # (passage id, stance)
+
+
+@dataclass(frozen=True)
+class Retained:
+    document_id: uuid.UUID
+    passages: int
+    withheld: int
+    new: bool
+
+
+def segments(text: str, size: int = PASSAGE_CHARS) -> list[tuple[int, int, str]]:
+    """Cover every character once, preferring line breaks in the second half."""
+    result, start = [], 0
+    while start < len(text):
+        end = min(start + size, len(text))
+        if end < len(text):
+            cut = text.rfind("\n", start + size // 2, end)
+            if cut > start:
+                end = cut + 1
+        result.append((start, end, text[start:end]))
+        start = end
+    return result
+
+
+class Corpus:
+    def __init__(self, db: Database, storage_dir: Path) -> None:
+        self.db, self.storage = db, storage_dir.resolve()
+
+    # ------------------------------------------------------------------ discovery records
+
+    async def attempted_queries(self, project_id: uuid.UUID) -> set[str]:
+        """Identities of every search completed in this project, in any run."""
+        async with self.db.transaction() as session:
+            rows = await session.scalars(
+                select(AgentExecution.output["identity"].astext).where(
+                    AgentExecution.project_id == project_id,
+                    AgentExecution.agent == "search",
+                    AgentExecution.status == "completed",
+                )
+            )
+            return {row for row in rows if row}
+
+    async def record_denial(self, run: RunState, url: str, reason: str) -> None:
+        async with self.db.transaction() as session:
+            session.add(
+                AuditEvent(
+                    project_id=run.project_id,
+                    run_id=run.run_id,
+                    task_id=run.task_id,
+                    actor="pipeline",
+                    event="source_denied",
+                    details={"url": url, "reason": reason},
+                )
+            )
+
+    async def denials(self, project_id: uuid.UUID) -> dict[str, str]:
+        async with self.db.transaction() as session:
+            rows = await session.scalars(
+                select(AuditEvent.details).where(
+                    AuditEvent.project_id == project_id, AuditEvent.event == "source_denied"
+                )
+            )
+            return {row["url"]: row["reason"] for row in rows}
+
+    async def retained_urls(self, project_id: uuid.UUID) -> set[str]:
+        async with self.db.transaction() as session:
+            rows = await session.scalars(
+                select(Source.canonical_url)
+                .join(AcquisitionDocument, AcquisitionDocument.source_id == Source.id)
+                .where(Source.project_id == project_id)
+            )
+            return set(rows)
+
+    # ------------------------------------------------------------------ retention
+
+    async def retain(
+        self, run: RunState, url: str, title: str, raw: bytes, text: str, rule: SourceRule
+    ) -> Retained:
+        """Store one fetched version and its permitted passages. Idempotent per version."""
+        project_id = run.project_id
+        text, normalization = normalize_text(text)
+        policy_hash = digest(f"{rule!r}|{PASSAGE_CHARS}|{TEXT_TRANSFORM}")
+        async with self.db.transaction() as session:
+            source = await self._source(session, project_id, url, title)
+            existing = await session.scalar(
+                select(AcquisitionDocument).where(
+                    AcquisitionDocument.project_id == project_id,
+                    AcquisitionDocument.source_id == source.id,
+                    AcquisitionDocument.raw_content_hash == digest(raw),
+                    AcquisitionDocument.policy_hash == policy_hash,
+                )
+            )
+            if existing is not None:
+                return Retained(existing.id, 0, 0, new=False)
+            original = await self._original(session, source, raw) if rule.full_document else None
+            document = AcquisitionDocument(
+                project_id=project_id,
+                source_id=source.id,
+                original_document_id=original.id if original else None,
+                raw_content_hash=digest(raw),
+                text_hash=digest(text),
+                policy_hash=policy_hash,
+                byte_size=len(raw),
+                provenance={
+                    "rule": rule.domain,
+                    **run.tags,
+                    "text_normalization": normalization,
+                },
+            )
+            session.add(document)
+            await session.flush()
+            kept, withheld = self._passages(session, source, document, text, rule)
+            return Retained(document.id, kept, withheld, new=True)
+
+    async def _source(
+        self, session: AsyncSession, project_id: uuid.UUID, url: str, title: str
+    ) -> Source:
+        source = await session.scalar(
+            select(Source).where(Source.project_id == project_id, Source.canonical_url == url)
+        )
+        if source is None:
+            source = Source(
+                project_id=project_id,
+                original_url=url,
+                canonical_url=url,
+                title=title,
+                retrieval_status="retrieved",
+            )
+            session.add(source)
+            await session.flush()
+        return source
+
+    async def _original(self, session: AsyncSession, source: Source, raw: bytes) -> SourceDocument:
+        content_hash, location = self._store_bytes(source.project_id, raw)
+        original = await session.scalar(
+            select(SourceDocument).where(
+                SourceDocument.source_id == source.id, SourceDocument.content_hash == content_hash
+            )
+        )
+        if original is None:
+            original = SourceDocument(
+                project_id=source.project_id,
+                source_id=source.id,
+                content_hash=content_hash,
+                location=location,
+                byte_size=len(raw),
+            )
+            session.add(original)
+            source.content_hash, source.document_location = content_hash, location
+            await session.flush()
+        return original
+
+    def _passages(
+        self,
+        session: AsyncSession,
+        source: Source,
+        document: AcquisitionDocument,
+        text: str,
+        rule: SourceRule,
+    ) -> tuple[int, int]:
+        allowance = len(text) if rule.full_document else rule.max_passage_chars
+        kept = withheld = 0
+        for start, end, chunk in segments(text):
+            retain = allowance >= len(chunk)
+            allowance -= len(chunk) if retain else 0
+            kept, withheld = kept + retain, withheld + (not retain)
+            session.add(
+                SourcePassage(
+                    project_id=source.project_id,
+                    source_id=source.id,
+                    acquisition_document_id=document.id,
+                    content_hash=digest(chunk),
+                    text=chunk if retain else None,
+                    locator=f"characters {start}:{end}",
+                    start_offset=start,
+                    end_offset=end,
+                    provenance={"retention": "permitted" if retain else "withheld"},
+                )
+            )
+        return kept, withheld
+
+    def _store_bytes(self, project_id: uuid.UUID, content: bytes) -> tuple[str, str]:
+        """Content-addressed, written once; an existing file must still match its hash."""
+        content_hash = digest(content)
+        path = self.storage / str(project_id) / "objects" / content_hash[:2] / content_hash
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if path.exists():
+            if digest(path.read_bytes()) != content_hash:
+                raise IntegrityViolation(f"Stored document {content_hash} no longer matches")
+            return content_hash, str(path)
+        descriptor, temporary = tempfile.mkstemp(prefix=".pending-", dir=path.parent)
+        try:
+            with os.fdopen(descriptor, "wb") as stream:
+                stream.write(content)
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(temporary, path)
+        finally:
+            if os.path.exists(temporary):
+                os.unlink(temporary)
+        return content_hash, str(path)
+
+    # ------------------------------------------------------------------ extraction queue
+
+    async def criterion_tasks(
+        self, brief: Brief, task_id: uuid.UUID | None = None
+    ) -> dict[str, uuid.UUID]:
+        """One task per criterion text, created on first use. Inside a strategic run,
+        every criterion belongs to the strategic task."""
+        if task_id is not None:
+            return {c.criterion_id: task_id for c in brief.criteria}
+        async with self.db.transaction() as session:
+            tasks: dict[str, uuid.UUID] = {}
+            for criterion in brief.criteria:
+                key = criterion_key(criterion)
+                task = await session.scalar(
+                    select(ResearchTask).where(
+                        ResearchTask.project_id == brief.project_id,
+                        ResearchTask.canonical_key == key,
+                    )
+                )
+                if task is None:
+                    task = ResearchTask(
+                        project_id=brief.project_id,
+                        text=criterion.text,
+                        canonical_key=key,
+                        reason="pipeline criterion",
+                    )
+                    session.add(task)
+                    await session.flush()
+                tasks[criterion.criterion_id] = task.id
+            return tasks
+
+    async def unextracted(self, brief: Brief) -> list[PassageRow]:
+        """Permitted passages not yet extracted for every criterion of the brief."""
+        keys = {criterion_key(c) for c in brief.criteria}
+        async with self.db.transaction() as session:
+            rows = (
+                await session.scalars(
+                    select(SourcePassage)
+                    .join(
+                        AcquisitionDocument,
+                        AcquisitionDocument.id == SourcePassage.acquisition_document_id,
+                    )
+                    .where(
+                        SourcePassage.project_id == brief.project_id,
+                        SourcePassage.text.is_not(None),
+                        ~AcquisitionDocument.provenance.has_key("quarantined"),
+                    )
+                    .order_by(SourcePassage.created_at, SourcePassage.start_offset)
+                )
+            ).all()
+        pending = []
+        for row in rows:
+            if keys <= set(row.provenance.get("extracted_for", [])):
+                continue
+            text = row.text or ""
+            if digest(text) != row.content_hash:
+                raise IntegrityViolation(f"Passage {row.id} text no longer matches its hash")
+            pending.append(
+                PassageRow(row.id, row.source_id, row.acquisition_document_id, row.locator, text)
+            )
+        return pending
+
+    async def save_extraction(
+        self,
+        brief: Brief,
+        passages: list[PassageRow],
+        claims: list[ClaimDraft],
+        *,
+        task_id: uuid.UUID | None = None,
+    ) -> int:
+        """Persist accepted claims and their links, then mark the passages extracted.
+        One transaction, so a crash leaves the passages pending and nothing half-saved."""
+        tasks = await self.criterion_tasks(brief, task_id)
+        keys = sorted(criterion_key(c) for c in brief.criteria)
+        by_id = {p.passage_id: p for p in passages}
+        links = 0
+        async with self.db.transaction() as session:
+            for draft in claims:
+                claim = Claim(
+                    project_id=brief.project_id,
+                    task_id=tasks[draft.criterion_ids[0]],
+                    text=draft.text,
+                    kind=draft.kind,
+                    jurisdiction=", ".join(draft.jurisdictions) or None,
+                    time_period=draft.time_period,
+                    units=draft.units,
+                    provenance={"criterion_keys": _keys(brief, draft.criterion_ids)},
+                )
+                session.add(claim)
+                await session.flush()
+                for passage_id, stance in draft.references:
+                    passage = by_id[passage_id]
+                    session.add(
+                        Evidence(
+                            project_id=brief.project_id,
+                            source_id=passage.source_id,
+                            passage_id=passage.passage_id,
+                            claim_id=claim.id,
+                            locator=passage.locator,
+                            excerpt=passage.text,
+                            stance=stance,
+                            provenance={"acquisition_document_id": str(passage.document_id)},
+                        )
+                    )
+                    links += 1
+            await self._mark_extracted(session, brief.project_id, list(by_id), keys)
+        return links
+
+    async def _mark_extracted(
+        self, session: AsyncSession, project_id: uuid.UUID, ids: list[uuid.UUID], keys: list[str]
+    ) -> None:
+        rows = await session.scalars(
+            select(SourcePassage).where(
+                SourcePassage.project_id == project_id, SourcePassage.id.in_(ids)
+            )
+        )
+        for row in rows:
+            done = sorted(set(row.provenance.get("extracted_for", [])) | set(keys))
+            row.provenance = {**row.provenance, "extracted_for": done}
+
+    async def skip_extraction(self, brief: Brief, passage: PassageRow, reason: str) -> None:
+        """A passage that cannot be sent is marked so it does not stay pending forever."""
+        async with self.db.transaction() as session:
+            keys = sorted(criterion_key(c) for c in brief.criteria)
+            await self._mark_extracted(session, brief.project_id, [passage.passage_id], keys)
+            row = await session.get(SourcePassage, passage.passage_id)
+            if row is not None:
+                row.provenance = {**row.provenance, "extraction_skipped": reason}
+
+    # ------------------------------------------------------------------ verification queue
+
+    async def pending_links(self, project_id: uuid.UUID) -> list[LinkRow]:
+        async with self.db.transaction() as session:
+            rows = (
+                await session.execute(
+                    select(Evidence.id, Claim.text, Evidence.stance, Evidence.excerpt)
+                    .join(Claim, Claim.id == Evidence.claim_id)
+                    .where(
+                        Evidence.project_id == project_id,
+                        Evidence.verification_status == "unverified",
+                    )
+                    .order_by(Evidence.created_at)
+                )
+            ).all()
+        return [LinkRow(*row) for row in rows]
+
+    async def save_verdicts(
+        self,
+        project_id: uuid.UUID,
+        verdicts: dict[uuid.UUID, tuple[bool, dict[str, Any]]],
+        *,
+        run: RunState,
+        status_if_rejected: str = "rejected",
+    ) -> None:
+        async with self.db.transaction() as session:
+            rows = await session.scalars(
+                select(Evidence).where(
+                    Evidence.project_id == project_id, Evidence.id.in_(list(verdicts))
+                )
+            )
+            for row in rows:
+                verified, detail = verdicts[row.id]
+                row.verification_status = "verified" if verified else status_if_rejected
+                row.provenance = {**row.provenance, "verdict": detail, **run.tags}
+
+
+def _keys(brief: Brief, criterion_ids: tuple[str, ...]) -> list[str]:
+    by_id = {c.criterion_id: c for c in brief.criteria}
+    return [criterion_key(by_id[i]) for i in criterion_ids]

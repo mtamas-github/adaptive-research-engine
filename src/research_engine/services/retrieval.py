@@ -17,6 +17,10 @@ class UnsafeURL(ValueError):
     pass
 
 
+class SourceTooLarge(ValueError):
+    """The source exceeds the download limit."""
+
+
 def canonical_url(url: str) -> str:
     parsed = urlsplit(url)
     if (
@@ -141,12 +145,12 @@ class SafeRetriever:
                         continue
                     response.raise_for_status()
                     if int(response.headers.get("content-length", "0")) > self.max_bytes:
-                        raise ValueError("Source exceeds download limit")
+                        raise SourceTooLarge("Source exceeds download limit")
                     chunks, size = [], 0
                     async for chunk in response.aiter_bytes():
                         size += len(chunk)
                         if size > self.max_bytes:
-                            raise ValueError("Source exceeds download limit")
+                            raise SourceTooLarge("Source exceeds download limit")
                         chunks.append(chunk)
                     raw = b"".join(chunks)
                     licenses = [

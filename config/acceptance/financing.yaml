@@ -1,0 +1,42 @@
+# Phase 5 live acceptance brief (financing). Question and criteria from the original project brief.
+project_id: a3944005-fcae-4191-a3ed-20e590dacb73
+question: What financing products are currently available to agricultural businesses in Hungary, who provides
+  them, and what are their documented terms, eligibility requirements and restrictions?
+criteria:
+- id: c1
+  text: Identify agricultural financing providers and their actual publicly documented products.
+- id: c2
+  text: Establish product purposes, including working capital, equipment, land acquisition and agricultural
+    investment where applicable.
+- id: c3
+  text: Establish documented financing amounts, interest rates, fees, maturities, collateral, guarantees
+    and repayment conditions where publicly available.
+- id: c4
+  text: Establish eligibility criteria, restrictions, application requirements, effective dates and current
+    availability.
+- id: c5
+  text: Distinguish commercial financing, subsidised financing, publicly supported lending and guarantee
+    schemes.
+- id: c6
+  text: Consolidate the findings into a useful factual comparison, with original source references and
+    explicit information gaps.
+required_languages:
+- hu
+- en
+jurisdiction: Hungary
+mode: full
+sources:
+  use_acquisition_permissions: true
+  permissions_file: projects/a459ed21-e99a-451e-bc26-99abb5dd752d/inputs/project.yaml
+  permitted_hosts: []
+  denied_hosts: []
+known_urls: []
+limits:
+  max_usd: 2
+  max_active_seconds: 1800
+models:
+  planner: luna_low
+  extractor: luna_low
+  assessor: luna_low
+  verifier: terra_medium
+  writer: terra_medium

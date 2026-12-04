@@ -31,7 +31,7 @@ testpaths = ["tests"]
 markers = ["integration: requires PostgreSQL", "live: explicitly enabled paid provider tests"]
 
 [tool.ruff]
-extend-exclude = ["legacy", "backup"]
+extend-exclude = ["backup"]
 line-length = 100
 target-version = "py312"
 [tool.ruff.lint]

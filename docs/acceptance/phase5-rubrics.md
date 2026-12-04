@@ -1,0 +1,151 @@
+# Phase 5 evaluation rubrics
+
+Written by the reviewer before the live runs. For evaluating the final reports only:
+never an input to the engine (briefs, prompts, configuration or fixtures).
+
+## Approved run configuration
+
+| Parameter | Approved |
+|---|---|
+| M3 run | at most $2 |
+| Financing run | at most $2 |
+| Total | at most $4 |
+| Planner, extractor, assessor | `luna_low` |
+| Verifier, writer | `terra_medium` |
+| Manual intervention | none during execution |
+
+## 1. Crop yields and drought
+
+- [ ] Identify the official KSH historical wheat and maize yield datasets, including product identifiers and original links.
+- [ ] Distinguish harvested area, production volume and yield, including their measurement units.
+- [ ] Establish actual historical coverage and latest available observations at national level.
+- [ ] Identify county-level or regional datasets for both crops, including geographical definitions and historical coverage.
+- [ ] Identify relevant HungaroMet historical meteorological datasets, including observation types, station coverage and available periods.
+- [ ] Identify relevant Copernicus drought indicators, including their definitions, spatial resolution, frequency and historical availability.
+- [ ] Establish a defensible potential historical overlap between crop and environmental datasets.
+- [ ] Explain geographical and temporal alignment requirements, methodological changes and genuine limitations.
+- [ ] Produce a coherent, consolidated report with traceable original evidence and no unsupported causal conclusions.
+
+Reference points:
+
+| Known reference | Expected discovery |
+|---|---|
+| KSH mez0018 | National crop yield statistics |
+| KSH mez0071 and mez0072 | Territorial wheat and maize statistics |
+| HungaroMet homogenised station series | Observations from 1901 to the previous year, ten stations (per the earlier description) |
+| Copernicus Combined Drought Indicator | Operational from 2012, about 5 km resolution |
+| Potential comparison period | From 2012, subject to actual overlap |
+| Methodological limitations | Territorial definitions, measurement differences, aggregation, crop-season alignment |
+
+## 2. Agricultural financing
+
+Score each item as satisfied, partial, missing or permission-blocked. Evaluate operational
+success, substantive success and reporting quality independently. Permission limits explain
+incomplete findings but are not substantive success; an honest no-evidence report shows only
+graceful failure handling.
+
+Substantive:
+
+- [ ] Identify multiple actual financing providers and named agricultural financing products.
+- [ ] Distinguish commercial banks, public financing institutions, programme operators, guarantors and subsidy administrators.
+- [ ] Identify working capital and seasonal agricultural financing products.
+- [ ] Identify machinery, equipment and leasing products.
+- [ ] Identify land acquisition and agricultural investment financing products.
+- [ ] Establish documented financing amounts, interest rates, fees and maturities where available.
+- [ ] Establish collateral, guarantees and repayment conditions.
+- [ ] Establish applicant eligibility, restrictions and application requirements.
+- [ ] Distinguish commercial lending, subsidised lending and public guarantee programmes.
+- [ ] Establish publication dates, effective dates and current application availability.
+- [ ] Distinguish advertised financing terms from actual approvals and disbursements.
+
+Reporting:
+
+- [ ] A coherent product-by-product comparison.
+- [ ] Hungarian product names and original source links preserved.
+- [ ] Material factual statements supported by verified evidence.
+- [ ] Current, historical and unconfirmed product conditions distinguished.
+- [ ] Missing information and source-permission limitations explicitly identified.
+- [ ] No duplicated findings, inconsistent conclusions or internal reference-label leakage.
+- [ ] No commercial feasibility assessments, investment recommendations or conclusions about the proposed business model.
+
+Operational:
+
+- [ ] Completes without manual intervention.
+- [ ] Discovery in Hungarian and English.
+- [ ] Respects source permissions and resource limits.
+- [ ] Persists the research outcome and produces a useful report.
+- [ ] Reconciles all provider dispatches and expenditure.
+- [ ] Accurate and actionable terminal stop reason.
+
+## Results
+
+**Review outcome (independent review, 4 December 2026):** the replacement controller is
+accepted operationally. Substantive research acceptance and reporting acceptance are
+incomplete for both runs and are not recorded as passed. Outstanding research-effectiveness
+problems:
+
+1. Discovery concentrated on subjects already researched instead of unresolved criteria and
+   permitted alternative publishers.
+2. Verification accepted supported but materially irrelevant or outdated material (for
+   example the Chad tied-aid credit agreement and an agricultural degree curriculum in the
+   financing run).
+3. The writer omitted material conditions already in verified evidence (for example the
+   31 December 2026 contract deadline for dairy-processing loans).
+
+### M3 attempt 4 (run `0bbcac80`, $0.81)
+
+| Checklist item | Result |
+|---|---|
+| KSH wheat and maize datasets with identifiers and links | Partial: 4.1.21, 4.1.15, 6.4.1.8 with links; mez0018/0071/0072 not found |
+| Area, production and yield distinguished, with units | Met |
+| National coverage and latest observations | Partial: 1990–2020 displayed; latest not established |
+| County or regional datasets for both crops | Partial: 2023 county-level wheat and maize yields from KSH's 2023 crop-results publication (wheat combines Pest county and Budapest) and the regional maize table 6.4.1.8; no historical county or regional series for wheat |
+| HungaroMet historical meteorological datasets | Not met: odp.met.hu never reached |
+| Copernicus drought indicators | Not met: no Copernicus source |
+| Defensible historical overlap | Partial: built on KSH's PAI-based drought area, not on Copernicus |
+| Alignment requirements and limitations | Mostly met: 2018 territorial change, units, PAI reference period |
+| Coherent, traceable report with no causal claims | Partial: no causal claims, but internal labels leak and one overlap figure is inconsistent |
+
+### Financing (run `1d29522a`, $0.734984)
+
+Report: `reports/financing-report.md`. Dossier with reconciliation, coverage, execution history and evidence inventory: `reports/financing-dossier.md`.
+
+**Substantive: not met** (largely permission-blocked, plus one matching defect)
+
+| Item | Score | Basis |
+|---|---|---|
+| Multiple providers and named products | Partial / permission-blocked | MFB Agrár Forgóeszköz Hitelprogram 2025, MFB Élelmiszeripari Forgóeszköz Hitelprogram 2025, Agrár Széchenyi Kártya measures (named in legislation). MFB, KAVOSZ, AVHGA, OTP, MBH, Raiffeisen, Erste and UniCredit pages were all refused |
+| Distinguish banks, public institutions, operators, guarantors, subsidy administrators | Partial | Interest subsidy, grant, state guarantee and tied aid distinguished; institutions' roles not classified |
+| Working capital and seasonal products | Partial | MFB working-capital programmes and their interest support; drought and frost loan subsidies listed |
+| Machinery, equipment and leasing | Partial | Leasing-fee support under 114/2008. (IX. 5.) FVM rendelet listed; no product terms |
+| Land acquisition and investment | Partial / permission-blocked | Investment support (up to HUF 250 million) and the historical 2001 scheme; no land-purchase product (MFB NHP Földhitel and MBH termőföldvásárlási hitel refused) |
+| Amounts, rates, fees, maturities | Partial | Subsidy percentages, HUF 1 million per animal, HUF 250 million cap; no interest rates or fees. The 20-year term belongs to an Eximbank tied-aid credit and does not establish financing available to Hungarian agricultural borrowers |
+| Collateral, guarantees, repayment | Partial | 2020 crisis guarantee (up to 90%, six years); no-fee state guarantee under the 2001 decree; no collateral terms |
+| Eligibility, restrictions, application requirements | Partial | Dairy-animal basis, TEÁOR’25 10.51, 25% own funds, loan-commitment certificate (historical) |
+| Commercial vs subsidised vs guarantee | Partial | Distinguished as mechanisms; no commercial product established |
+| Publication, effective dates, current availability | Partial | Decree identifiers and dates; current availability not established |
+| Advertised terms vs actual approvals and disbursements | Missing | Not addressed except the historical disbursement condition |
+
+**Reporting: partial**
+
+| Item | Score | Basis |
+|---|---|---|
+| Product-by-product comparison | Missing | A list of findings, not a comparison |
+| Hungarian names and original links | Partial | Hungarian names appear in the criteria; findings translate them; sources are issue-level Magyar Közlöny links with weak titles |
+| Statements supported by verified evidence | Satisfied | Every finding cited; 0 statements rejected |
+| Current, historical and unconfirmed distinguished | Partial | The 2001 scheme is marked historical; the 2020 guarantee is not; current status of the 2025 programmes is unestablished but not flagged per product |
+| Missing information and permission limits explicit | Partial | Missing terms stated; permission limits appear only in "Sources not used", with the same reason for every refusal |
+| No duplicates, inconsistencies or label leakage | Partial | No duplicates. Criterion 6 leaks the labels ("the supplied references identify only evidence labels"). The criteria cite Eximbank tied aid, 50% concessionality and a 20-year term that the findings omit; that material is irrelevant to Hungarian agricultural borrowers in any case |
+| No feasibility or recommendations | Satisfied | None |
+
+**Operational: met, with one weakness**
+
+| Item | Score | Basis |
+|---|---|---|
+| No manual intervention | Satisfied | One unattended run |
+| Discovery in Hungarian and English | Satisfied | 15 Hungarian and 9 English searches |
+| Respects permissions and limits | Satisfied | $0.73 of $2, 4 rounds, 24 searches; no refused page fetched. Over-restrictive because of the `www.` defect |
+| Outcome persisted, useful report | Satisfied | Partial narrative persisted and delivered |
+| Dispatches and expenditure reconciled | Satisfied | 80 dispatches, 80 settled; ledger $0.734984 equals usage rows; $0 unknown |
+| Accurate, actionable stop reason | Partial | `max_rounds` is accurate, but the report does not say that most candidate sources were refused by policy, which was the binding limit |
+

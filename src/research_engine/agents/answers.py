@@ -4,9 +4,27 @@ from typing import Any, Literal
 
 from pydantic import Field, SkipValidation, field_serializer
 
-from research_engine.agents.acquisition import SearchQuery
 from research_engine.agents.schemas import ResearchGap
 from research_engine.config_base import StrictModel
+
+
+class SearchQuery(StrictModel):
+    query: str = Field(min_length=3, max_length=400)
+    requirement_ids: list[str] = Field(min_length=1, max_length=50)
+    language: str = Field(
+        min_length=2,
+        max_length=40,
+        description="One exact value from trusted scope.languages; no language names, aliases or combined values",
+    )
+    jurisdiction: str = Field(
+        min_length=1,
+        max_length=100,
+        description="One exact operational jurisdiction from trusted scope.jurisdictions; describe other legal origins/applicability in query text",
+    )
+    source_type: str = Field(min_length=1, max_length=100)
+    intent: Literal["support", "disconfirm", "original", "human_followup"]
+    preferred_domains: list[str] = Field(default_factory=list, max_length=100)
+    restricted_domains: list[str] = Field(default_factory=list, max_length=100)
 
 
 class EvidenceConflict(StrictModel):

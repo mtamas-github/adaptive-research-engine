@@ -428,163 +428,6 @@ def run_resume(
     execute(drive_run(None, run_id, approved_models=approve_model, allow_paid=allow_paid))
 
 
-async def factual_synthesis_command(
-    run_id: str,
-    task_id: str,
-    model_profile: str,
-    allocation: Decimal,
-    max_output_tokens: int,
-    max_context_chars: int | None,
-    report_cost_limit: Decimal | None,
-    allow_paid: bool,
-    proposal_hash: str | None,
-    output: Path | None,
-) -> None:
-    settings = Settings()
-    database = Database(settings.database_url)
-    try:
-        async with database.transaction() as session:
-            run = await session.get(ResearchRun, identifier(run_id))
-            if run is None:
-                raise ValueError("Unknown research run")
-            config = Configuration.model_validate(run.settings)
-        engine = Engine(database, settings, config, StructuredProvider(config, settings.prompt_dir))
-        manifest = await engine.synthesize_only(
-            identifier(run_id),
-            identifier(task_id),
-            writer_profile=model_profile,
-            allocation=allocation,
-            max_output_tokens=max_output_tokens,
-            max_context_chars=max_context_chars,
-            report_cost_limit=report_cost_limit,
-            allow_paid=allow_paid,
-            proposal_hash=proposal_hash,
-        )
-        if output:
-            output.parent.mkdir(parents=True, exist_ok=True)
-            await asyncio.to_thread(
-                output.write_text,
-                json.dumps(manifest, ensure_ascii=False, indent=2, default=json_value) + "\n",
-                encoding="utf-8",
-            )
-        summary = {
-            k: v for k, v in manifest.items() if k not in {"requests", "inventory", "result"}
-        }
-        if isinstance(result := manifest.get("result"), dict):
-            summary["synthesis_status"] = result.get("synthesis_status")
-            summary["deferred_batches"] = result.get("deferred_batches", [])
-        console.print_json(data=summary)
-        if not allow_paid:
-            console.print("Prepared only: no provider calls or budget reservations performed.")
-            console.print(
-                f"Execute after approval: research-engine run synthesize {run_id} "
-                f"--task-id {task_id} --model-profile {model_profile} --allocation {allocation} "
-                f"--max-output-tokens {max_output_tokens} --proposal-hash {manifest['proposal_hash']} --allow-paid"
-                + (f" --max-context-chars {max_context_chars}" if max_context_chars else "")
-                + (
-                    f" --report-cost-limit {report_cost_limit}"
-                    if report_cost_limit is not None
-                    else ""
-                )
-            )
-    finally:
-        await database.close()
-
-
-@for_group["run"].command("synthesize")
-def run_synthesize(
-    run_id: str,
-    task_id: str = typer.Option(...),
-    model_profile: str = typer.Option(...),
-    allocation: str = typer.Option("0.08"),
-    max_output_tokens: int = typer.Option(8192),
-    max_context_chars: int | None = typer.Option(None),
-    report_cost_limit: str | None = typer.Option(None),
-    proposal_hash: str | None = typer.Option(None),
-    output: Path | None = typer.Option(None, dir_okay=False),
-    allow_paid: bool = False,
-) -> None:
-    """Prepare a separately accounted factual report; never repeats research."""
-    execute(
-        factual_synthesis_command(
-            run_id,
-            task_id,
-            model_profile,
-            Decimal(allocation),
-            max_output_tokens,
-            max_context_chars,
-            Decimal(report_cost_limit) if report_cost_limit is not None else None,
-            allow_paid,
-            proposal_hash,
-            output,
-        )
-    )
-
-
-async def prepare_continuation(
-    run_id: str,
-    profile: str,
-    passages: Path,
-    allocation: Decimal,
-    note: str,
-    source_task_id: str | None = None,
-    allow_acquisition: bool = False,
-) -> None:
-    """Prepare and validate a linked retry without invoking any paid operation."""
-    import hashlib
-
-    raw = await asyncio.to_thread(passages.read_bytes)
-    manifest = json.loads(raw)
-    if manifest.get("run_id") != run_id:
-        raise ValueError("Retained-passage selection belongs to another run")
-    selected = [identifier(p["passage_id"]) for p in manifest["core_passages"]]
-    reuse = manifest.get("reuse_without_repeating_successful_operations", {})
-    settings = Settings()
-    config = load_configuration(settings.config_dir, profile)
-    database = Database(settings.database_url)
-    try:
-        engine = Engine(database, settings, config, StructuredProvider(config, settings.prompt_dir))
-        task = await engine.create_continuation(
-            identifier(run_id),
-            passage_ids=selected,
-            context_passage_ids=[identifier(v) for v in reuse.get("header_and_year_passages", [])],
-            existing_evidence_ids=[identifier(v) for v in reuse.get("verified_evidence_ids", [])],
-            allocation=allocation,
-            note=note,
-            source_task_id=identifier(source_task_id) if source_task_id else None,
-            manifest_hash=hashlib.sha256(raw).hexdigest(),
-            allow_acquisition=allow_acquisition,
-            lead_urls=manifest.get("lead_urls", []),
-        )
-        console.print(f"Prepared continuation task: {task.id}")
-        console.print(
-            f"Run: {run_id}; pending allocation: USD {allocation}; no paid calls executed"
-        )
-        console.print(f"Start: research-engine run resume {run_id} --allow-paid")
-    finally:
-        await database.close()
-
-
-@for_group["run"].command("continue")
-def run_continue(
-    run_id: str,
-    profile: str = typer.Option(...),
-    passages: Path = typer.Option(..., exists=True, dir_okay=False, readable=True),
-    allocation: str = typer.Option(...),
-    note: str = typer.Option(...),
-    source_task_id: str | None = typer.Option(None),
-    allow_acquisition: bool = typer.Option(
-        False,
-        help="Allow adaptive acquisition under the unchanged original source policy and cumulative limits",
-    ),
-) -> None:
-    execute(
-        prepare_continuation(
-            run_id, profile, passages, Decimal(allocation), note, source_task_id, allow_acquisition
-        )
-    )
-
-
 @for_group["run"].command("status")
 def run_status(run_id: str) -> None:
     execute(show_record(ResearchRun, run_id))
@@ -1272,3 +1115,74 @@ def export_research_command(
             await database.close()
 
     execute(work())
+
+
+pipeline_group = typer.Typer(no_args_is_help=True, help="Replacement research pipeline.")
+app.add_typer(pipeline_group, name="pipeline")
+
+
+@pipeline_group.command("run")
+def pipeline_run(
+    brief_file: Path = typer.Argument(..., exists=True, dir_okay=False),
+    run_id: str | None = typer.Option(None, help="Resume this run (same brief and mode)."),
+    profile: str | None = typer.Option(None, help="Execution profile for role models."),
+    allow_paid: bool = typer.Option(False, help="Required: the run calls paid providers."),
+    approve_model: list[str] = typer.Option([], help="Approve an approval-required profile."),
+) -> None:
+    """Run or resume a factual investigation with the replacement pipeline."""
+    execute(_pipeline_run(brief_file, run_id, profile, allow_paid, approve_model))
+
+
+async def _pipeline_run(
+    brief_file: Path,
+    run_id: str | None,
+    profile: str | None,
+    allow_paid: bool,
+    approved: list[str],
+) -> None:
+    from research_engine.pipeline.adapters import OpenAIModel, SafeFetch, TavilySearch
+    from research_engine.pipeline.brief_file import load_brief
+    from research_engine.pipeline.errors import ConfigError
+    from research_engine.pipeline.loop import Deps
+    from research_engine.pipeline.loop import run as run_pipeline
+
+    if not allow_paid:
+        raise ValueError("The pipeline calls paid providers; pass --allow-paid to proceed")
+    settings = Settings()
+    config = load_configuration(settings.config_dir, profile)
+    database = Database(settings.database_url)
+    try:
+        loaded = load_brief(brief_file, config)
+        needs = {n for n in loaded.profile_names.values() if config.models[n].requires_approval}
+        if needs - set(approved):
+            raise ConfigError(
+                f"Approve these model profiles first: {sorted(needs - set(approved))}"
+            )
+        scope = config.acquisition.scope
+        deps = Deps(
+            db=database,
+            storage_dir=settings.storage_dir,
+            profiles=loaded.profiles,
+            model=OpenAIModel(loaded.profiles),
+            search=TavilySearch(
+                config.search.api_key_env,
+                depth=config.acquisition.search_depth,
+                max_results=config.acquisition.results_per_query,
+                preferred_domains=tuple(scope.preferred_domains),
+            ),
+            fetch=SafeFetch(loaded.brief.source_policy),
+        )
+        outcome = await run_pipeline(
+            loaded.brief, deps, run_id=identifier(run_id) if run_id else None
+        )
+    except ConfigError as error:
+        console.print(f"[red]{error}[/red]")
+        raise typer.Exit(2) from None
+    finally:
+        await database.close()
+    report = settings.artifact_dir / "pipeline" / f"{outcome.run_id}.md"
+    report.parent.mkdir(parents=True, exist_ok=True)
+    report.write_text(outcome.report_markdown)
+    console.print(f"Run: {outcome.run_id}")
+    console.print(outcome.summary())
+    console.print(f"Report: {report}")
