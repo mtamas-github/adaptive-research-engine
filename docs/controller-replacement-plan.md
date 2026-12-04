@@ -295,7 +295,7 @@ Before each run, the reviewer writes a short rubric of the facts a competent ans
 | 2 ✓ | `policy`, `search`, `fetch`, `extract`, `verify` adapted from kept code | Stage tests with boundary fakes |
 | 3 ✓ | `plan`, `assess`, `write`, `loop`; CLI command beside the old one | All scenarios pass |
 | 4 ✓ | Offline: replay the M3 corpus through the writer; check accounting | Reconciled spend; no repeated statements |
-| 5 (in progress) | Live acceptance (§9) | Both runs meet their criteria |
+| 5 (operational ✓) | Live acceptance (§9) | Controller accepted operationally; substantive and reporting acceptance open (§17) |
 | 6 | Remove the old controller, operation wrapper and coverage subsystem | Suite green; application near 12,000 lines |
 
 ---
@@ -430,7 +430,7 @@ Before each run, the reviewer writes a short rubric of the facts a competent ans
 - **Attempt 4 against the checklist:**
   - **Operational:** pass. Correct stop reason, spend reconciled, report delivered, both languages searched.
   - **Reporting:** partial. Statements are cited, qualified and not repeated. But the criteria answers leak internal evidence labels ("E21/E31"), and one answer gives the drought overlap differently from the findings.
-  - **Substantive:** fail. Found KSH 4.1.21, 4.1.15, 6.4.1.8 and county maize results, and handled the units, the 2018 territorial change and the PAI construction well. Missed HungaroMet (odp.met.hu was never reached) and the Copernicus drought indicators, and found no wheat county data or mez0018/0071/0072. Discovery was skewed: 21 Hungarian searches to 3 English ones, none aimed at the EU publishers.
+  - **Substantive:** fail. Found KSH 4.1.21, 4.1.15, 6.4.1.8 and county maize results, and handled the units, the 2018 territorial change and the PAI construction well. Missed HungaroMet (odp.met.hu was never reached) and the Copernicus drought indicators, and found no historical wheat county series or mez0018/0071/0072 (2023 county-level wheat and maize yields were acquired). Discovery was skewed: 21 Hungarian searches to 3 English ones, none aimed at the EU publishers.
 - **Process correction (the reviewer's direction):**
   - Fixing and restarting between attempts repeated the old pattern. From here on: one live attempt at a time, no code change while it runs, fixes made offline with tests, and approval before the next paid run.
   - After attempt 4, the stopping rule was made action-driven (§5.3). The "zero results" scenario now expects one assessment and a stop only when no new search remains. A new scenario covers adapting discovery before any evidence exists.
@@ -451,4 +451,8 @@ Before each run, the reviewer writes a short rubric of the facts a competent ans
   3. and 4. The report's Criteria section shows each criterion's status and its gaps; the narrative is the writer's findings alone. Gaps that cite request labels are dropped, and the assessor prompt forbids them.
   5. When refused results outnumber retained documents, the report says that source permissions limited the research, with counts for each refusal reason.
 - **Offline check:** re-deciding the financing run's 111 recorded refusals under the fixed policy changes exactly one: the MNB press release on the agricultural moratorium, under a permitted path. The other 110 are 80 unreviewed publishers and 30 paths outside reviewed rules.
+- **Review outcome (4 December 2026):**
+  - The replacement controller is accepted operationally.
+  - Substantive and reporting acceptance remain open for both runs and are not recorded as passed.
+  - Controller acceptance is now separate from research-quality work. The three effectiveness problems the reviewer found are analysed in `docs/research-quality-proposals.md`. Phase 6 scope is in `docs/phase6-removal-inventory.md`.
 

@@ -79,6 +79,19 @@ Operational:
 
 ## Results
 
+**Review outcome (independent review, 4 December 2026):** the replacement controller is
+accepted operationally. Substantive research acceptance and reporting acceptance are
+incomplete for both runs and are not recorded as passed. Outstanding research-effectiveness
+problems:
+
+1. Discovery concentrated on subjects already researched instead of unresolved criteria and
+   permitted alternative publishers.
+2. Verification accepted supported but materially irrelevant or outdated material (for
+   example the Chad tied-aid credit agreement and an agricultural degree curriculum in the
+   financing run).
+3. The writer omitted material conditions already in verified evidence (for example the
+   31 December 2026 contract deadline for dairy-processing loans).
+
 ### M3 attempt 4 (run `0bbcac80`, $0.81)
 
 | Checklist item | Result |
@@ -86,7 +99,7 @@ Operational:
 | KSH wheat and maize datasets with identifiers and links | Partial: 4.1.21, 4.1.15, 6.4.1.8 with links; mez0018/0071/0072 not found |
 | Area, production and yield distinguished, with units | Met |
 | National coverage and latest observations | Partial: 1990–2020 displayed; latest not established |
-| County or regional datasets for both crops | Partial: maize regional and 2023 county results; wheat missing |
+| County or regional datasets for both crops | Partial: 2023 county-level wheat and maize yields from KSH's 2023 crop-results publication (wheat combines Pest county and Budapest) and the regional maize table 6.4.1.8; no historical county or regional series for wheat |
 | HungaroMet historical meteorological datasets | Not met: odp.met.hu never reached |
 | Copernicus drought indicators | Not met: no Copernicus source |
 | Defensible historical overlap | Partial: built on KSH's PAI-based drought area, not on Copernicus |
@@ -106,7 +119,7 @@ Report: `reports/financing-report.md`. Dossier with reconciliation, coverage, ex
 | Working capital and seasonal products | Partial | MFB working-capital programmes and their interest support; drought and frost loan subsidies listed |
 | Machinery, equipment and leasing | Partial | Leasing-fee support under 114/2008. (IX. 5.) FVM rendelet listed; no product terms |
 | Land acquisition and investment | Partial / permission-blocked | Investment support (up to HUF 250 million) and the historical 2001 scheme; no land-purchase product (MFB NHP Földhitel and MBH termőföldvásárlási hitel refused) |
-| Amounts, rates, fees, maturities | Partial | Subsidy percentages, HUF 1 million per animal, HUF 250 million cap, 20-year term; no interest rates or fees |
+| Amounts, rates, fees, maturities | Partial | Subsidy percentages, HUF 1 million per animal, HUF 250 million cap; no interest rates or fees. The 20-year term belongs to an Eximbank tied-aid credit and does not establish financing available to Hungarian agricultural borrowers |
 | Collateral, guarantees, repayment | Partial | 2020 crisis guarantee (up to 90%, six years); no-fee state guarantee under the 2001 decree; no collateral terms |
 | Eligibility, restrictions, application requirements | Partial | Dairy-animal basis, TEÁOR’25 10.51, 25% own funds, loan-commitment certificate (historical) |
 | Commercial vs subsidised vs guarantee | Partial | Distinguished as mechanisms; no commercial product established |
@@ -122,7 +135,7 @@ Report: `reports/financing-report.md`. Dossier with reconciliation, coverage, ex
 | Statements supported by verified evidence | Satisfied | Every finding cited; 0 statements rejected |
 | Current, historical and unconfirmed distinguished | Partial | The 2001 scheme is marked historical; the 2020 guarantee is not; current status of the 2025 programmes is unestablished but not flagged per product |
 | Missing information and permission limits explicit | Partial | Missing terms stated; permission limits appear only in "Sources not used", with the same reason for every refusal |
-| No duplicates, inconsistencies or label leakage | Partial | No duplicates. Criterion 6 leaks the labels ("the supplied references identify only evidence labels"). The criteria cite Eximbank tied aid, 50% concessionality and a 20-year term that the findings omit |
+| No duplicates, inconsistencies or label leakage | Partial | No duplicates. Criterion 6 leaks the labels ("the supplied references identify only evidence labels"). The criteria cite Eximbank tied aid, 50% concessionality and a 20-year term that the findings omit; that material is irrelevant to Hungarian agricultural borrowers in any case |
 | No feasibility or recommendations | Satisfied | None |
 
 **Operational: met, with one weakness**
