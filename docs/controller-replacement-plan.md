@@ -499,4 +499,9 @@ Completed before factual research acceptance, by the reviewer's decision. No pai
   - Strategic regression tests drive a real strategic run with fake boundaries.
   - Historical exports are byte-identical before and after removal.
   - The Phase 5 re-render is unchanged.
-- **Open:** no live strategic run through the pipeline yet; factual research acceptance is still open (§17, §18). The ~12,000-line target needs decision 3 (strategic dispatch onto `Caller` and `Ledger`).
+- **Remaining limitations** (accepted, not to be addressed now; detail in the inventory):
+  - strategic investigations run sequentially;
+  - imported project documents are not task background;
+  - there is no separate critique stage;
+  - live strategic execution is unvalidated.
+- **Closed:** the controller replacement and clean-up are complete. No further architectural change or code-size reduction. Work returns to factual research acceptance (§17, §18).

@@ -1,5 +1,6 @@
-# Phase 5 live acceptance brief (m3). Question and criteria from the original project brief.
-project_id: 7c82a37a-976e-4157-92b5-eea35b98f85b
+# Live acceptance brief (m3), attempt 5. Question and criteria from the original project brief.
+# Attempt 4 used project 7c82a37a-976e-4157-92b5-eea35b98f85b with max_usd 1.45.
+project_id: 89ce902f-1a43-452d-9697-2f4627027108
 question: What official data sources provide historical wheat and maize yields and drought indicators
   in Hungary, and at what geographical and historical levels can these datasets be meaningfully compared?
 criteria:
@@ -48,7 +49,7 @@ sources:
   denied_hosts: []
 known_urls: []
 limits:
-  max_usd: 1.45
+  max_usd: 2
   max_active_seconds: 1800
 models:
   planner: luna_low
