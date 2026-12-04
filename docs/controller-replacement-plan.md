@@ -289,8 +289,8 @@ Before each run, the reviewer writes a short rubric of the facts a competent ans
 | Phase | Work | Gate |
 |---|---|---|
 | 0 ✓ | Branch, tag, legacy removal, test database, contracts, scenarios | Done (§12) |
-| 0b | This revision: modes, ceilings, persistence order, assessment rules, scenarios | Reviewed and approved |
-| 1 | `errors`, `outcome`, `ledger`, `caller`, `repository` | Unit tests for admission, retries, correction, identity, settlement |
+| 0b ✓ | This revision: modes, ceilings, persistence order, assessment rules, scenarios | Approved |
+| 1 ✓ | `errors`, `outcome`, `ledger`, `caller`, `repository` | Unit tests for admission, retries, correction, identity, settlement |
 | 2 | `policy`, `search`, `fetch`, `extract`, `verify` adapted from kept code | Stage tests with boundary fakes |
 | 3 | `plan`, `assess`, `write`, `loop`; CLI command beside the old one | All scenarios pass |
 | 4 | Offline: replay the M3 corpus through the writer; check accounting | Reconciled spend; no repeated statements |
@@ -331,3 +331,16 @@ Before each run, the reviewer writes a short rubric of the facts a competent ans
 - Disposable `research_test` database: `make test-db` creates and migrates it and positively identifies it (name ends in `_test`, both URLs name it, database marker set only by `make test-db`). The test fixture fails on any unmarked database.
 - Contract modules in `src/research_engine/pipeline/`; `loop.run` raises `NotImplementedError`.
 - The production `research` database was not touched.
+
+## 13. Phase 1 record (complete, 4 December 2026)
+
+- `ledger.py`, `caller.py` and `repository.py` added (about 700 lines). The existing schema is used unchanged: `runs` holds the run (fingerprint in `config_hash`, mode, round in `wave`, stored outcome in `settings`), `agent_executions` holds one row per physical dispatch, and `usage` holds one settlement row per dispatch.
+- Decisions made while implementing:
+  - The model port now takes `instructions` (the role prompt). The pipeline owns prompts, so the prompt is part of the call identity and the admission bound.
+  - A failed call with a 4xx status is settled at zero, because the provider refused it before processing. Any other failure is charged at its bound.
+  - A non-retryable provider error is not retried and raises `ProviderUnavailable`.
+  - Only one run per project may be active, which the existing schema enforces. A new run therefore supersedes an unfinished one: it is settled, cancelled with stop reason `superseded`, audited, and can no longer be resumed. Its knowledge stays in the project.
+  - Active time is written with every settlement, so a crash loses at most the time since the last call.
+- Unit tests: `test_ledger.py` (8, no database), `test_caller.py` (16) and `test_repository.py` (5). `make check`: 334 passed, 9 skipped, 35 xfailed (the scenarios, until phase 3).
+- The production `research` database was not touched.
+

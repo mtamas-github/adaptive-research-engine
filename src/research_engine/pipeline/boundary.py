@@ -16,6 +16,8 @@ Model request wire contract (what every stage sends as ``request``):
 - any role, on correction: ``correction`` {attempt, rejected: [...], reason}
 
 Responses are JSON text matching the schema passed in (see ``pipeline.schemas``).
+``instructions`` is the role's prompt text. The pipeline owns prompts, so the
+prompt is part of the call identity and of the admission bound.
 """
 
 from __future__ import annotations
@@ -64,7 +66,7 @@ class FetchedPage:
 
 class ModelPort(Protocol):
     async def complete(
-        self, role: Role, request: dict[str, Any], schema: type[BaseModel]
+        self, role: Role, request: dict[str, Any], schema: type[BaseModel], *, instructions: str
     ) -> ModelReply: ...
 
 

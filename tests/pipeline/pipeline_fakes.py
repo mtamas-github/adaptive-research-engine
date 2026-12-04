@@ -59,7 +59,9 @@ class ScriptedModel:
     def count(self, role: Role) -> int:
         return sum(r == role for r, _ in self.calls)
 
-    async def complete(self, role: Role, request: Request, schema: type[BaseModel]) -> ModelReply:
+    async def complete(
+        self, role: Role, request: Request, schema: type[BaseModel], *, instructions: str = ""
+    ) -> ModelReply:
         self.calls.append((role, json.loads(json.dumps(request, default=str))))
         if self.crash_on and self.crash_on == (role, self.count(role)):
             raise SimulatedCrash(f"crash during {role} call {self.count(role)}")
