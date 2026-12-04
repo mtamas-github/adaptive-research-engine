@@ -291,7 +291,7 @@ Before each run, the reviewer writes a short rubric of the facts a competent ans
 | 0 ✓ | Branch, tag, legacy removal, test database, contracts, scenarios | Done (§12) |
 | 0b ✓ | This revision: modes, ceilings, persistence order, assessment rules, scenarios | Approved |
 | 1 ✓ | `errors`, `outcome`, `ledger`, `caller`, `repository` | Unit tests for admission, retries, correction, identity, settlement |
-| 2 | `policy`, `search`, `fetch`, `extract`, `verify` adapted from kept code | Stage tests with boundary fakes |
+| 2 ✓ | `policy`, `search`, `fetch`, `extract`, `verify` adapted from kept code | Stage tests with boundary fakes |
 | 3 | `plan`, `assess`, `write`, `loop`; CLI command beside the old one | All scenarios pass |
 | 4 | Offline: replay the M3 corpus through the writer; check accounting | Reconciled spend; no repeated statements |
 | 5 | Live acceptance (§9) | Both runs meet their criteria |
@@ -342,5 +342,21 @@ Before each run, the reviewer writes a short rubric of the facts a competent ans
   - Only one run per project may be active, which the existing schema enforces. A new run therefore supersedes an unfinished one: it is settled, cancelled with stop reason `superseded`, audited, and can no longer be resumed. Its knowledge stays in the project.
   - Active time is written with every settlement, so a crash loses at most the time since the last call.
 - Unit tests: `test_ledger.py` (8, no database), `test_caller.py` (16) and `test_repository.py` (5). `make check`: 334 passed, 9 skipped, 35 xfailed (the scenarios, until phase 3).
+- The production `research` database was not touched.
+
+## 14. Phase 2 record (complete, 4 December 2026)
+
+- Stages added (about 1,050 lines): `policy.py`, `discovery.py` (search and candidate selection), `retain.py` (fetch and retention), `extract.py`, `verify.py`. Shared pieces: `corpus.py` (the work queue on the existing tables), `packing.py` and `stage.py`.
+- Kept code reused: `canonical_url` and URL safety, text extraction (`document_text`), text normalisation, and the extraction and verification schemas. Passage splitting and content-addressed storage were copied into `corpus.py` so the pipeline does not depend on the old services.
+- Decisions made while implementing:
+  - `SourcePolicy` now carries the reviewed rules as `SourceRule` entries: path prefixes, exclusions, passage-only retention with a character allowance, and restriction markers. `policy_from_config` maps trusted retention permissions from `acquisition.yaml`; pending and no-retention rules are left out.
+  - The queue lives in the existing tables. A passage is pending until its `extracted_for` holds every criterion key of the brief. A link is pending while `unverified`. Denials are `source_denied` audit events.
+  - Each criterion is a `tasks` row keyed by a hash of its text, because claims need a task. Claims therefore carry over between runs and briefs of the project.
+  - A query is sent once per project; its identity is stored with the search dispatch. A failed search does not count, so it can be tried again later.
+  - Candidates are taken round-robin across queries, up to `documents_per_round`.
+  - The redirect chain is checked hop by hop after the fetch. Phase 3 must give the real fetch adapter (`SafeRetriever`) the policy as its per-hop `url_guard`, so a denied hop is never requested.
+  - Work that cannot be done is closed, not left pending: an oversized passage or an unusable extraction is marked skipped; an oversized link or an unusable verification is marked `unverifiable`. A link the verifier simply did not answer stays pending for the next round.
+  - Search failures are retried as separate admitted dispatches, then raise `ProviderUnavailable`. A failed fetch is recorded and skipped.
+- Tests: `test_policy.py` (5, no database) and `test_stages.py` (13). `make check`: 352 passed, 9 skipped, 35 xfailed (the scenarios, until phase 3).
 - The production `research` database was not touched.
 

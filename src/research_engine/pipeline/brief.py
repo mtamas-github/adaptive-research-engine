@@ -47,21 +47,40 @@ class Criterion:
 
 
 @dataclass(frozen=True)
-class SourcePolicy:
-    """Minimal frozen policy. Phase 2 maps the reviewed source rules into this.
+class SourceRule:
+    """One reviewed source permission (plan §6: kept rules, moved behind the policy).
 
-    A host must be permitted to be retained as evidence. Denied hosts are
-    recorded as leads and never fetched for retention.
+    A trailing slash in a path prefix grants a directory; other entries name exact
+    paths. ``full_document=False`` retains passages only, up to ``max_passage_chars``.
+    """
+
+    domain: str
+    path_prefixes: tuple[str, ...] = ()
+    excluded_path_prefixes: tuple[str, ...] = ()
+    excluded_url_substrings: tuple[str, ...] = ()
+    full_document: bool = True
+    max_passage_chars: int = 8_000
+    restriction_markers: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class SourcePolicy:
+    """Frozen source policy. ``pipeline.policy.decide`` applies it to a URL.
+
+    A permitted host is shorthand for a full-document rule on that host. Denied
+    hosts win over every rule; they are recorded as leads and never fetched.
     """
 
     permitted_hosts: frozenset[str]
     denied_hosts: frozenset[str] = frozenset()
+    rules: tuple[SourceRule, ...] = ()
 
     def permits(self, host: str) -> bool:
         host = host.lower().removeprefix("www.")
         if any(host == d or host.endswith("." + d) for d in self.denied_hosts):
             return False
-        return any(host == p or host.endswith("." + p) for p in self.permitted_hosts)
+        domains = self.permitted_hosts | {rule.domain for rule in self.rules}
+        return any(host == p or host.endswith("." + p) for p in domains)
 
 
 @dataclass(frozen=True)

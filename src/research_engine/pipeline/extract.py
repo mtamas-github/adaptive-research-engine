@@ -1,0 +1,108 @@
+"""Extract claims from retained passages (plan §4.2 step 1).
+
+Passages are sent with request-local labels (P1, P2, …) and bound back in code.
+Each claim is validated on its own: unknown labels, unknown criteria or no
+references reject that claim only. A batch the model cannot answer even after
+the correction is marked skipped, so it never stays pending forever.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from dataclasses import dataclass
+from typing import Any
+
+from research_engine.agents.evidence import ClaimChoice, ExtractionChoices
+from research_engine.pipeline.caller import Validation
+from research_engine.pipeline.corpus import ClaimDraft, PassageRow
+from research_engine.pipeline.errors import ModelOutputInvalid
+from research_engine.pipeline.packing import batches
+from research_engine.pipeline.stage import Stage
+
+
+@dataclass
+class ExtractSummary:
+    passages: int = 0
+    claims: int = 0
+    links: int = 0
+    rejected: int = 0
+    skipped: int = 0
+
+
+async def extract(stage: Stage) -> ExtractSummary:
+    brief, summary = stage.brief, ExtractSummary()
+    pending = await stage.corpus.unextracted(brief)
+    criteria = [{"id": c.criterion_id, "text": c.text} for c in brief.criteria]
+
+    def build(group: list[PassageRow]) -> dict[str, Any]:
+        labels = [f"P{i}" for i in range(1, len(group) + 1)]
+        return {
+            "criteria": criteria,
+            "passages": [
+                {"ref": label, "text": p.text} for label, p in zip(labels, group, strict=True)
+            ],
+            "refs": dict.fromkeys(labels, "passage"),
+        }
+
+    limit = stage.caller.profiles["extractor"].max_context_chars
+    groups, oversized = batches(pending, build, limit)
+    for passage in oversized:
+        await stage.corpus.skip_extraction(brief, passage, "passage exceeds extractor context")
+        summary.skipped += 1
+    known = {c.criterion_id for c in brief.criteria}
+    for group in groups:
+        labels = {f"P{i}": p for i, p in enumerate(group, 1)}
+        validate = _validator(labels, known)
+        try:
+            result = await stage.caller.call("extractor", build(group), ExtractionChoices, validate)
+        except ModelOutputInvalid:
+            for passage in group:
+                await stage.corpus.skip_extraction(brief, passage, "extractor output unusable")
+            summary.skipped += len(group)
+            continue
+        drafts = [
+            _draft(claim, labels)
+            for claim in result.value.claims
+            if not _problem(claim, labels, known)
+        ]
+        summary.links += await stage.corpus.save_extraction(brief, group, drafts)
+        summary.passages += len(group)
+        summary.claims += len(drafts)
+        summary.rejected += len(result.validation.rejected)
+    return summary
+
+
+def _validator(
+    labels: dict[str, PassageRow], known: set[str]
+) -> Callable[[ExtractionChoices], Validation]:
+    def validate(value: ExtractionChoices) -> Validation:
+        problems = [_problem(c, labels, known) for c in value.claims]
+        rejected = tuple(p for p in problems if p)
+        return Validation(accepted=len(problems) - len(rejected), rejected=rejected)
+
+    return validate
+
+
+def _problem(claim: ClaimChoice, labels: dict[str, PassageRow], known: set[str]) -> str | None:
+    if not claim.references:
+        return f"claim without references: {claim.text[:80]}"
+    unknown = [r.passage_id for r in claim.references if r.passage_id not in labels]
+    if unknown:
+        return f"unknown passage labels {unknown}"
+    criteria = [i for i in claim.requirement_ids if i not in known]
+    if criteria:
+        return f"unknown criterion ids {criteria}"
+    return None
+
+
+def _draft(claim: ClaimChoice, labels: dict[str, PassageRow]) -> ClaimDraft:
+    references = {(labels[r.passage_id].passage_id, r.stance) for r in claim.references}
+    return ClaimDraft(
+        text=claim.text,
+        kind=claim.kind,
+        criterion_ids=tuple(dict.fromkeys(claim.requirement_ids)),
+        jurisdictions=tuple(claim.applicable_jurisdictions),
+        time_period=claim.time_period,
+        units=claim.units,
+        references=tuple(sorted(references, key=str)),
+    )
