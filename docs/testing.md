@@ -13,14 +13,25 @@ Unit tests cover invalid configuration/capabilities, independent secret handling
 
 ## PostgreSQL integration
 
+Without `ARE_TEST_DATABASE_URL`, about half the suite (every PostgreSQL-backed test) is skipped. Use the disposable `research_test` database in the existing container:
+
 ```sh
 docker compose up -d --wait
-uv run research-engine db init
-ARE_TEST_DATABASE_URL=postgresql+asyncpg://research@127.0.0.1:55433/research_policy_tests uv run pytest -m integration
-uv run alembic check
+make test-db   # create (if missing) and migrate research_test; idempotent
+make check     # lint, types and the full suite against research_test
 ```
 
-Tests create uniquely named synthetic projects and remove only their own application records. They do not drop schemas or overwrite an existing project. Checkpoint rows have UUID thread IDs and can remain after tests. For repeated CI runs, use a dedicated disposable test database initialized with the same migrations, and set both application/checkpoint URLs accordingly. A fresh PostgreSQL instance is recommended for migration upgrade/downgrade validation.
+`make test-db` positively identifies its target before touching it: the name must end in `_test`, both URLs must name exactly that database, and the database must carry the comment `are:disposable-test-database`, which `make test-db` sets only on a database it creates itself. The test `database` fixture fails (not skips) on any database without that marker; the only exception is the existing explicit `ARE_M3_OFFLINE_CLONE` opt-in for an `m3_offline_*` replay clone. `make test-db` sets `ARE_DATABASE_URL`/`ARE_CHECKPOINT_URL` only for the migration command. Never run `research-engine db init` without them for tests: the defaults point at the production `research` database.
+
+When running pytest yourself, set **only** `ARE_TEST_DATABASE_URL`:
+
+```sh
+ARE_TEST_DATABASE_URL=postgresql+asyncpg://research:research@127.0.0.1:55432/research_test uv run pytest
+```
+
+Do not also export `ARE_DATABASE_URL` or `ARE_CHECKPOINT_URL` in the test shell. Some tests build `Settings` from explicit values, and the extra environment variables leak into them and cause false failures.
+
+Tests create uniquely named synthetic projects and remove only their own application records. They do not drop schemas or overwrite an existing project. Checkpoint rows have UUID thread IDs and can remain after tests. A fresh PostgreSQL instance is recommended for migration upgrade/downgrade validation.
 
 Integration scenarios cover migrations, scoped repositories, composite foreign-key isolation, deduplication, explicit prerequisites, cycles, atomic concurrent reservations, bounded task/provider retries, original-source deduplication/versioning, dependent scheduling, dynamic discovery and targeted contradictions. The main E2E runs two adaptive waves and verifies evidence, findings, task dependencies, stopping and report references.
 
@@ -52,7 +63,7 @@ The default suite includes pure rendering/classification, policy validation, tem
 
 `tests/test_planning.py` covers broad-objective decomposition, new domains, wave backlog changes, historical relevance beyond 50 findings, risks/contradictions, methodology propagation, initial/scope approval, independent evidence gates, decision readiness, reopening and incomplete budget outcomes. Installed-worker tests verify `agent`/`role` instruction binding and project depth/breadth. PostgreSQL tests exercise plan/document revisions and persistence.
 
-Run the full unpaid suite with `ARE_TEST_DATABASE_URL=postgresql+asyncpg://research@127.0.0.1:55433/research_policy_tests uv run pytest`. Run `uv run python scripts/check_planning_migration.py` for a disposable local database upgrade/downgrade/re-upgrade check that preserves a legacy task and checkpoint table. The paid live test remains opt-in and skipped.
+Run the full unpaid suite with `make check` (after `make test-db`). Run `uv run python scripts/check_planning_migration.py` for a disposable local database upgrade/downgrade/re-upgrade check that preserves a legacy task and checkpoint table. The paid live test remains opt-in and skipped.
 
 The current unpaid baseline is **131 passed, 1 paid test skipped**, including **53 PostgreSQL tests**. The database-free suite is **78 passed, 54 skipped**. The migration probe also verifies that downgrade refuses to erase new strategy history.
 

@@ -7,11 +7,15 @@ from pathlib import Path
 
 import pytest
 from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
-from sqlalchemy import delete
+from sqlalchemy import delete, text
 
 from research_engine.config import Configuration, ModelProfile, Settings
 from research_engine.db.models import Base, ResearchProject
 from research_engine.db.session import Database
+
+# Set only by `make test-db` on a database it created as disposable. Tests refuse any
+# database without it, so a mistyped URL can never write to production or archives.
+TEST_DATABASE_MARKER = "are:disposable-test-database"
 
 
 @pytest.fixture
@@ -20,6 +24,22 @@ async def database() -> AsyncIterator[Database]:
     if not url:
         pytest.skip("Set ARE_TEST_DATABASE_URL to enable PostgreSQL integration tests")
     db = Database(url)
+    async with db.engine.connect() as connection:
+        marker = await connection.scalar(
+            text(
+                "SELECT shobj_description(oid, 'pg_database') FROM pg_database "
+                "WHERE datname = current_database()"
+            )
+        )
+    name = db.engine.url.database or ""
+    # Existing opt-in: an explicitly named offline clone for historical M3 replay tests.
+    offline_clone = name.startswith("m3_offline_") and os.getenv("ARE_M3_OFFLINE_CLONE") == name
+    if marker != TEST_DATABASE_MARKER and not offline_clone:
+        await db.close()
+        pytest.fail(
+            f"ARE_TEST_DATABASE_URL does not name a database marked {TEST_DATABASE_MARKER!r}; "
+            "create it with `make test-db`"
+        )
     yield db
     await db.close()
 
