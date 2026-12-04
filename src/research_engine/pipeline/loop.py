@@ -223,6 +223,7 @@ async def report(stage: Stage, knowledge: Knowledge, ended: Mapping[str, Any]) -
         unprocessed_passages=unprocessed,
         unverified_links=await knowledge.unverified_links(brief.project_id),
         review_reason=review,
+        retained_documents=len(await stage.corpus.retained_urls(brief.project_id)),
     )
     written = await write(stage, evidence, facts)
     counts = await knowledge.run_counts(state)

@@ -49,7 +49,7 @@ def test_paths_exclusions_and_rule_kinds():
     assert not decide(POLICY, "https://ministry.example.gov/programmes/login").permitted
     rule = decide(POLICY, "https://journal.example.org/paper").rule
     assert rule is not None and not rule.full_document
-    assert "outside" in decide(POLICY, "https://elsewhere.example.net/").reason
+    assert "not a reviewed publisher" in decide(POLICY, "https://elsewhere.example.net/").reason
 
 
 def test_every_redirect_hop_must_pass():
@@ -87,3 +87,22 @@ def test_reviewed_permissions_map_to_rules():
     assert not decide(policy, "https://pending.example.gov/x").permitted
     passages = decide(policy, "https://passages.example.gov/x").rule
     assert passages is not None and passages.max_passage_chars == 500
+
+
+def test_www_rules_match_their_site_and_refusals_say_why():
+    policy = SourcePolicy(
+        permitted_hosts=frozenset(),
+        rules=(
+            SourceRule(domain="www.bank.example.hu", path_prefixes=("/press/",)),
+            SourceRule(domain="gazette.example.hu", path_prefixes=("/docs/",)),
+        ),
+    )
+    assert decide(policy, "https://www.bank.example.hu/press/a").permitted
+    assert decide(policy, "https://bank.example.hu/press/a").permitted
+    assert not decide(policy, "https://data.bank.example.hu/press/a").permitted
+    assert decide(policy, "https://www.gazette.example.hu/docs/1").permitted
+
+    path = decide(policy, "https://gazette.example.hu/issues/1")
+    unreviewed = decide(policy, "https://lender.example.hu/loans")
+    assert "not among its permitted paths" in path.reason
+    assert "not a reviewed publisher" in unreviewed.reason

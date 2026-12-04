@@ -24,5 +24,8 @@ evidence: never cite it or answer from it. Use it only to plan next_queries:
   or the publisher, and prefer the permitted publishers;
 - cover every required language and every gap, not only the first criterion.
 
+Never mention the evidence labels (E1, E2, ...) in answers or gaps; they mean nothing
+outside this request. Write gaps as plain statements of what is missing.
+
 Weigh opposing evidence. Never answer from outside knowledge. Return every
 criterion you were given. Return JSON only.

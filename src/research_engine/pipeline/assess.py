@@ -14,6 +14,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from typing import Any
@@ -137,8 +138,13 @@ def _state(row: CriterionAssessment, labels: dict[str, EvidenceItem]) -> Criteri
         status=status,
         answer=row.answer,
         evidence_ids=tuple(e.evidence_id for e in cited),
-        gaps=tuple(row.gaps),
+        gaps=tuple(g for g in row.gaps if not _cites_label(g, labels)),
     )
+
+
+def _cites_label(text: str, labels: dict[str, EvidenceItem]) -> bool:
+    """Request-local labels mean nothing in a report."""
+    return any(token in labels for token in re.findall(r"\bE\d+\b", text))
 
 
 def _problem(row: CriterionAssessment, ids: set[str], labels: dict[str, Any]) -> str | None:

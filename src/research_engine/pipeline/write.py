@@ -35,6 +35,7 @@ from research_engine.pipeline.outcome import (
     ReportKind,
 )
 from research_engine.pipeline.packing import batches
+from research_engine.pipeline.policy import PATH_NOT_GRANTED
 from research_engine.pipeline.stage import Stage
 
 MAX_ALREADY_STATED = 30
@@ -51,6 +52,7 @@ class Facts:
     unprocessed_passages: int
     unverified_links: int
     review_reason: str | None = None
+    retained_documents: int = 0
 
 
 @dataclass(frozen=True)
@@ -223,6 +225,7 @@ def render(brief: Brief, sections: list[Section], facts: Facts) -> str:
 
     titles = {e.url: e.title for s in sections for _, items in s.lines for e in items}
     out = [f"# {brief.question}", "", f"Research stopped: {facts.stop}."]
+    out += _policy_limit(facts)
     if facts.review_reason:
         out += ["", f"**Review required:** {facts.review_reason}"]
     if not sections:
@@ -237,12 +240,28 @@ def render(brief: Brief, sections: list[Section], facts: Facts) -> str:
             out.append(f"- **{criterion.text}**: not assessed; see the findings above")
             continue
         stale = " (stale: evidence changed since this assessment)" if state.stale else ""
-        out.append(f"- **{criterion.text}**: {state.status.value}{stale} — {state.answer}")
+        missing = f" Missing: {'; '.join(state.gaps)}" if state.gaps else ""
+        out.append(f"- **{criterion.text}**: {state.status.value}{stale}.{missing}")
     if sources:
         out += ["", "## Sources", ""]
         out += [f"{n}. {titles.get(url) or url} — {url}" for url, n in sources.items()]
     out += _appendix(facts)
     return "\n".join(out) + "\n"
+
+
+def _policy_limit(facts: Facts) -> list[str]:
+    """Say so when refused sources, not the stop reason, bounded the research."""
+    refused = len(facts.denials)
+    if refused <= facts.retained_documents:
+        return []
+    paths = sum(PATH_NOT_GRANTED in reason for reason in facts.denials.values())
+    return [
+        "",
+        f"**Source permissions limited this research:** {refused} search results were "
+        f"refused ({refused - paths} from publishers not reviewed, {paths} outside the "
+        f"permitted paths of reviewed publishers), against {facts.retained_documents} "
+        'documents retained. See "Sources not used".',
+    ]
 
 
 def _appendix(facts: Facts) -> list[str]:

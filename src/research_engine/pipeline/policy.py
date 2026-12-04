@@ -13,6 +13,9 @@ from research_engine.acquisition_config import AcquisitionConfig
 from research_engine.pipeline.brief import SourcePolicy, SourceRule
 from research_engine.services.retrieval import UnsafeURL, canonical_url
 
+UNREVIEWED = "is not a reviewed publisher"
+PATH_NOT_GRANTED = "is reviewed, but this path is not among its permitted paths"
+
 
 @dataclass(frozen=True)
 class SourceDecision:
@@ -35,9 +38,12 @@ def decide(policy: SourcePolicy, url: str) -> SourceDecision:
     if any(_within(host, denied) for denied in policy.denied_hosts):
         return SourceDecision(url, None, f"denied host {host}")
     rules = [*policy.rules, *(SourceRule(domain=h) for h in sorted(policy.permitted_hosts))]
-    candidates = [r for r in rules if _within(host, r.domain) and _path_granted(r, parts.path)]
+    on_host = [r for r in rules if _within(host, r.domain)]
+    if not on_host:
+        return SourceDecision(url, None, f"{host} {UNREVIEWED}")
+    candidates = [r for r in on_host if _path_granted(r, parts.path)]
     if not candidates:
-        return SourceDecision(url, None, f"{host} is outside the source policy")
+        return SourceDecision(url, None, f"{host} {PATH_NOT_GRANTED}")
     rule = max(candidates, key=lambda r: (len(r.domain), max(map(len, r.path_prefixes), default=0)))
     if any(parts.path.startswith(p) for p in rule.excluded_path_prefixes) or any(
         token.casefold() in unquote(url).casefold() for token in rule.excluded_url_substrings
@@ -57,6 +63,10 @@ def decide_chain(policy: SourcePolicy, chain: tuple[str, ...]) -> SourceDecision
 
 
 def _within(host: str, domain: str) -> bool:
+    """``host`` has ``www.`` removed. A ``www.`` rule names that one site; any other
+    rule also covers its subdomains."""
+    if domain.startswith("www."):
+        return host == domain.removeprefix("www.")
     return host == domain or host.endswith("." + domain)
 
 
