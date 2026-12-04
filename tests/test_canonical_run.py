@@ -278,7 +278,7 @@ async def test_fictional_native_run_report_settlement_and_ordinary_checkpoint_re
         outcomes = list(
             await session.scalars(
                 select(Artifact).where(
-                    Artifact.run_id == run.id, Artifact.kind == "acquisition_outcome"
+                    Artifact.run_id == run.id, Artifact.kind == "factual_research_synthesis"
                 )
             )
         )

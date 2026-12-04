@@ -132,6 +132,8 @@ async def export_research_run(
                 continue
             report = payload.get("report")
             if not isinstance(report, str) or not report:
+                if entry["latest_for_task"] and candidate["kind"] == "acquisition_outcome":
+                    latest_payloads[task_id] = payload
                 entry["unavailable"] = (
                     "Persisted result contains no narrative; no older report substituted"
                 )
@@ -282,7 +284,8 @@ async def export_research_run(
             {
                 "task_id": t["id"],
                 "status": t["status"],
-                "coverage": t["provenance"].get("acquisition_coverage"),
+                "coverage": t["provenance"].get("acquisition_coverage")
+                or latest_payloads.get(t["id"], {}).get("coverage"),
                 "factual_critique": t["provenance"].get("factual_critique"),
             }
             for t in tasks
@@ -299,6 +302,19 @@ async def export_research_run(
         {"sources": [s for s in data["sources"] if s["id"] in source_ids], "versions": versions},
     )
     await save("technical/resolved-configuration.json", run.settings)
+    dispatch_usage: dict[str, dict[str, Any]] = {}
+    for event in data.get("audit_events", []):
+        if event["run_id"] != str(run_id):
+            continue
+        detail = event["details"]
+        if event["event"] == "provider_dispatch_started":
+            dispatch_usage.setdefault(detail["execution_id"], {}).setdefault(
+                detail["dispatch_id"], None
+            )
+        elif event["event"] == "provider_usage_received":
+            dispatch_usage.setdefault(detail["execution_id"], {})[detail["dispatch_id"]] = detail[
+                "receipt"
+            ]
     await save(
         "technical/operation-receipts.json",
         [
@@ -319,7 +335,13 @@ async def export_research_run(
                 )
             }
             | {
-                "usage_receipts": e["provenance"].get("usage_receipts", []),
+                "dispatch_ids": list(dispatch_usage.get(e["id"], {})),
+                "missing_receipt_dispatch_ids": [
+                    i for i, r in dispatch_usage.get(e["id"], {}).items() if r is None
+                ],
+                "usage_receipts": [r for r in dispatch_usage[e["id"]].values() if r is not None]
+                if e["id"] in dispatch_usage
+                else e["provenance"].get("usage_receipts", []),
                 "failure": e["provenance"].get("failure"),
                 "effective_settings": e["provenance"].get("effective_settings"),
             }

@@ -305,7 +305,9 @@ async def task_components(
     unmeasured = False
     for execution in executions:
         metadata = execution.provenance
-        component, unknown_dispatch = await execution_components(session, execution)
+        component, unknown_dispatch = await execution_components(
+            session, execution, unsettled_only=True
+        )
         parts.append(component)
         if execution.agent == "researcher":
             worker_usage = metadata.get("worker_usage", metadata)
@@ -337,7 +339,11 @@ async def task_components(
 
 
 async def execution_components(
-    session: AsyncSession, execution: AgentExecution
+    session: AsyncSession,
+    execution: AgentExecution,
+    *,
+    unsettled_only: bool = False,
+    billed: dict[str, dict[str, Any]] | None = None,
 ) -> tuple[CostComponents, bool]:
     """Return components and whether any provider dispatch remains *unbounded*.
 
@@ -356,7 +362,7 @@ async def execution_components(
                 select(AuditEvent).where(
                     AuditEvent.run_id == execution.run_id,
                     AuditEvent.details["execution_id"].astext == str(execution.id),
-                    AuditEvent.details["dispatch_attempt"].astext == tracking,
+                    AuditEvent.project_id == execution.project_id,
                     AuditEvent.event.in_(["provider_dispatch_started", "provider_usage_received"]),
                 )
             )
@@ -366,12 +372,32 @@ async def execution_components(
             for e in events
             if e.event == "provider_dispatch_started"
         }
+        if unsettled_only and starts:
+            settlements = await session.scalars(
+                select(UsageRecord).where(
+                    UsageRecord.project_id == execution.project_id,
+                    UsageRecord.run_id == execution.run_id,
+                    UsageRecord.details["charged_execution_ids"].contains([str(execution.id)]),
+                )
+            )
+            for entry in settlements:
+                if "charged_dispatch_ids" in entry.details:
+                    for identifier in entry.details["charged_dispatch_ids"]:
+                        starts.pop(identifier, None)
+                else:
+                    # A legacy settlement is closed. Historical differences require an
+                    # audited adjustment; a new attempt can only charge later dispatches.
+                    for event in events:
+                        if event.created_at <= entry.created_at:
+                            starts.pop(event.details["dispatch_id"], None)
         dispatched = set(starts)
         receipts = {
             e.details["dispatch_id"]: e.details
             for e in events
             if e.event == "provider_usage_received"
         }
+        if billed is not None:
+            billed.update({i: receipts.get(i, {}).get("receipt", {}) for i in dispatched})
         parts = []
         completed_dispatches: set[str] = set()
         for dispatch_id in dispatched:

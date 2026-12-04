@@ -85,10 +85,10 @@ async def dispatch(database, scope, guard, profile, request, key):
     return resource
 
 
-async def test_initial_attempts_preserve_final_call_capacity_without_reset(
-    database, capacity_scope
-):
+@pytest.mark.parametrize("phase", ["initial", "progress"])
+async def test_assessments_preserve_closing_capacity_without_reset(database, capacity_scope, phase):
     guard, profile, request = setup_guard()
+    request["context"]["_coverage_phase"] = phase
     for i in range(3):
         resource = await dispatch(
             database, capacity_scope, guard, profile, request, f"initial:repair:{i}"

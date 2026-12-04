@@ -21,6 +21,7 @@ from langgraph.types import Command, interrupt
 from sqlalchemy import func, select, text
 from sqlalchemy.dialects.postgresql import insert
 
+from research_engine.agents.evidence import pack_references, resolve_references
 from research_engine.agents.schemas import (
     StrategicPlan,
     Synthesis,
@@ -69,7 +70,7 @@ from research_engine.services.accounting import (
 )
 from research_engine.services.acquisition_resources import ResearchStageBudget
 from research_engine.services.budgets import BudgetExhausted, BudgetManager
-from research_engine.services.document_text import normalize_text, reject_nul
+from research_engine.services.document_text import ProvenanceViolation, normalize_text, reject_nul
 from research_engine.services.documentation import (
     DocumentationService,
     enqueue_documentation,
@@ -657,6 +658,25 @@ class Engine:
         logical_hash = hashlib.sha256(
             json.dumps(identity, ensure_ascii=False, sort_keys=True, default=str).encode()
         ).hexdigest()
+        # The durable operation identity describes the canonical evidence. Local labels
+        # are a wire encoding only, so existing completed receipts retain their identity.
+        if (
+            request is not None
+            and provider_context is not None
+            and (
+                (role == "acquisition_extractor" and "passages" in provider_context)
+                or (role == "acquisition_coverage" and "support" in provider_context)
+            )
+        ):
+            packed, bindings = pack_references(role, provider_context)
+            packed["_system_prompt"] = request["system_prompt"].replace(
+                "Select only supplied persistent passage/evidence/claim IDs",
+                "Select only the supplied request-local reference labels",
+            )
+            provider_context.update(packed)
+            request["reference_bindings"] = bindings
+            request["system_prompt"] = packed["_system_prompt"]
+            request["prompt_hash"] = hashlib.sha256(packed["_system_prompt"].encode()).hexdigest()
         attempts: list[dict[str, Any]] = []
         receipts: list[dict[str, Any]] = []
         responses: list[dict[str, str]] = []
@@ -664,6 +684,7 @@ class Engine:
         received: set[str] = set()
         metadata: dict[str, Any] = {}
         request_hash: str | None = None
+        exhausted = False
         transport_used = repair_used = 0
         validation_failure: dict[str, Any] | None = None
         validation_error: Exception | None = None
@@ -676,12 +697,14 @@ class Engine:
                     AgentExecution.run_id == run_id, AgentExecution.operation_key == key
                 )
             )
+            if existing and (existing.project_id != project_id or existing.task_id != task_id):
+                raise ValueError("Stored operation belongs to a different project or task")
             if (
                 existing
                 and existing.provenance.get("logical_request_hash", logical_hash) != logical_hash
             ):
                 raise ValueError(
-                    "Operation key was reused with different inputs; preserve the original operation"
+                    f"Operation key was reused with different inputs; preserve the original operation: {key}"
                 )
             if existing and existing.status == "completed":
                 cached = schema.model_validate(existing.output)
@@ -759,6 +782,19 @@ class Engine:
                                 project_id, artifact["location"], artifact["content_hash"]
                             )
                             candidate = schema.model_validate_json(raw)
+                            if request is not None:
+                                physical_hash = starts[dispatch_id].get("request_hash")
+                                if physical_hash and (
+                                    not saved_ref or physical_hash != saved_ref["content_hash"]
+                                ):
+                                    continue
+                                if "reference_bindings" in saved_request and (
+                                    not physical_hash
+                                    or resolve_references(
+                                        candidate, saved_request["reference_bindings"]
+                                    )
+                                ):
+                                    continue
                             reject_nul(candidate.model_dump(mode="json"))
                             if validate:
                                 validate(candidate)
@@ -820,6 +856,14 @@ class Engine:
                     int(policy.get("repair_used", 0)),
                 )
                 if policy.get("exhausted"):
+                    if validation_failure:
+                        raise OperationValidationError(
+                            validation_failure["message"],
+                            existing.provenance,
+                            validation_failure.get("output_artifact") or {},
+                            stage=key,
+                            validation=validation_failure.get("validation"),
+                        )
                     error = ProviderFailure(
                         role,
                         [],
@@ -914,6 +958,7 @@ class Engine:
         async def persist_dispatch(event: str, detail: dict[str, Any]) -> None:
             details = dict(detail)
             if event == "provider_dispatch_started":
+                details["request_hash"] = request_hash
                 await self._operation_preflight(
                     project_id, run_id, task_id, role, schema, request=request
                 )
@@ -947,7 +992,7 @@ class Engine:
                         await TaskRepository(session, project_id).project_lock()
                         task = cast(ResearchTask, await session.get(ResearchTask, task_id))
                         measured = [
-                            await execution_components(session, e)
+                            await execution_components(session, e, unsettled_only=True)
                             for e in await unsettled_executions(session, run_id, task_id)
                         ]
                         if any(unknown for _, unknown in measured):
@@ -1019,7 +1064,11 @@ class Engine:
                 "attempts": attempts,
                 "duration_seconds": time.monotonic() - started,
                 "retry_count": 0,
-                "retry_policy": {"transport_used": transport_used, "repair_used": repair_used},
+                "retry_policy": {
+                    "transport_used": transport_used,
+                    "repair_used": repair_used,
+                    "exhausted": exhausted,
+                },
             }
             if responses:
                 result["response_artifacts"] = list(responses)
@@ -1098,10 +1147,19 @@ class Engine:
                     )
                     result = schema.model_validate(result.model_dump())
                     rejected_value = result
+                    unknown_refs = (
+                        resolve_references(result, request["reference_bindings"])
+                        if request is not None and "reference_bindings" in request
+                        else []
+                    )
                     try:
                         reject_nul(result.model_dump(mode="json"))
                         if validate:
                             validate(result)
+                        if unknown_refs:
+                            raise ValueError(f"Unknown request-local references: {unknown_refs}")
+                    except ProvenanceViolation:
+                        raise
                     except ValueError as invalid:
                         digest, location = self.artifacts.put(
                             project_id, result.model_dump_json().encode()
@@ -1115,7 +1173,7 @@ class Engine:
                         ) from invalid
                     metadata = aggregate(current)
                     break
-                except (BudgetExhausted, ExecutionDeadlineError):
+                except (BudgetExhausted, ExecutionDeadlineError, ProvenanceViolation):
                     raise
                 except Exception as error:
                     current = getattr(error, "usage_metadata", {})
@@ -1185,6 +1243,10 @@ class Engine:
                         if repair_context is not None:
                             targeted = repair_context(rejected_value, detail, repair_used)
                             if targeted is not None:
+                                if request is not None and "reference_bindings" in request:
+                                    targeted, request["reference_bindings"] = pack_references(
+                                        role, targeted
+                                    )
                                 runtime = {
                                     name: provider_context[name]
                                     for name in (
@@ -1213,6 +1275,21 @@ class Engine:
                                 ],
                                 "expected": "Distinct supporting IDs from support[].evidence[].id",
                             }
+                        if feedback and request and "reference_bindings" in request:
+                            local = {v: k for k, v in request["reference_bindings"].items()}
+
+                            def wire_feedback(v: Any, local: dict[str, str] = local) -> Any:
+                                if isinstance(v, list):
+                                    return [wire_feedback(item) for item in v]
+                                if isinstance(v, dict):
+                                    return {k: wire_feedback(item) for k, item in v.items()}
+                                return (
+                                    local.get(v, v.removeprefix("unbound:"))
+                                    if isinstance(v, str)
+                                    else v
+                                )
+
+                            feedback = wire_feedback(feedback)
                         provider_context["correction"] = {
                             "attempt": repair_used,
                             "validation": feedback,
@@ -1287,6 +1364,7 @@ class Engine:
                                     "reason": "Optional adjacent context omitted to fit correction feedback; originals remain retained. Do not infer missing qualifications from absent context.",
                                 }
                             if packed_chars() > profile.max_context_chars:
+                                exhausted = True
                                 await save_request()
                                 raise ApplicationContextError(
                                     "Semantic correction cannot fit the configured context; retained valid items remain recoverable",
@@ -1295,8 +1373,8 @@ class Engine:
                                 ) from error
                     elif can_retry:
                         transport_used += 1
+                    exhausted = (repair or transient) and not (can_repair or can_retry)
                     metadata = aggregate(current)
-                    metadata["retry_policy"]["exhausted"] = not (can_repair or can_retry)
                     async with self.db.transaction() as session:
                         execution = cast(
                             AgentExecution, await session.get(AgentExecution, execution_id)
@@ -1610,7 +1688,10 @@ class Engine:
                 consumed = Decimal(0)
                 if own_reserved:
                     available += allocation
-                    costs = [await execution_components(session, row) for row in outstanding]
+                    costs = [
+                        await execution_components(session, row, unsettled_only=True)
+                        for row in outstanding
+                    ]
                     if any(unknown for _, unknown in costs):
                         raise BudgetExhausted("Reconcile uncertain report usage before retrying")
                     consumed = combine([cost for cost, _ in costs]).exposure
@@ -1911,7 +1992,9 @@ class Engine:
                 run, task_id, role, (request or {}).get("context", {})
             )
             pending = await unsettled_executions(session, run_id, task.id if task else None)
-            measured = [await execution_components(session, row) for row in pending]
+            measured = [
+                await execution_components(session, row, unsettled_only=True) for row in pending
+            ]
             if any(unknown for _, unknown in measured):
                 raise BudgetExhausted(
                     "Unreconciled provider dispatch requires receipt recovery before further spending"
@@ -3085,10 +3168,30 @@ class Engine:
         task_id = task.id if task else None
         if task is None and (allocation is None or operation_key is None):
             raise ValueError("Run-level settlement requires its explicit allocation and ledger key")
+        await TaskRepository(session, project_id).project_lock()
         executions = await unsettled_executions(session, run_id, task_id)
         if execution_ids is not None:
             executions = [e for e in executions if e.id in execution_ids]
-        measured = [await execution_components(session, e) for e in executions]
+        billed: dict[str, dict[str, Any]] = {}
+        measured = []
+        summaries: list[dict[str, Any]] = []
+        for execution in executions:
+            dispatches: dict[str, dict[str, Any]] = {}
+            measured.append(
+                await execution_components(
+                    session, execution, unsettled_only=True, billed=dispatches
+                )
+            )
+            billed.update(dispatches)
+            receipts = (
+                list(dispatches.values())
+                if execution.provenance.get("dispatch_attempt")
+                else execution.provenance.get("usage_receipts", [])
+            )
+            summaries.append(
+                {"execution_id": str(execution.id), "agent": execution.agent, "receipts": receipts}
+            )
+
         components = combine([part for part, _ in measured])
         if allocation is None:
             assert task is not None
@@ -3112,14 +3215,8 @@ class Engine:
                 "accounting": components.model_dump(mode="json"),
                 "charged_execution_ids": [str(e.id) for e in executions],
                 "charged_operation_keys": [f"{e.id}:retry:{e.retry_count}" for e in executions],
-                "operation_receipts": [
-                    {
-                        "execution_id": str(e.id),
-                        "agent": e.agent,
-                        "receipts": e.provenance.get("usage_receipts", []),
-                    }
-                    for e in executions
-                ],
+                "charged_dispatch_ids": sorted(billed),
+                "operation_receipts": summaries,
                 "actual_known_cost": float(components.confirmed),
                 "actual_cost": float(components.confirmed)
                 if components.confirmed == components.exposure
@@ -3128,8 +3225,12 @@ class Engine:
                 "usage_complete": not components.unknown_components,
                 "conservative_allocation_charge": any(unbounded for _, unbounded in measured),
             },
-            input_tokens=sum(int(e.provenance.get("input_tokens", 0)) for e in executions),
-            output_tokens=sum(int(e.provenance.get("output_tokens", 0)) for e in executions),
+            input_tokens=sum(
+                int(r.get("input_tokens") or 0) for item in summaries for r in item["receipts"]
+            ),
+            output_tokens=sum(
+                int(r.get("output_tokens") or 0) for item in summaries for r in item["receipts"]
+            ),
         )
         if task is not None:
             task.provenance = {

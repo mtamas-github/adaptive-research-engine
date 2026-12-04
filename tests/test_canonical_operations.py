@@ -19,7 +19,9 @@ from research_engine.db.models import (
     Artifact,
     AuditEvent,
     ResearchBudget,
+    ResearchProject,
     ResearchTask,
+    UsageRecord,
 )
 from research_engine.providers.diagnostics import ExecutionDeadlineError
 from research_engine.providers.dispatch import observer
@@ -169,6 +171,41 @@ async def test_engine_owns_semantic_repair_receipts_and_cache(
         )
         parts, unbounded = await execution_components(session, rows[0])
     assert not unbounded and parts.token_estimated == Decimal(".00003")
+    # Two physical dispatches are settled once even if the same logical execution
+    # later enters settlement under a new retry key.
+    async with database.transaction() as session:
+        active = await session.get(ResearchTask, task.id)
+        await engine._settle(
+            session,
+            project.id,
+            run.id,
+            active,
+            allocation=Decimal(0),
+            operation_key="fixture:first",
+        )
+    async with database.transaction() as session:
+        current = await session.get(AgentExecution, rows[0].id)
+        current.retry_count += 1
+    async with database.transaction() as session:
+        active = await session.get(ResearchTask, task.id)
+        await engine._settle(
+            session,
+            project.id,
+            run.id,
+            active,
+            allocation=Decimal(0),
+            operation_key="fixture:reentry",
+        )
+    async with database.transaction() as session:
+        ledger = list(
+            await session.scalars(
+                select(UsageRecord)
+                .where(UsageRecord.run_id == run.id)
+                .order_by(UsageRecord.operation_key)
+            )
+        )
+    assert [len(entry.details["charged_dispatch_ids"]) for entry in ledger] == [2, 0]
+    assert [entry.cost for entry in ledger] == [Decimal(".00003"), Decimal(0)]
 
 
 async def test_one_physical_adapter_attempt_even_when_configured_retries(monkeypatch):
@@ -553,3 +590,75 @@ async def test_uncertain_director_retains_reservation_for_review(
             )
         )
     assert all(b.reserved == 2 and b.spent == 0 for b in budgets)
+
+
+async def test_coverage_local_labels_are_bound_to_the_exact_physical_request(
+    database, project, settings, monkeypatch
+):
+    from research_engine.agents.answers import QuestionAssessment
+
+    calls = []
+
+    def recorded(http):
+        wire = json.loads(json.loads(http.content)["messages"][-1]["content"].split("\n", 1)[1])
+        assert [e["id"] for r in wire["support"] for e in r["evidence"]] == ["E1"]
+        assert "reference_bindings" not in wire
+        calls.append(wire)
+        return response(
+            http,
+            dict(
+                requirement_id="r",
+                state="partial",
+                provisional_answer="Fixture premise",
+                supporting_evidence_ids=["E1"],
+                gaps=[],
+                followup_queries=[],
+                additional_research_justified=False,
+            ),
+        )
+
+    engine, run, task = await seed(database, project, settings, monkeypatch, recorded)
+    engine.config.agents["acquisition_coverage"] = "luna_low"
+    ids = [str(uuid.uuid4()) for _ in range(2)]
+
+    async def invoke(index, *, owner=project.id):
+        return await engine.agent(
+            owner,
+            run.id,
+            task.id,
+            f"qd:local-{index}",
+            "acquisition_coverage",
+            QuestionAssessment,
+            {"support": [{"evidence": [{"id": ids[index]}]}]},
+        )
+
+    for index in range(2):
+        assert (await invoke(index)).supporting_evidence_ids == [ids[index]]
+    async with database.transaction() as session:
+        other = ResearchProject(name=f"scope-test-{uuid.uuid4()}")
+        session.add(other)
+        await session.flush()
+    try:
+        with pytest.raises(ValueError, match="different project"):
+            await invoke(0, owner=other.id)
+    finally:
+        async with database.transaction() as session:
+            await session.delete(await session.get(ResearchProject, other.id))
+    rows = sorted(await operation_rows(database, run), key=lambda r: r.operation_key)
+    async with database.transaction() as session:
+        first = await session.get(AgentExecution, rows[0].id)
+        first.status = "started"
+        first.output = None
+    assert (await invoke(0)).supporting_evidence_ids == [ids[0]]
+    async with database.transaction() as session:
+        first = await session.get(AgentExecution, rows[0].id)
+        first.status = "started"
+        first.output = None
+        # Both physical requests say E1. The wrong frozen request must still fail.
+        first.provenance = {
+            **first.provenance,
+            "request_artifact": rows[1].provenance["request_artifact"],
+        }
+    with pytest.raises(UncertainOperation):
+        await invoke(0)
+    assert len(calls) == 2

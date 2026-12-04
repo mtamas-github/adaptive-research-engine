@@ -782,10 +782,20 @@ def _assessment_basis(
     Changed cited claims/originals, verified opposition and scoped material leads
     do require another assessment. All evidence remains available in the corpus.
     """
+    support_set = set(support_ids)
     bound = {}
     opposition = []
     for row in rows:
         for link in row["evidence"]:
+            opposing = (
+                key in row["requirement_ids"]
+                and link["status"] == "verified"
+                and link["stance"] == "opposing"
+                and link.get("origin") != "imported"
+                and not link.get("policy_scope_hold")
+            )
+            if link["id"] not in support_set and not opposing:
+                continue
             value = {
                 "claim_id": row["id"],
                 "claim": {
@@ -816,15 +826,9 @@ def _assessment_basis(
                 },
                 "original_hash": digest(link.get("original") or ""),
             }
-            if link["id"] in support_ids:
+            if link["id"] in support_set:
                 bound[link["id"]] = value
-            if (
-                key in row["requirement_ids"]
-                and link["status"] == "verified"
-                and link["stance"] == "opposing"
-                and link.get("origin") != "imported"
-                and not link.get("policy_scope_hold")
-            ):
+            if opposing:
                 opposition.append(value)
     leads = [
         g
@@ -850,6 +854,26 @@ def _assessment_basis(
     )
 
 
+def _reuse_assessment(
+    prior: dict[str, Any], cited_basis: str, material_key: str, eligible: set[str]
+) -> bool:
+    ids = prior.get("supporting_evidence_ids", [])
+    return bool(
+        not prior.get("reassessment_incomplete")
+        and set(ids) <= eligible
+        and prior.get("assessment_basis") == cited_basis
+        and (
+            prior.get("material_key") == material_key
+            or (
+                prior.get("satisfied")
+                and prior.get("state") == "supported"
+                and ids
+                and not any(g.get("material", True) for g in prior["gaps"])
+            )
+        )
+    )
+
+
 async def assess_questions(
     c: Any,
     pc: ProjectResearchConfig,
@@ -859,8 +883,8 @@ async def assess_questions(
     phase: str = "final",
 ) -> dict[str, Any]:
     """Address original questions before optional criticism or another corpus sweep."""
-    if phase not in {"initial", "final"}:
-        raise ValueError("Coverage phase must be initial or final")
+    if phase not in {"initial", "progress", "final"}:
+        raise ValueError("Coverage phase must be initial, progress or final")
     # Configuration/policy errors are local, not repairable model output.
     c.validate_source_scope()
     if not set(pc.methodology.required_search_languages) <= set(c.config.scope.languages):
@@ -892,12 +916,55 @@ async def assess_questions(
     gaps: list[dict[str, Any]] = []
     queries: list[SearchQuery] = []
     requests = 0
-    limited: str | None = None
+    limits = (
+        dict(previous.get("coverage_limits", {}))
+        if previous.get("task_id", str(c.task_id)) == str(c.task_id)
+        else {}
+    )
+    limited: str | None = limits.get(phase)
     request_limit_reached = False
     selection_manifests = []
     components = completion_components(c)
     for key, requirement in c.requirements.items():
         if key == "completion" and components:
+            continue
+        prior = prior_answers.get(key)
+        prior_ids = (
+            prior.get("supporting_evidence_ids", prior.get("evidence_ids", [])) if prior else []
+        )
+        basis = _assessment_basis(key, requirement, prior_ids, rows, pc, gap_leads or [])
+        scoped_support = sorted(
+            e["id"]
+            for row in rows
+            if key in row["requirement_ids"]
+            for e in row["evidence"]
+            if e["id"] in current_support
+        )
+        material_key = digest(
+            json.dumps(
+                [
+                    _assessment_basis(key, requirement, scoped_support, rows, pc, gap_leads or []),
+                    bool(getattr(c, "continuation", {}).get("retained_only")),
+                    c.inputs.get("source_policy"),
+                    c.config.scope.model_dump(mode="json"),
+                ],
+                sort_keys=True,
+            )
+        )
+        if prior and (
+            _reuse_assessment(prior, basis, material_key, set(current_support))
+            or (
+                prior.get("exhausted_material_key") == material_key
+                and set(prior_ids) <= current_support.keys()
+            )
+        ):
+            item = dict(prior)
+            if not item.get("reassessment_incomplete"):
+                item["assessment_status"] = f"{prior['state']}_assessment_reused"
+            assessments.append(item)
+            gaps.extend(g for g in item["gaps"] if g.get("material", True))
+            queries.extend(SearchQuery.model_validate(q) for q in item["followup_queries"])
+            selection_manifests.append(item["selection_manifest"])
             continue
         context, manifest, eligible = _selection(c, key, requirement, rows, gap_leads or [])
         context["_coverage_phase"] = phase
@@ -907,25 +974,14 @@ async def assess_questions(
             "require_original_sources": pc.evidence_policy.require_original_sources,
             "require_independent_validation": pc.evidence_policy.require_independent_validation,
         }
-        recorded_searches = [q for uses in getattr(c, "search_uses", {}).values() for q in uses]
         context["assessment_policy"] = {
             "material_gaps_only": True,
             "retained_review_is_not_search": True,
             "independent_contrary_search_required": pc.evidence_policy.investigate_disconfirmation
             and c.config.require_disconfirmation,
             "required_search_languages": pc.methodology.required_search_languages,
-            "searched_languages": sorted(
-                {q.language for q in recorded_searches}
-                & set(pc.methodology.required_search_languages)
-            ),
-            "contrary_search_recorded": c.config.require_disconfirmation
-            and any(
-                q.intent == "disconfirm" and key in q.requirement_ids for q in recorded_searches
-            ),
             "mandatory_followups": "Justify permitted targeted queries for unmet mandatory searches even if the answer is supported.",
         }
-        await c.checkpoint("question_evidence_selection_v2", manifest)
-        selection_manifests.append(manifest["manifest_key"])
 
         def validate(
             value: QuestionAssessment,
@@ -983,43 +1039,10 @@ async def assess_questions(
                 sort_keys=True,
             )
         )
-        prior = prior_answers.get(key)
-        prior_ids = (
-            prior.get("supporting_evidence_ids", prior.get("evidence_ids", [])) if prior else []
-        )
-        basis = _assessment_basis(key, requirement, prior_ids, rows, pc, gap_leads or [])
-        reused = bool(
-            prior
-            and prior.get("satisfied")
-            and prior.get("state") == "supported"
-            and prior_ids
-            and set(prior_ids) <= set(current_support)
-            and not any(g.get("material", True) for g in prior.get("gaps", []))
-            and prior.get("assessment_basis") == basis
-        )
-        reused |= bool(
-            prior
-            and prior.get("assessment_basis") == basis
-            and prior.get("semantic_key") == semantic_key
-            and not prior.get("reassessment_incomplete")
-            and set(prior_ids) <= current_support.keys()
-        )
         outcome: QuestionAssessment | None = None
-        if reused and prior:
-            outcome = QuestionAssessment.model_validate(
-                {
-                    **{
-                        name: prior[name]
-                        for name in QuestionAssessment.model_fields
-                        if name in prior
-                    },
-                    "gaps": [
-                        {k: v for k, v in g.items() if k in QuestionGap.model_fields}
-                        for g in prior["gaps"]
-                    ],
-                }
-            )
-        elif limited is None and (max_requests is None or requests < max_requests):
+        if limited is None and (max_requests is None or requests < max_requests):
+            await c.checkpoint("question_evidence_selection_v2", manifest)
+            selection_manifests.append(manifest["manifest_key"])
             requests += 1
             try:
                 outcome = await c.model(
@@ -1031,27 +1054,31 @@ async def assess_questions(
                 )
             except (BudgetExhausted, ExecutionDeadlineError) as error:
                 limited = f"{type(error).__name__}: {error}"
+                limits[phase] = limited
+                if "cumulative model-call ceiling reached" in str(error):
+                    limits.update(progress=limited, final=limited)
             except Exception as error:
-                if not isinstance(error, ApplicationContextError) and not recoverable_output_error(
-                    error
-                ):
+                if isinstance(error, ProviderFailure) and not recoverable_output_error(error):
+                    limited = f"Provider unavailable during coverage: {error}"
+                    limits[phase] = limited
+                elif isinstance(error, ApplicationContextError) or recoverable_output_error(error):
+                    outcome = QuestionAssessment(
+                        requirement_id=key,
+                        state="unresolved",
+                        provisional_answer="The question assessment returned invalid output after bounded correction. Persisted evidence remains available; no answer is inferred.",
+                        supporting_evidence_ids=[],
+                        gaps=[
+                            QuestionGap(
+                                key="model-output-unresolved",
+                                text=f"Assessment incomplete ({type(error).__name__}). See its operation receipt for validation and packing diagnostics.",
+                                human_only=False,
+                            )
+                        ],
+                        followup_queries=[],
+                        additional_research_justified=False,
+                    )
+                else:
                     raise
-                limited = None
-                outcome = QuestionAssessment(
-                    requirement_id=key,
-                    state="unresolved",
-                    provisional_answer="The question assessment returned invalid output after bounded correction. Persisted evidence remains available; no answer is inferred.",
-                    supporting_evidence_ids=[],
-                    gaps=[
-                        QuestionGap(
-                            key="model-output-unresolved",
-                            text=f"Assessment incomplete ({type(error).__name__}). See its operation receipt for validation and packing diagnostics.",
-                            human_only=False,
-                        )
-                    ],
-                    followup_queries=[],
-                    additional_research_justified=False,
-                )
         elif limited is None:
             limited = "Question-assessment request ceiling reached"
             request_limit_reached = True
@@ -1072,7 +1099,7 @@ async def assess_questions(
                 additional_research_justified=False,
             )
         item = outcome.model_dump(mode="json")
-        incomplete_assessment = (limited is not None and not reused) or any(
+        incomplete_assessment = (limited is not None) or any(
             g.key == "model-output-unresolved" for g in outcome.gaps
         )
         if incomplete_assessment:
@@ -1082,7 +1109,6 @@ async def assess_questions(
             )
         retaining_prior = bool(
             prior
-            and not reused
             and (
                 limited is not None or any(g.key == "model-output-unresolved" for g in outcome.gaps)
             )
@@ -1095,7 +1121,11 @@ async def assess_questions(
                     for i in prior.get("supporting_evidence_ids", prior.get("evidence_ids", []))
                     if i in current_support
                 ],
-                "gaps": [dict(g) for g in prior.get("gaps", [])],
+                "gaps": [
+                    dict(g)
+                    for g in prior.get("gaps", [])
+                    if not g.get("key", "").endswith("reassessment-deferred")
+                ],
                 "assessment_status": "prior_answer_retained_pending_reassessment",
                 "reassessment_incomplete": True,
                 "prior_answer_retained": True,
@@ -1158,16 +1188,16 @@ async def assess_questions(
             human_investigation_required=any(
                 g["human_only"] and g.get("material", True) for g in item["gaps"]
             ),
-            selection_manifest=manifest["manifest_key"],
+            selection_manifest=manifest["manifest_key"]
+            if manifest["manifest_key"] in selection_manifests
+            else (prior or {}).get("selection_manifest"),
             assessment_phase=phase,
         )
-        if reused:
-            item.update(
-                assessment_status=f"{item['state']}_assessment_reused",
-                reassessment_incomplete=False,
-            )
+        if any(g.key == "model-output-unresolved" for g in outcome.gaps):
+            item["exhausted_material_key"] = material_key
         if not incomplete_assessment and not retaining_prior:
             item["semantic_key"] = semantic_key
+            item["material_key"] = material_key
         if not retaining_prior:
             item["assessment_basis"] = _assessment_basis(
                 key, requirement, item["supporting_evidence_ids"], rows, pc, gap_leads or []
@@ -1181,7 +1211,8 @@ async def assess_questions(
             "question_gaps": list(gaps),
             "assessment_requests": requests,
         }
-        await c.checkpoint("question_assessment_progress_v2", c.question_coverage_progress)
+        if not incomplete_assessment:
+            await c.checkpoint("question_assessment_progress_v2", c.question_coverage_progress)
     combined = combined_completion(c, assessments)
     if combined:
         assessments.append(combined)
@@ -1281,13 +1312,15 @@ async def assess_questions(
                 )
     global_gaps = [o["detail"] for o in obligations if not o["satisfied"]]
     criteria_satisfied = all(a["satisfied"] for a in assessments)
-    complete = criteria_satisfied and not global_gaps and limited is None
+    complete = criteria_satisfied and not global_gaps
     coverage: dict[str, Any] = {
         "complete": complete,
         "stop_reason": "coverage_satisfied"
         if complete
         else "initial_assessment_deferred"
         if phase == "initial" and request_limit_reached
+        else "coverage_provider_unavailable"
+        if limited and limited.startswith("Provider unavailable")
         else "coverage_stage_budget_exhausted"
         if limited
         else "human_validation_required"
@@ -1307,6 +1340,7 @@ async def assess_questions(
         ),
         "assessment_requests": requests,
         "assessment_phase": phase,
+        "coverage_limits": limits,
         "assessment_scope": "Question-driven bounded assessment; deferred corpus records are not declared reviewed or immaterial",
         "selection_manifests": selection_manifests,
         "processing": counts,
@@ -1325,6 +1359,7 @@ async def assess_questions(
         },
         "round": c.round,
     }
+    coverage["task_id"] = str(c.task_id)
     c.question_coverage_progress = coverage
     await c.checkpoint("question_coverage_v2", coverage)
     return coverage
@@ -1794,6 +1829,8 @@ async def prepare_synthesis(
     oversized = []
     packable = []
     for row in records:
+        if not any(e["stance"] == "supporting" for e in row["evidence"]):
+            continue  # Preserved in the inventory; cannot be an affirmative premise.
         if len(json.dumps(context([row]), ensure_ascii=False)) > pack_limit:
             oversized.append(row["id"])
         else:
@@ -2112,35 +2149,6 @@ def validate_synthesis_batch(value: FactualSynthesisBatch, context: dict[str, An
                 raise ValueError("Gap reconciliation requires relevant verified factual premises")
 
 
-def _fallback_synthesis(records: list[dict[str, Any]], reason: str) -> FactualSynthesisBatch:
-    return FactualSynthesisBatch(
-        sections=[
-            FactualSubject(
-                title="Retained findings pending narrative consolidation",
-                requirement_ids=sorted({i for row in records for i in row["requirement_ids"]}),
-                statements=[
-                    FactualStatement(
-                        text=row["text"],
-                        claim_ids=[row["id"]],
-                        evidence_ids=[e["id"] for e in row["evidence"]],
-                        classification=row["classification"],
-                        qualifications=[
-                            "Narrative consolidation incomplete; original finding and source qualifications preserved."
-                        ],
-                    )
-                    for row in records
-                ],
-            )
-        ]
-        if records
-        else [],
-        dispositions=[
-            SynthesisDisposition(claim_id=row["id"], status="included", reason=reason)
-            for row in records
-        ],
-    )
-
-
 async def synthesize_research(
     c: Any,
     coverage: dict[str, Any],
@@ -2150,9 +2158,8 @@ async def synthesize_research(
 ) -> dict[str, Any]:
     """The canonical factual writer; every bounded output has a complete fallback."""
     prepared = prepared or await prepare_synthesis(c, coverage)
-    sections: list[dict[str, Any]] = []
+    sections: list[FactualSubject] = []
     deferred: list[dict[str, Any]] = []
-    represented: set[str] = set()
     stage_stopped = None
     for index, context in enumerate(prepared["contexts"]):
         if not allow_model or not prepared["profile_available"]:
@@ -2170,15 +2177,15 @@ async def synthesize_research(
             stage_stopped = str(error)
             break
         except Exception as error:
-            if not (recoverable_output_error(error) or isinstance(error, ProviderFailure)):
+            if not (
+                recoverable_output_error(error)
+                or isinstance(error, (ProviderFailure, ApplicationContextError))
+            ):
                 raise
             deferred.append({"batch": index, "reason": str(error)})
             continue
         valid, rejected = bind_narrative(narrative, context, prepared["records"])
-        sections.extend(s.model_dump(mode="json") for s in valid)
-        represented.update(
-            i for s in valid for statement in s.statements for i in statement.claim_ids
-        )
+        sections.extend(valid)
         if rejected:
             deferred.append({"batch": index, "rejected_statements": rejected})
         await c.checkpoint(
@@ -2192,24 +2199,50 @@ async def synthesize_research(
         )
     if stage_stopped:
         deferred.append({"reason": stage_stopped})
+    fallback_used = not sections
+    if fallback_used:
+        for start in range(0, len(prepared["records"]), 100):
+            group = prepared["records"][start : start + 100]
+            raw = {
+                "title": "Retained findings pending narrative consolidation",
+                "requirement_ids": sorted({i for r in group for i in r["requirement_ids"]}),
+                "statements": [
+                    {
+                        "text": r["text"],
+                        "classification": r["classification"],
+                        "evidence_ids": [e["id"] for e in r["evidence"]],
+                        "qualifications": [
+                            str(r[k]) for k in ("time_period", "units", "jurisdiction") if r.get(k)
+                        ],
+                    }
+                    for r in group
+                ],
+            }
+            valid, rejected = bind_narrative(
+                ResearchNarrative.model_validate({"sections": [raw]}),
+                {"requirements": c.requirements, "claims": group},
+            )
+            sections.extend(valid)
+            for item in rejected:
+                deferred.append(
+                    {**item, "claim_id": group[item["statement"]]["id"]}
+                    if "statement" in item
+                    else item
+                )
+    represented = {i for s in sections for st in s.statements for i in st.claim_ids}
     dispositions = [
         row
         if row["status"] == "excluded"
         else {
             "claim_id": row["claim_id"],
             "status": "included" if row["claim_id"] in represented else "deferred",
-            "reason": "Referenced by validated narrative"
+            "reason": "Referenced by validated report"
             if row["claim_id"] in represented
             else "Unrepresented in narrative; retained in supporting inventory",
         }
         for row in prepared["inventory"]
     ]
     unused = [r for r in prepared["records"] if r["id"] not in represented]
-    if not sections:
-        # Produce the existing evidence-backed partial deliverable when no prose survives.
-        for start in range(0, len(unused), 100):
-            fallback = _fallback_synthesis(unused[start : start + 100], "Narrative unavailable")
-            sections.extend(s.model_dump(mode="json") for s in fallback.sections)
     payload = {
         "schema_version": 2,
         "fingerprint": prepared["fingerprint"],
@@ -2218,36 +2251,31 @@ async def synthesize_research(
         "task_id": str(c.task_id),
         "source_task_ids": prepared["source_task_ids"],
         "coverage": coverage,
-        "synthesis_status": "partial_consolidation" if deferred or unused else "consolidated",
-        "sections": sections,
+        "synthesis_status": "partial_consolidation"
+        if fallback_used or deferred or unused
+        else "consolidated",
         "dispositions": dispositions,
         "deferred_batches": deferred,
         "context_chars": prepared["context_chars"],
         "gap_reconciliations": [],
         "unrepresented_findings": unused,
     }
-    # Section assembly is deterministic and bounded. Repeated subject headings
-    # from independent whole-record groups do not require another model call.
-    merged_sections: list[dict[str, Any]] = []
+    grouped: dict[tuple[str, tuple[str, ...]], FactualSubject] = {}
+    merged: list[FactualSubject] = []
     for section in sections:
-        matching = next(
-            (
-                s
-                for s in merged_sections
-                if s["title"].casefold() == section["title"].casefold()
-                and set(s["requirement_ids"]) == set(section["requirement_ids"])
-                and len(s["statements"]) + len(section["statements"]) <= 100
-            ),
-            None,
-        )
-        if matching is None:
-            merged_sections.append(section)
+        key = (section.title.casefold(), tuple(sorted(section.requirement_ids)))
+        existing = grouped.get(key)
+        if existing and len(existing.statements) + len(section.statements) <= 100:
+            existing.statements.extend(section.statements)
         else:
-            matching["statements"].extend(section["statements"])
-    payload["sections"] = merged_sections
-    c.factual_synthesis = payload
+            grouped[key] = section
+            merged.append(section)
+    payload["sections"] = [s.model_dump(mode="json") for s in merged]
     rows, _ = await _records(c)
-    payload["report"] = render_factual_synthesis(c, coverage, payload, rows)
+    payload["report"] = render_factual_synthesis(
+        c, coverage, payload, rows, bound=(prepared, merged)
+    )
+    c.factual_synthesis = payload
     await c.checkpoint("factual_research_synthesis", payload)
     return payload
 
@@ -2257,48 +2285,63 @@ def render_factual_synthesis(
     coverage: dict[str, Any],
     payload: dict[str, Any],
     rows: list[dict[str, Any]],
+    *,
+    bound: tuple[dict[str, Any], list[FactualSubject]] | None = None,
 ) -> str:
     """Unpaid rendering revalidates provenance and never invokes the writer."""
     requirements = {
         k: v for k, v in c.requirements.items() if k != "completion" or not completion_components(c)
     }
     records, sources, inventory = _synthesis_projection(rows, requirements)
-    # Explicitly excluded records remain in the audit but unavailable to prose.
-    excluded = {d["claim_id"] for d in inventory if d["status"] == "excluded"}
-    dispositions = [
-        SynthesisDisposition.model_validate(d)
-        for d in payload["dispositions"]
-        if d["claim_id"] not in excluded
-    ]
-    # Per-response limits do not impose a whole-corpus size limit on the
-    # deterministic aggregation of individually validated bounded sections.
-    rendered = {
-        i
-        for section in payload["sections"]
-        for statement in section["statements"]
-        for i in statement["claim_ids"]
-    }
-    batch = FactualSynthesisBatch.model_construct(
-        sections=[FactualSubject.model_validate(s) for s in payload["sections"]],
-        dispositions=[
-            d.model_copy(update={"status": "included"})
-            if d.status == "deferred" and d.claim_id in rendered
-            else d
-            for d in dispositions
-        ],
-        gap_reconciliations=[
-            GapReconciliation.model_validate(n) for n in payload.get("gap_reconciliations", [])
-        ],
-    )
-    # Validation uses the current admissible corpus, not a saved model index.
-    validate_synthesis_batch(
-        batch,
-        {
-            "claims": records,
-            "requirements": requirements,
-            "coverage_summary": {"requirements": coverage.get("requirements", [])},
-        },
-    )
+    if bound is not None:
+        prepared, sections = bound
+        # Recheck the current store after writer dispatch. A changed permission,
+        # source version, classification or premise invalidates the preparation.
+        if (
+            {r["id"]: r for r in records} != {r["id"]: r for r in prepared["records"]}
+            or sources != prepared["sources"]
+            or inventory != prepared["inventory"]
+        ):
+            raise ValueError("Admissible synthesis evidence changed during report generation")
+        notes_by_gap: list[GapReconciliation] = []
+    else:
+        # Explicitly excluded records remain in the audit but unavailable to prose.
+        excluded = {d["claim_id"] for d in inventory if d["status"] == "excluded"}
+        dispositions = [
+            SynthesisDisposition.model_validate(d)
+            for d in payload["dispositions"]
+            if d["claim_id"] not in excluded
+        ]
+        # Per-response limits do not impose a whole-corpus size limit on the
+        # deterministic aggregation of individually validated bounded sections.
+        rendered = {
+            i
+            for section in payload["sections"]
+            for statement in section["statements"]
+            for i in statement["claim_ids"]
+        }
+        batch = FactualSynthesisBatch.model_construct(
+            sections=[FactualSubject.model_validate(s) for s in payload["sections"]],
+            dispositions=[
+                d.model_copy(update={"status": "included"})
+                if d.status == "deferred" and d.claim_id in rendered
+                else d
+                for d in dispositions
+            ],
+            gap_reconciliations=[
+                GapReconciliation.model_validate(n) for n in payload.get("gap_reconciliations", [])
+            ],
+        )
+        # Validation uses the current admissible corpus, not a saved model index.
+        validate_synthesis_batch(
+            batch,
+            {
+                "claims": records,
+                "requirements": requirements,
+                "coverage_summary": {"requirements": coverage.get("requirements", [])},
+            },
+        )
+        sections, notes_by_gap = batch.sections, batch.gap_reconciliations
     lines = [
         "# Factual research synthesis",
         "",
@@ -2321,7 +2364,7 @@ def render_factual_synthesis(
     }
     cited: set[str] = set()
     links = {e["id"]: e for row in records for e in row["evidence"]}
-    for section in batch.sections:
+    for section in sections:
         lines.extend(
             [
                 f"## {markdown_text(section.title)}",
@@ -2360,7 +2403,7 @@ def render_factual_synthesis(
                 continue
             notes = [
                 n
-                for n in batch.gap_reconciliations
+                for n in notes_by_gap
                 if n.requirement_id == item["requirement_id"] and n.gap_key == gap["key"]
             ]
             if notes:
@@ -2378,7 +2421,7 @@ def render_factual_synthesis(
                 lines.append(
                     "  - Prior coverage observation; not reassessed: " + markdown_text(gap["text"])
                 )
-    unrepresented = [d for d in dispositions if d.status == "deferred"]
+    unrepresented = [d for d in payload["dispositions"] if d["status"] == "deferred"]
     if unrepresented:
         lines.extend(
             [

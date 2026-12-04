@@ -253,15 +253,22 @@ async def test_recorded_coverage_correction_fits_native_transport(
         assert len(wire) <= 60000
         body = json.loads(wire)
         attempts.append(len(wire))
-        if "correction" not in body:
-            return response(request, rejected)
-        assert set(body["correction"]["validation"]["invalid_or_repeated"]) == invalid
+        labels = {
+            old["id"]: new["id"]
+            for old_row, new_row in zip(context["support"], body["support"], strict=True)
+            for old, new in zip(old_row["evidence"], new_row["evidence"], strict=True)
+        }
+        corrected = "correction" in body
+        if corrected:
+            assert set(body["correction"]["validation"]["invalid_or_repeated"]) == invalid
         return response(
             request,
             {
                 **rejected,
                 "supporting_evidence_ids": [
-                    i for i in rejected["supporting_evidence_ids"] if i in eligible
+                    labels.get(i, i)
+                    for i in rejected["supporting_evidence_ids"]
+                    if not corrected or i in eligible
                 ],
             },
         )

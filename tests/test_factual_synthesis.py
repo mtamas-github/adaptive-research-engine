@@ -6,16 +6,48 @@ import copy
 import json
 import uuid
 from types import SimpleNamespace as N
+from typing import Any
 
 import pytest
 
 from research_engine.agents.answers import (
+    FactualStatement,
+    FactualSubject,
     FactualSynthesisBatch,
     ResearchNarrative,
     SynthesisDisposition,
 )
 from research_engine.services import answers
 from research_engine.services.budgets import BudgetExhausted
+
+
+def _fallback_synthesis(records: list[dict[str, Any]], reason: str) -> FactualSynthesisBatch:
+    return FactualSynthesisBatch(
+        sections=[
+            FactualSubject(
+                title="Retained findings pending narrative consolidation",
+                requirement_ids=sorted({i for row in records for i in row["requirement_ids"]}),
+                statements=[
+                    FactualStatement(
+                        text=row["text"],
+                        claim_ids=[row["id"]],
+                        evidence_ids=[e["id"] for e in row["evidence"]],
+                        classification=row["classification"],
+                        qualifications=[
+                            "Narrative consolidation incomplete; original finding and source qualifications preserved."
+                        ],
+                    )
+                    for row in records
+                ],
+            )
+        ]
+        if records
+        else [],
+        dispositions=[
+            SynthesisDisposition(claim_id=row["id"], status="included", reason=reason)
+            for row in records
+        ],
+    )
 
 
 def synthesis_controller(monkeypatch, count=3, cap=40000):
@@ -71,7 +103,7 @@ def synthesis_controller(monkeypatch, count=3, cap=40000):
     async def model(key, role, schema, context):
         calls.append((key, role, context))
         assert schema is ResearchNarrative and role == "acquisition_writer"
-        value = answers._fallback_synthesis(context["claims"], "OFFLINE simulated writer output")
+        value = _fallback_synthesis(context["claims"], "OFFLINE simulated writer output")
         return schema.model_validate(
             value.model_dump(
                 include={"sections"},
@@ -133,7 +165,7 @@ async def test_large_corpus_stage_limit_preserves_all_material_without_oversized
 async def test_inference_has_verified_premises_and_never_changes_evidence_status(monkeypatch):
     c, rows, _, _ = synthesis_controller(monkeypatch, count=1)
     prepared = await answers.prepare_synthesis(c, {"complete": False})
-    value = answers._fallback_synthesis(prepared["records"], "OFFLINE")
+    value = _fallback_synthesis(prepared["records"], "OFFLINE")
     statement = value.sections[0].statements[0]
     statement.classification = "supported_inference"
     statement.text = "OFFLINE inference: the observation is specific to its stated source vintage."
@@ -159,7 +191,7 @@ async def test_provisional_and_verified_conflicts_cannot_be_promoted_or_hidden(m
     rows[1]["evidence"].append(opposing)
     rows[1]["status"] = "disputed"
     prepared = await answers.prepare_synthesis(c, {"complete": False})
-    value = answers._fallback_synthesis(prepared["records"], "OFFLINE")
+    value = _fallback_synthesis(prepared["records"], "OFFLINE")
     answers.validate_synthesis_batch(value, prepared["contexts"][0])
     assert value.sections[0].statements[0].classification == "provisional"
     assert value.sections[0].statements[1].classification == "contradictory"
@@ -221,7 +253,7 @@ async def test_duplicate_disposition_preserves_history_without_duplicate_citatio
     prepared = await answers.prepare_synthesis(c, {"complete": False})
     representative = prepared["records"][0]
     duplicate = prepared["records"][1]
-    value = answers._fallback_synthesis([representative], "OFFLINE equivalent finding")
+    value = _fallback_synthesis([representative], "OFFLINE equivalent finding")
     value.dispositions.append(
         SynthesisDisposition.model_validate(
             {

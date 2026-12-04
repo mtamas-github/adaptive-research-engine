@@ -509,7 +509,9 @@ def bind_extraction(
                 continue
             # This is a provenance failure, not a repairable model output defect.
             if passage.text is None or digest(passage.text) != passage.content_hash:
-                raise ValueError("Original passage integrity failed during deterministic binding")
+                raise ProvenanceViolation(
+                    "Original passage integrity failed during deterministic binding"
+                )
         if len(errors) == before:
             valid.append(item)
     return valid, outcomes, errors, blocked
@@ -905,6 +907,19 @@ async def restore_processing(c: Any) -> None:
             c.engine.artifacts.read(c.project_id, request["location"], request["content_hash"])
         )
         context = payload["context"]
+        if "reference_bindings" in payload:
+            # Completed and salvage outputs contain persistent IDs. Restore the
+            # original physical request scope before rechecking current permissions.
+            bindings = payload["reference_bindings"]
+            context["passages"] = [
+                {**row, "passage_id": bindings[row["passage_id"]]} for row in context["passages"]
+            ]
+            context["adjacent_passages"] = {
+                bindings.get(i, i): row for i, row in context.get("adjacent_passages", {}).items()
+            }
+            context["referenceable_adjacent_passage_ids"] = [
+                bindings[i] for i in context.get("referenceable_adjacent_passage_ids", [])
+            ]
         ids = {row["passage_id"] for row in context["passages"]}
         if not ids <= set(by_id):
             raise ValueError("V2 extraction recovery references withheld or missing text")

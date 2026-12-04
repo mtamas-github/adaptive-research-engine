@@ -195,7 +195,7 @@ class ResearchStageBudget:
         context = request.get("context", {})
         final_calls = 0
         final_cost = Decimal(0)
-        if stage == "coverage" and context.get("_coverage_phase") == "initial":
+        if stage == "coverage" and context.get("_coverage_phase") in {"initial", "progress"}:
             required = context.get("_coverage_required_calls", 0)
             if isinstance(required, bool) or not isinstance(required, int) or required < 0:
                 raise StageBudgetExhausted("Invalid required coverage reassessment count")
@@ -294,7 +294,7 @@ class ResearchStageBudget:
             )
         if calls + 1 + reserved_model_calls > maximum:
             raise StageBudgetExhausted(
-                "Initial coverage stopped to preserve post-verification reassessment calls"
+                "Interim coverage stopped to preserve post-verification reassessment calls"
             )
         if current["cost"] + cost + reserved_stage_cost > limit.max_cost_usd:
             raise StageBudgetExhausted(

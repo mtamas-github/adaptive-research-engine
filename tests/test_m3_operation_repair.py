@@ -12,7 +12,7 @@ import pytest
 from sqlalchemy import select
 from test_canonical_operations import response, seed
 
-from research_engine.agents.evidence import ExtractionChoices
+from research_engine.agents.evidence import ExtractionChoices, pack_references
 from research_engine.config import Configuration, ModelProfile
 from research_engine.db.models import AgentExecution, AuditEvent
 from research_engine.providers.diagnostics import (
@@ -83,18 +83,20 @@ async def test_actual_m3_response_correction_stays_inside_existing_cap(
     engine, run, task = await seed(database, project, settings, monkeypatch, recorded, retries=0)
     engine.config.agents["acquisition_extractor"] = "luna_low"
     engine.config.models["luna_low"].max_context_chars = 60000
-    with pytest.raises(OperationValidationError):
-        await engine.agent(
-            project.id,
-            run.id,
-            task.id,
-            "recorded-m3-packing",
-            "acquisition_extractor",
-            ExtractionChoices,
-            request["context"],
-            lossless=True,
-            validate=reject_recorded_reference,
-        )
+    # Re-enter the identical exhausted key as ordinary recovery would.
+    for _ in range(2):
+        with pytest.raises(OperationValidationError):
+            await engine.agent(
+                project.id,
+                run.id,
+                task.id,
+                "recorded-m3-packing",
+                "acquisition_extractor",
+                ExtractionChoices,
+                request["context"],
+                lossless=True,
+                validate=reject_recorded_reference,
+            )
     assert len(calls) == 3  # Original plus at most two bounded semantic corrections.
     assert all(len(json.dumps(body, ensure_ascii=False)) <= 60000 for body in calls)
     assert "correction" in calls[1]
@@ -128,7 +130,8 @@ async def test_original_m3_validation_survives_an_unfit_targeted_correction(
     engine.config.models["luna_low"].max_context_chars = 60000
 
     def impossible(value, detail, attempt):
-        assert value.model_dump() == raw and attempt == 1
+        assert [c.text for c in value.claims] == [c["text"] for c in raw["claims"]] and attempt == 1
+        assert all(p.passage_id.startswith("unbound:") for p in value.passages)
         # A clearly identified oversized correction fixture, not research content.
         return {
             **copy.deepcopy(request["context"]),
@@ -171,12 +174,14 @@ async def test_original_m3_validation_survives_an_unfit_targeted_correction(
         retained = json.loads(
             engine.artifacts.read(project.id, ref["location"], ref["content_hash"])
         )
-        assert retained["context"]["passages"] == request["context"]["passages"]
+        packed, _ = pack_references("acquisition_extractor", request["context"])
+        assert retained["context"]["passages"] == packed["passages"]
         assert retained["context"]["trusted_brief"] == request["context"]["trusted_brief"]
         if referenceable_adjacent:
-            assert (
-                retained["context"]["adjacent_passages"] == request["context"]["adjacent_passages"]
-            )
+            assert set(
+                retained["reference_bindings"].get(i, i)
+                for i in retained["context"]["adjacent_passages"]
+            ) == set(request["context"]["adjacent_passages"])
         else:
             assert retained["context"]["adjacent_passages"] == {}
             assert retained["context"]["adjacent_context_unavailable"]["passage_count"] > 0
@@ -218,3 +223,31 @@ def test_historical_m3_projection_retains_both_errors_without_rewriting_receipt(
     assert detail["terminal_error_type"] == "ValueError"
     assert execution.provenance == expected_unchanged
     assert row["provenance"] == before and original_ref == before["request_artifact"]
+
+
+def test_only_explicitly_supplied_m3_passages_are_reference_targets():
+    from research_engine.agents.evidence import resolve_references
+
+    context = fixture("original-request.json")["context"]
+    main = context["passages"][0]["passage_id"]
+    neighbour = next(iter(context["adjacent_passages"]))
+    packed, mapping = pack_references("acquisition_extractor", context)
+    assert main in mapping.values() and neighbour not in mapping.values()
+    decision = ExtractionChoices.model_validate(fixture("rejected-response.json"))
+    # Known local label, wrong type, unbound UUID and absent label in one response.
+    labels = [packed["passages"][0]["passage_id"], "E1", neighbour, "P99999"]
+    decision.passages = [decision.passages[0].model_copy(update={"passage_id": i}) for i in labels]
+    resolve_references(decision, mapping)
+    assert [p.passage_id for p in decision.passages] == [
+        main,
+        *["unbound:" + i for i in labels[1:]],
+    ]
+    _, adjacent = pack_references(
+        "acquisition_extractor", {**context, "referenceable_adjacent_passage_ids": [neighbour]}
+    )
+    assert neighbour in adjacent.values()
+    with pytest.raises(ValueError, match="absent"):
+        pack_references(
+            "acquisition_extractor",
+            {**context, "referenceable_adjacent_passage_ids": ["not-supplied"]},
+        )

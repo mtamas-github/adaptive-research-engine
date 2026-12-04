@@ -45,7 +45,8 @@ from research_engine.db.models import (
     SourcePassage,
 )
 from research_engine.project_config import ProjectResearchConfig
-from research_engine.providers.diagnostics import ExecutionDeadlineError
+from research_engine.providers.diagnostics import ApplicationContextError, ExecutionDeadlineError
+from research_engine.providers.openai import ProviderFailure
 from research_engine.services import answers, evidence
 from research_engine.services.accounting import research_task_ids
 from research_engine.services.acquisition_store import digest, save_document
@@ -310,6 +311,11 @@ class EvidenceAcquisition:
         ).encode()
         hash_, location = self.engine.artifacts.put(self.project_id, raw)
         async with self.engine.db.transaction() as s:
+            if kind == "acquisition_outcome" and "report" not in value:
+                task = await s.get(ResearchTask, self.task_id)
+                if task is None or task.project_id != self.project_id:
+                    raise ProvenanceViolation("Outcome task is outside this project")
+                task.provenance = {**task.provenance, "acquisition_coverage": value["coverage"]}
             if not await s.scalar(
                 select(Artifact.id).where(
                     Artifact.project_id == self.project_id,
@@ -1350,7 +1356,6 @@ class EvidenceAcquisition:
             "stop_reason": "processing_incomplete",
         }
         technical = False
-        writer_started = False
         report = ""
         acquisition_limited = False
 
@@ -1476,7 +1481,9 @@ class EvidenceAcquisition:
                 # A checkpoint is not an exemption from current evidence checks.
                 # Unchanged support reuses its assessment without another model;
                 # invalidated support or new material opposition is reassessed.
-                state["coverage"] = await answers.assess_questions(c, pc, gap_leads=approved_leads)
+                state["coverage"] = await answers.assess_questions(
+                    c, pc, gap_leads=approved_leads, phase="progress"
+                )
                 if any(
                     item.get("methodology_required") for item in state.get("pending_processing", [])
                 ):
@@ -1530,7 +1537,9 @@ class EvidenceAcquisition:
             if pending or state.get("coverage", {}).get("complete"):
                 coverage = state.get("coverage") or coverage
             elif c.processed:
-                coverage = await answers.assess_questions(c, pc, gap_leads=approved_leads)
+                coverage = await answers.assess_questions(
+                    c, pc, gap_leads=approved_leads, phase="progress"
+                )
             elif state.get("coverage"):
                 coverage = state["coverage"]
             else:
@@ -1700,6 +1709,7 @@ class EvidenceAcquisition:
                 )
                 if not selected and not resumed:
                     if coverage.get("stop_reason") not in {
+                        "coverage_provider_unavailable",
                         "coverage_stage_budget_exhausted",
                         "resource_limit",
                     }:
@@ -1904,7 +1914,20 @@ class EvidenceAcquisition:
                         pending.append(frontier)
                     state["pending_processing"] = pending
                     await c.checkpoint("acquisition_question_state", state)
-                updated = await answers.assess_questions(c, pc, gap_leads=approved_leads)
+                # Two already actionable, distinct subjects can be processed together.
+                # Reassess at the next decision or at closing, without a sweep in between.
+                if not state.get("assessment_pending") and any(
+                    set(item["requirement_ids"]) & (unresolved - focus)
+                    and tuple(item["document_ids"]) not in stalled_frontiers
+                    for item in state.get("pending_processing", [])
+                ):
+                    state.update(assessment_pending=True, attempted_work=sorted(attempted))
+                    await c.checkpoint("acquisition_question_state", state)
+                    continue
+                state.pop("assessment_pending", None)
+                updated = await answers.assess_questions(
+                    c, pc, gap_leads=approved_leads, phase="progress"
+                )
                 coverage = updated
                 state["coverage"] = coverage
                 state["gap_leads"] = deduplicate_gaps(
@@ -1932,6 +1955,7 @@ class EvidenceAcquisition:
                     )
                 ):
                     if coverage.get("stop_reason") not in {
+                        "coverage_provider_unavailable",
                         "coverage_stage_budget_exhausted",
                         "resource_limit",
                     }:
@@ -1939,24 +1963,33 @@ class EvidenceAcquisition:
                             "resource_limit" if acquisition_limited else "no_answer_progress"
                         )
                     break
+            if not coverage.get("complete") and (
+                state.pop("assessment_pending", False)
+                or coverage.get("assessment_phase") in {"initial", "progress"}
+            ):
+                stop_reason = coverage.get("stop_reason")
+                coverage = await answers.assess_questions(c, pc, gap_leads=approved_leads)
+                if coverage.get("stop_reason") == "requirements_unresolved" and stop_reason in {
+                    "no_answer_progress",
+                    "no_new_question_directed_work",
+                    "resource_limit",
+                }:
+                    coverage["stop_reason"] = stop_reason
             if (
                 not coverage.get("complete")
                 and not c.continuation.get("retained_only")
                 and c.round >= c.config.max_rounds
                 and coverage.get("stop_reason")
-                not in {"coverage_stage_budget_exhausted", "resource_limit"}
+                not in {
+                    "coverage_provider_unavailable",
+                    "coverage_stage_budget_exhausted",
+                    "resource_limit",
+                }
             ):
                 coverage["stop_reason"] = "acquisition_round_limit"
             coverage["deferred_stages"] = state.get("deferred_stages", [])
             coverage["provisional_gap_leads"] = state.get("gap_leads", [])
-            # Persist all accumulated material knowledge before optional criticism;
-            # the final writer then consolidates it without using coverage prose
-            # as a substitute for the research deliverable.
-            factual = await answers.synthesize_research(c, coverage, allow_model=False)
-            report = factual["report"]
-            await c.checkpoint(
-                "acquisition_answer_report", {"coverage": coverage, "report": report}
-            )
+            await c.checkpoint("question_coverage_v2", coverage)
             try:
                 policy = c.config.question_driven
                 limit = policy.stages.get("criticism") if policy and policy.enabled else None
@@ -1988,12 +2021,22 @@ class EvidenceAcquisition:
                             "Material conclusion review requires human validation; no decision has been approved"
                         )
                     coverage["stop_reason"] = "material_conclusion_deficiencies"
-            except (BudgetExhausted, ExecutionDeadlineError) as error:
+            except Exception as error:
+                if not (
+                    isinstance(
+                        error,
+                        (
+                            BudgetExhausted,
+                            ExecutionDeadlineError,
+                            ApplicationContextError,
+                            ProviderFailure,
+                        ),
+                    )
+                    or output_failure(error)
+                ):
+                    raise
                 await defer("criticism", error)
             coverage["deferred_stages"] = state.get("deferred_stages", [])
-            writer_started = True
-            factual = await answers.synthesize_research(c, coverage)
-            report = factual["report"]
         except Exception as error:
             progress = getattr(c, "question_coverage_progress", {})
             if progress.get("requirements"):
@@ -2032,23 +2075,20 @@ class EvidenceAcquisition:
                         if i not in answered
                     ]
                 )
-            factual = await answers.synthesize_research(
-                c, coverage, allow_model=not technical and not writer_started
-            )
-            report = factual["report"]
         coverage["technical_failure"] = technical
         state["coverage"] = coverage
         await c.checkpoint("acquisition_question_state", state)
-        await c.checkpoint(
-            "acquisition_outcome",
-            {
-                "coverage": coverage,
-                "report": report,
-                "config_hash": c.config_hash,
-                "controller_protocol": PROTOCOL,
-                "orchestration": PROTOCOL,
-            },
-        )
+        outcome = {
+            "coverage": coverage,
+            "config_hash": c.config_hash,
+            "controller_protocol": PROTOCOL,
+            "orchestration": PROTOCOL,
+        }
+        # The research outcome survives writer failure or interruption.
+        await c.checkpoint("acquisition_outcome", outcome)
+        if not technical:
+            factual = await answers.synthesize_research(c, coverage)
+            report = factual["report"]
         return AcquisitionOutcome(
             ResearchResult(
                 report=report,
