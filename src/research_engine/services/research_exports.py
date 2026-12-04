@@ -1,4 +1,8 @@
-"""Latest task reports with separate evidence detail, history and diagnostics."""
+"""Latest task reports with separate evidence detail, history and diagnostics.
+
+An export copies saved reports and persisted records. It never regenerates a
+report, calls a provider or rebuilds controller state.
+"""
 
 from __future__ import annotations
 
@@ -160,90 +164,23 @@ async def export_research_run(
             }
             for r in candidates
         ]
+    # Saved reports are exported as they are; no report is regenerated. A saved
+    # consolidated synthesis supersedes the attempts it declares as its sources.
     generation = []
-    if not redistribution and run.provenance.get("execution_protocol") == "canonical-v1":
-        # Render current persisted evidence with the same question reporter. This
-        # is not workflow execution: no provider, acquisition, repair, review,
-        # settlement or checkpoint is invoked and raw reports remain in history.
-        from research_engine.agents.acquisition import InvestigationInput
-        from research_engine.config import Configuration
-        from research_engine.providers.openai import StructuredProvider
-        from research_engine.services.acquisition import EvidenceAcquisition
-        from research_engine.services.answers import render_answer_report
-        from research_engine.workflow.engine import Engine
-
-        config = Configuration.model_validate(run.settings)
-        engine = Engine(db, settings, config, StructuredProvider(config, settings.prompt_dir))
-        for task in tasks:
-            task_id = task["id"]
-            payload = latest_payloads.get(task_id, {})
-            coverage = payload.get("coverage")
-            if not isinstance(coverage, dict) or task_id not in reports:
-                continue
-            epoch = task["provenance"].get("investigation_epoch")
-            key = f"{task_id}:acquisition:inputs"
-            if epoch:
-                key = f"epoch:{epoch}:" + key
-            snapshots = [
-                e
-                for e in operations
-                if e.get("task_id") == task_id
-                and e.get("operation_key") == key
-                and e["agent"] == "acquisition_snapshot"
-                and e["status"] == "completed"
-            ]
-            if not snapshots:
-                generation.append(
-                    {
-                        "task_id": task_id,
-                        "unavailable": "Frozen canonical inputs unavailable; saved report retained",
-                    }
-                )
-                continue
-            frozen = InvestigationInput.model_validate(snapshots[-1]["output"])
-            if (
-                frozen.payload.get("controller_protocol") != "canonical-v1"
-                or frozen.payload.get("config_hash") != config.fingerprint()
-            ):
-                generation.append(
-                    {
-                        "task_id": task_id,
-                        "unavailable": "Frozen canonical inputs incompatible; saved report retained",
-                    }
-                )
-                continue
-            controller = EvidenceAcquisition(engine, project_id, run_id, uuid.UUID(task_id))
-            controller.epoch = epoch
-            controller.apply_inputs(frozen)
-            await controller.restore()  # Verified receipts only; never performs retrieval.
-            is_synthesis = latest_kinds.get(task_id) == "factual_research_synthesis"
-            if is_synthesis:
-                controller.factual_synthesis = payload
-            reports[task_id] = await render_answer_report(controller, coverage)
-            if is_synthesis:
-                declared = set(payload.get("source_task_ids", []))
-                validated = {str(identifier) for identifier in controller.knowledge_task_ids}
-                if declared != validated:
-                    raise ValueError(
-                        "Consolidated report scope differs from validated task lineage"
-                    )
-                consolidated[task_id] = sorted(declared)
-            await asyncio.to_thread(
-                (root / f"research/tasks/{task_id}.md").write_text,
-                reports[task_id],
-                encoding="utf-8",
-            )
-            generation.append(
-                {
-                    "task_id": task_id,
-                    "method": "persisted_factual_synthesis"
-                    if is_synthesis
-                    else "canonical_reporter_from_persisted_coverage_and_evidence",
-                    "coverage_reassessed": False,
-                    "provider_calls": 0,
-                    "original_report_artifact_id": latest[task_id],
-                }
-            )
+    for task_id in sorted(reports):
+        payload = latest_payloads.get(task_id, {})
+        is_synthesis = latest_kinds.get(task_id) == "factual_research_synthesis"
+        if is_synthesis:
+            consolidated[task_id] = sorted(set(payload.get("source_task_ids", [])))
+        generation.append(
+            {
+                "task_id": task_id,
+                "method": "saved_factual_synthesis" if is_synthesis else "saved_report",
+                "coverage_reassessed": False,
+                "provider_calls": 0,
+                "original_report_artifact_id": latest[task_id],
+            }
+        )
     historical_tasks = {
         source
         for task_id, sources in consolidated.items()
@@ -414,7 +351,7 @@ async def export_research_run(
             "redistribution": redistribution,
             "private_research_export": not redistribution,
             "reports_reconstructed": False,
-            "reports_refreshed_from_persisted_evidence": any(g.get("method") for g in generation),
+            "reports_refreshed_from_persisted_evidence": False,
             "question_coverage_reassessed_by_export": False,
             "latest_report_per_task": True,
             "report_history_preserved": True,

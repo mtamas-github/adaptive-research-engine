@@ -284,50 +284,30 @@ def canonical_fixture(monkeypatch, tmp_path):
     return db, settings, run, data, calls
 
 
-async def test_canonical_export_renders_existing_evidence_without_executing_workflow(
-    monkeypatch, tmp_path
-):
+async def test_canonical_export_copies_saved_report_without_regenerating(monkeypatch, tmp_path):
     import copy
     from pathlib import Path
 
     db, settings, run, data, calls = canonical_fixture(monkeypatch, tmp_path)
     before = copy.deepcopy(data)
     root = Path(await exports.export_research_run(db, settings, run.id, tmp_path / "export"))
-    assert calls == [
-        "construct-existing-engine",
-        "frozen-inputs",
-        "read-receipts",
-        "canonical-reporter",
-    ]
+    # No engine, controller, restore or reporter is constructed.
+    assert calls == []
     current = (root / "research/research-report.md").read_text()
-    assert (
-        "Persisted fictional verified finding" in current
-        and "Reassessment remains pending" in current
-    )
-    assert "Saved pre-evidence answer" not in current
+    assert "# Saved pre-evidence answer" in current
+    assert "Persisted fictional verified finding" not in current
     history = json.loads((root / "research/report-history.json").read_text())
     assert any(
         "Saved pre-evidence answer" in (root / entry["history_file"]).read_text()
         for entry in history
     )
     generation = json.loads((root / "technical/report-generation.json").read_text())
+    assert [g["method"] for g in generation] == ["saved_report"]
     assert generation[0]["coverage_reassessed"] is False and generation[0]["provider_calls"] == 0
     manifest = json.loads((root / "manifest.json").read_text())
-    assert manifest["reports_refreshed_from_persisted_evidence"] is True
+    assert manifest["reports_refreshed_from_persisted_evidence"] is False
     assert manifest["question_coverage_reassessed_by_export"] is False
     assert data == before
-
-
-async def test_canonical_export_without_frozen_inputs_keeps_saved_report(monkeypatch, tmp_path):
-    from pathlib import Path
-
-    db, settings, run, data, calls = canonical_fixture(monkeypatch, tmp_path)
-    data["execution_history"] = []
-    root = Path(await exports.export_research_run(db, settings, run.id, tmp_path / "export"))
-    assert "# Saved pre-evidence answer" in (root / "research/research-report.md").read_text()
-    assert "canonical-reporter" not in calls
-    generation = json.loads((root / "technical/report-generation.json").read_text())
-    assert "Frozen canonical inputs unavailable" in generation[0]["unavailable"]
 
 
 async def test_canonical_redistribution_does_not_construct_or_open_private_reporter(

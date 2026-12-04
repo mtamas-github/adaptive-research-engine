@@ -1,6 +1,6 @@
 # Phase 6 removal inventory
 
-**Status:** Inventory only. Nothing has been removed. | **Date:** 4 December 2026 | **Branch:** `controller-replacement`
+**Status:** Decisions approved; migration in progress. Nothing has been removed. | **Date:** 4 December 2026 | **Branch:** `controller-replacement`
 
 The replacement controller is accepted operationally (plan §17). This inventory sorts the application outside `pipeline/` into four groups:
 
@@ -11,7 +11,7 @@ The replacement controller is accepted operationally (plan §17). This inventory
 
 Line counts are approximate. Today the application is about 25,900 lines: 22,100 outside `pipeline/` and 3,800 inside it.
 
-## Decisions needed before removal
+## Decisions (approved 4 December 2026: 1(a), 2(a), and 3 deferred)
 
 1. **Strategic task execution.** The strategic graph (`Engine._execute`, then `_task`) runs each research task through `EvidenceAcquisition.run`, the old factual controller. The old controller can be removed only after one of these:
    - **(a) Recommended:** `_task` calls `pipeline.run` with a brief built from the task. The strategic graph keeps its own planning, gate and synthesis, so the factual stack can be removed completely.
@@ -88,6 +88,24 @@ The pipeline restores knowledge by reading persisted rows (claims, evidence, pas
 | `providers/openai.py`: `strict_schema` only | Move into `pipeline.adapters`; the rest stays for strategic dispatch |
 | `agents/evidence.py`, `agents/answers.py` (narrative schema) | Extraction, verification and writer schemas |
 | `acquisition_config.py` (`SourcePermission`), `config.py`, `config_base.py`, `project_config.py`, `contracts.py` | Configuration and permission rules |
+
+## Migration status
+
+| Step | Status |
+|---|---|
+| 2(a) Historical exports copy saved reports | **Done.** `export_research_run` no longer imports `EvidenceAcquisition`, `render_answer_report` or `Engine`. A saved consolidated synthesis still supersedes the attempts it lists. Checked on the two historical M3 runs in `research_m3replay_test`: both saved syntheses exported byte for byte, with no provider calls. |
+| 1(a) Strategic tasks through `pipeline.run` | **Blocked on a design choice** (below). `_task` still calls `EvidenceAcquisition.run`. |
+| Removal of group 1 | Not started. It waits until 1(a) passes regression tests. |
+
+### Why 1(a) cannot be wired directly
+
+The pipeline was built for one standalone investigation per project. Called from inside a strategic run, three of its rules collide with the strategic contract:
+
+1. **One active run per project.** The database allows only one unfinished run per project (`uq_active_project_run`), and `Repository.open` supersedes any other. A pipeline run started by `_task` would cancel the strategic run that started it. The graph also runs a wave's tasks concurrently, so the tasks would cancel each other.
+2. **Tasks per criterion.** `Corpus.criterion_tasks` creates one `pending` task per criterion. In a strategic project, the scheduler would pick these up as new work. `_research_result` would also find no evidence, because it reads claims by the strategic task's id.
+3. **Settlement.** The pipeline settles each dispatch in `usage` itself. The strategic `_settle` then settles the task's reservation from the task's executions. Unless the two are joined, spend is either counted twice or not counted against the task.
+
+Changing strategic orchestration is out of scope, so the pipeline has to adapt. Options are listed in the hand-back to the reviewer.
 
 ## Order of work, once the decisions are made
 

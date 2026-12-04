@@ -1,4 +1,4 @@
-"""Real export/controller/report calls share validated continuation evidence scope."""
+"""Exports of continuation runs copy the saved report; nothing is re-rendered."""
 
 from __future__ import annotations
 
@@ -108,22 +108,20 @@ async def report_continuation(continuation):
     return c, settings, identifiers, old_passage_id, coverage
 
 
-async def test_native_export_restores_historical_and_current_support_without_operations(
+async def test_native_export_copies_the_saved_report_without_operations(
     report_continuation, tmp_path
 ):
-    c, settings, identifiers, _, _ = report_continuation
+    c, settings, _, _, _ = report_continuation
     before = await project_snapshot(c.engine.db, c.project_id)
     root = Path(await export_research_run(c.engine.db, settings, c.run_id, tmp_path / "export"))
-    report = (root / "research/research-report.md").read_text()
-    assert all(f"[E:{identifier}]" in report for identifier in identifiers)
-    assert "SIMULATED factual answer" in report and "remaining scope is unresolved" in report
+    assert (root / "research/research-report.md").read_text() == "# Saved fixture report"
     generation = json.loads((root / "technical/report-generation.json").read_text())
-    assert any(row.get("provider_calls") == 0 for row in generation)
+    assert [(g["method"], g["provider_calls"]) for g in generation] == [("saved_report", 0)]
     assert await project_snapshot(c.engine.db, c.project_id) == before
 
 
 @pytest.mark.parametrize("rejection", ["unrelated", "unverified", "opposing", "withheld"])
-async def test_native_export_still_rejects_inadmissible_references(
+async def test_export_keeps_the_saved_report_when_evidence_changes_later(
     report_continuation, tmp_path, rejection
 ):
     c, settings, identifiers, old_passage_id, coverage = report_continuation
@@ -165,11 +163,13 @@ async def test_native_export_still_rejects_inadmissible_references(
             "acquisition_outcome",
             {"report": "# Saved invalid-reference fixture", "coverage": coverage},
         )
+    saved = (
+        "# Saved invalid-reference fixture"
+        if rejection == "unrelated"
+        else "# Saved fixture report"
+    )
     before = await project_snapshot(c.engine.db, c.project_id)
-    with pytest.raises(ValueError) as caught:
-        await export_research_run(c.engine.db, settings, c.run_id, tmp_path / "rejected")
-    if rejection == "withheld":
-        assert "Withheld or altered evidence" in str(caught.value)
-    else:
-        assert "Report support" in str(caught.value) and rejected_id in str(caught.value)
+    # The export copies history; it neither re-renders nor re-validates the saved report.
+    root = Path(await export_research_run(c.engine.db, settings, c.run_id, tmp_path / "export"))
+    assert (root / "research/research-report.md").read_text() == saved
     assert await project_snapshot(c.engine.db, c.project_id) == before

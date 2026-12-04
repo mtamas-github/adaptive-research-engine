@@ -42,5 +42,5 @@ async def test_consolidated_export_retains_attempt_history_and_never_calls_write
     )
     assert any(entry.get("consolidated_into") == [str(c.task_id)] for entry in history)
     generation = json.loads((root / "technical/report-generation.json").read_text())
-    assert any(row.get("method") == "persisted_factual_synthesis" for row in generation)
+    assert any(row.get("method") == "saved_factual_synthesis" for row in generation)
     assert await project_snapshot(c.engine.db, c.project_id) == before
