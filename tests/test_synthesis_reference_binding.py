@@ -13,9 +13,9 @@ from research_engine.agents.answers import FactualSynthesisBatch
 from research_engine.services import answers
 
 FIXTURE = Path(__file__).parent / "fixtures" / "m2-synthesis-rejection"
-bind_synthesis_references = runpy.run_path(
-    str(Path(__file__).resolve().parents[1] / "legacy/synthesis_reference_binding.py")
-)["bind_synthesis_references"]
+bind_synthesis_references = runpy.run_path(str(Path(__file__).parent / "m2_reference_binding.py"))[
+    "bind_synthesis_references"
+]
 FIRST_UNCITED_CLAIM = "db11d3bd-413a-45fb-990e-04a91c8e976b"
 
 

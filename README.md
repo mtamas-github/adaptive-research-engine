@@ -74,6 +74,6 @@ The writer sees compact claims and a deduplicated source index rather than origi
 
 ## Prepared factual benchmark
 
-See `projects/canonical-ocean-tides/README.md` for the proposed $0.50 NOAA question, source checks, completion criteria and commands. No paid benchmark has been executed. Historical code and incident tooling are isolated under `legacy/`; see `docs/canonical-engine.md` for the measured reduction and validation evidence.
+See `projects/canonical-ocean-tides/README.md` for the proposed $0.50 NOAA question, source checks, completion criteria and commands. No paid benchmark has been executed. Historical code and incident tooling were removed from `main`; they remain at git tag `pre-replacement` (`legacy/`). See `docs/canonical-engine.md` for the measured reduction and validation evidence.
 
 [Project storage and private fixture setup](docs/project-layout.md) · [Clean end-to-end acceptance procedure](projects/m3-clean-acceptance/README.md)
