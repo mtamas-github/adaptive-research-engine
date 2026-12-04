@@ -296,7 +296,7 @@ Before each run, the reviewer writes a short rubric of the facts a competent ans
 | 3 ✓ | `plan`, `assess`, `write`, `loop`; CLI command beside the old one | All scenarios pass |
 | 4 ✓ | Offline: replay the M3 corpus through the writer; check accounting | Reconciled spend; no repeated statements |
 | 5 (operational ✓) | Live acceptance (§9) | Controller accepted operationally; substantive and reporting acceptance open (§17) |
-| 6 | Remove the old controller, operation wrapper and coverage subsystem | Suite green; application near 12,000 lines |
+| 6 ✓ | Strategic tasks through the pipeline; copy-only exports; remove the old controller and coverage subsystem (§19) | Suite green; application 26,000 → 17,550 lines; strategic dispatch wrapper kept by decision |
 
 ---
 
@@ -479,3 +479,24 @@ Approved after the Phase 5 review and implemented without paid calls. No new age
   - Financing: 4 sections, 14 statements, 19 qualifications, 0 rejected. The dairy-processing contract window to 31 December 2026 and the historical status of the 2001 and 2020 schemes now appear.
   - M3: 4 sections, 23 statements, 23 qualifications, 0 rejected.
 - Whether the extractor and search changes improve research quality can only be judged in a live run, which needs separate approval.
+
+## 19. Phase 6 record (complete, 4 December 2026)
+
+Completed before factual research acceptance, by the reviewer's decision. No paid call; production database unchanged. Detail in `docs/phase6-removal-inventory.md`.
+
+- **Exports** (`555600d`): `run export-research` copies saved reports; nothing is regenerated.
+- **Strategic tasks** (`5fd1231`): `Engine._task` runs each task attempt as a pipeline investigation inside the strategic run (`pipeline.Scope`, `workflow/investigation.py`):
+  - no second run row, because a project may have only one active run;
+  - claims belong to the strategic task;
+  - the investigation's state is kept on the task;
+  - spend is booked once on the strategic budgets;
+  - the graph receives the coverage shape it already read.
+- **Removal:** the factual controller (`EvidenceAcquisition`, evidence and answer services, search, stage budgets, source authority, acquisition store), synthesis-only and continuation, and their tests.
+  - `Engine.operation` keeps exactly the checks strategic dispatch reaches.
+  - Kept against the inventory: `operation_exposure` (dispatch wrapper and accounting), `run_diagnostics`, `plan repair`, and the stage-policy schema for decoding historical settings.
+- **Verification:**
+  - `make check`: 242 passed, 1 skipped.
+  - Strategic regression tests drive a real strategic run with fake boundaries.
+  - Historical exports are byte-identical before and after removal.
+  - The Phase 5 re-render is unchanged.
+- **Open:** no live strategic run through the pipeline yet; factual research acceptance is still open (§17, §18). The ~12,000-line target needs decision 3 (strategic dispatch onto `Caller` and `Ledger`).

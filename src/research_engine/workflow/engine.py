@@ -26,7 +26,7 @@ from research_engine.agents.schemas import (
     StrategicPlan,
     Synthesis,
 )
-from research_engine.config import Configuration, ModelProfile, Settings, config_snapshot
+from research_engine.config import Configuration, Settings, config_snapshot
 from research_engine.contracts import ResearchResult
 from research_engine.db.models import (
     AgentExecution,
@@ -69,10 +69,6 @@ from research_engine.services.accounting import (
     reservation_estimate,
     scoped_configuration,
     unsettled_executions,
-)
-from research_engine.services.acquisition_resources import (
-    ResearchStageBudget,
-    reserved_coverage_calls,
 )
 from research_engine.services.budgets import BudgetExhausted, BudgetManager
 from research_engine.services.document_text import ProvenanceViolation, normalize_text, reject_nul
@@ -133,12 +129,6 @@ class Engine:
         # Model, search and fetch boundaries for task investigations; tests replace it.
         self.investigation_ports: PortFactory = live_ports(config)
         self.clocks: dict[uuid.UUID, ActiveRunClock] = {}
-        from research_engine.services.search import TavilySearchClient
-
-        self.search_client = TavilySearchClient(config.search.api_key_env)
-        self.acquisition_retriever: Any = None
-        self.evidence_writer: Any = None
-        self.report_operation_key: str | None = None
         self.retriever = SafeRetriever(
             config.research.max_download_bytes,
             config.search.retries,
@@ -252,367 +242,6 @@ class Engine:
             )
             return run
 
-    async def create_continuation(
-        self,
-        run_id: uuid.UUID,
-        *,
-        passage_ids: list[uuid.UUID],
-        context_passage_ids: list[uuid.UUID],
-        existing_evidence_ids: list[uuid.UUID],
-        allocation: Decimal,
-        note: str,
-        source_task_id: uuid.UUID | None = None,
-        manifest_hash: str | None = None,
-        allow_acquisition: bool = False,
-        lead_urls: list[str] | None = None,
-    ) -> ResearchTask:
-        """Prepare an audited linked retry; dispatch uses the ordinary graph."""
-        from research_engine.db.models import AcquisitionDocument, Source, SourcePassage
-        from research_engine.services.reviews import resolve_review
-
-        if not note.strip() or not allocation.is_finite() or allocation <= 0:
-            raise ValueError("Continuation requires a reason and a positive finite allocation")
-        if lead_urls and not allow_acquisition:
-            raise ValueError("Discovered lead acquisition requires explicit authorization")
-        if (not passage_ids and not lead_urls) or len(set(passage_ids)) != len(passage_ids):
-            raise ValueError("Select distinct retained passages for continuation")
-        selection = {
-            "passage_ids": [str(p) for p in passage_ids],
-            "context_passage_ids": [str(p) for p in dict.fromkeys(context_passage_ids)],
-            "existing_evidence_ids": [str(e) for e in dict.fromkeys(existing_evidence_ids)],
-            **({"lead_urls": list(dict.fromkeys(lead_urls))} if lead_urls else {}),
-            "retained_only": not allow_acquisition,
-        }
-        proposal = {
-            **selection,
-            "config_hash": self.config.fingerprint(),
-            "allocation": str(allocation.normalize()),
-            "manifest_hash": manifest_hash,
-        }
-        proposal_hash = hashlib.sha256(json.dumps(proposal, sort_keys=True).encode()).hexdigest()
-        lock_id = int.from_bytes(hashlib.sha256(run_id.bytes).digest()[:8], "big", signed=True)
-        async with self.db.engine.connect() as connection:
-            locked = await connection.scalar(
-                text("SELECT pg_try_advisory_lock(:key)"), {"key": lock_id}
-            )
-            await connection.commit()
-            if not locked:
-                raise ValueError("Run is already being driven by another process")
-            try:
-                async with self.db.transaction() as session:
-                    run = await session.get(ResearchRun, run_id)
-                    if run is None or run.provenance.get("execution_protocol") != "canonical-v1":
-                        raise ValueError("Continuation requires an existing canonical run")
-                    repo = TaskRepository(session, run.project_id)
-                    await repo.project_lock()
-                    if run.status not in {"review", "paused"} or run.active_started_at:
-                        raise ValueError("Pause the canonical run before preparing continuation")
-                    prepared = next(
-                        (
-                            r
-                            for r in run.provenance.get("resource_revisions", [])
-                            if r.get("proposal_hash") == proposal_hash
-                            and (not source_task_id or r["source_task_id"] == str(source_task_id))
-                        ),
-                        None,
-                    )
-                    if prepared:
-                        replacement = await repo.get(uuid.UUID(prepared["continuation_task_id"]))
-                        if replacement.status != "pending" or replacement.attempt_count:
-                            raise ValueError("Prepared continuation has already started")
-                        review_ids = [uuid.UUID(v) for v in prepared["review_ids"]]
-                    else:
-                        old = Configuration.model_validate(run.settings)
-                        if old.fingerprint() != run.config_hash:
-                            raise ValueError("Frozen run configuration failed its integrity check")
-                        before, after = config_snapshot(old), config_snapshot(self.config)
-                        # Resource-only revision: preserve all policy, money, models and search limits.
-                        revised = old.model_copy(deep=True)
-                        for obj, proposed, names in (
-                            (
-                                revised.limits,
-                                self.config.limits,
-                                ("max_tasks", "max_waves", "max_seconds"),
-                            ),
-                            (revised.research, self.config.research, ("timeout",)),
-                            (
-                                revised.acquisition,
-                                self.config.acquisition,
-                                ("max_model_calls", "max_sources"),
-                            ),
-                        ):
-                            for name in names:
-                                if getattr(proposed, name) < getattr(obj, name):
-                                    raise ValueError(
-                                        "Continuation cannot reduce cumulative resource ceilings"
-                                    )
-                                setattr(obj, name, getattr(proposed, name))
-                        if (
-                            revised.acquisition.question_driven
-                            and self.config.acquisition.question_driven
-                        ):
-                            for name, stage in revised.acquisition.question_driven.stages.items():
-                                target = self.config.acquisition.question_driven.stages.get(name)
-                                if target is None or target.max_model_calls < stage.max_model_calls:
-                                    raise ValueError(
-                                        "Continuation must preserve existing research stages"
-                                    )
-                                stage.max_model_calls = target.max_model_calls
-                        revised.execution_profile = self.config.execution_profile
-                        if config_snapshot(revised) != after:
-                            raise ValueError(
-                                "Continuation may revise cumulative calls, source/task/wave capacity and time only"
-                            )
-                        candidates = list(
-                            await session.scalars(
-                                select(ResearchTask).where(
-                                    ResearchTask.project_id == run.project_id,
-                                    ResearchTask.status.in_(["blocked", "failed"]),
-                                )
-                            )
-                        )
-                        candidates = [
-                            t
-                            for t in candidates
-                            if t.provenance.get("run_id") == str(run_id)
-                            and not t.provenance.get("superseded_by")
-                            and (source_task_id is None or t.id == source_task_id)
-                        ]
-                        if len(candidates) != 1:
-                            raise ValueError(
-                                "Select one unresolved canonical task without a replacement"
-                            )
-                        source = candidates[0]
-                        lineage, cursor = [], source
-                        while True:
-                            if (
-                                cursor.id in lineage
-                                or cursor.project_id != run.project_id
-                                or cursor.provenance.get("run_id") != str(run_id)
-                            ):
-                                raise ValueError(
-                                    "Continuation retry lineage must stay in the same project and run"
-                                )
-                            lineage.append(cursor.id)
-                            if not cursor.provenance.get("retry_of"):
-                                break
-                            cursor = await repo.get(uuid.UUID(cursor.provenance["retry_of"]))
-                        executions = list(
-                            await session.scalars(
-                                select(AgentExecution).where(
-                                    AgentExecution.run_id == run_id,
-                                    AgentExecution.task_id.in_(lineage),
-                                )
-                            )
-                        )
-                        if not any(
-                            e.agent == "acquisition_snapshot" and e.status == "completed"
-                            for e in executions
-                        ):
-                            raise ValueError(
-                                "A completed canonical acquisition snapshot is required"
-                            )
-                        if lead_urls:
-                            discovered = {
-                                r["url"]
-                                for e in executions
-                                if e.agent == "acquisition_search" and e.status == "completed"
-                                for r in (e.output or {}).get("results", [])
-                            }
-                            if set(lead_urls) - discovered:
-                                raise ValueError(
-                                    "Continuation leads must come from completed lineage search receipts"
-                                )
-                        for execution in executions:
-                            components, unknown = await execution_components(session, execution)
-                            if (
-                                execution.status in {"started", "running"}
-                                or unknown
-                                or components.unknown_components
-                            ):
-                                raise ValueError(
-                                    f"Resolve unsettled provider operation {execution.operation_key} first"
-                                )
-                        budgets = list(
-                            await session.scalars(
-                                select(ResearchBudget)
-                                .where(
-                                    ResearchBudget.project_id == run.project_id,
-                                    ResearchBudget.scope_id.in_([run.project_id, run_id, *lineage]),
-                                )
-                                .with_for_update()
-                            )
-                        )
-                        shared = [b for b in budgets if b.scope in {"project", "run"}]
-                        if len(shared) != 2 or any(b.reserved for b in budgets):
-                            raise ValueError(
-                                "Continuation requires settled project, run and historical task budgets"
-                            )
-                        if allocation > Decimal(str(self.config.limits.task_cost)) or any(
-                            allocation > b.limit - b.spent - b.reserved for b in shared
-                        ):
-                            raise ValueError(
-                                "Continuation allocation exceeds the remaining approved budget"
-                            )
-                        if (
-                            run.wave >= self.config.limits.max_waves
-                            or float(run.active_seconds or 0) >= self.config.limits.max_seconds
-                        ):
-                            raise ValueError(
-                                "No remaining cumulative wave or active-time allowance"
-                            )
-                        attempts = await session.scalar(
-                            select(func.coalesce(func.sum(ResearchTask.attempt_count), 0)).where(
-                                ResearchTask.project_id == run.project_id
-                            )
-                        )
-                        if int(attempts or 0) >= self.config.limits.max_tasks:
-                            raise ValueError("No remaining project execution-attempt capacity")
-                        policy = ProjectResearchConfig.model_validate(
-                            run.provenance.get("project_config", {})
-                        )
-                        acquisition = self.config.acquisition.model_copy(deep=True)
-                        if policy.acquisition_permissions:
-                            acquisition.permissions = policy.acquisition_permissions
-                        for identifier in dict.fromkeys([*passage_ids, *context_passage_ids]):
-                            passage = await session.get(SourcePassage, identifier)
-                            if (
-                                passage is None
-                                or passage.project_id != run.project_id
-                                or not passage.text
-                                or hashlib.sha256(passage.text.encode()).hexdigest()
-                                != passage.content_hash
-                            ):
-                                raise ValueError(
-                                    f"Retained passage integrity or permission failure: {identifier}"
-                                )
-                            document = await session.get(
-                                AcquisitionDocument, passage.acquisition_document_id
-                            )
-                            source_record = await session.get(Source, passage.source_id)
-                            rule = (
-                                acquisition.permission_for(
-                                    source_record.canonical_url,
-                                    document.provenance.get("declared_license_urls", []),
-                                )
-                                if document and source_record
-                                else None
-                            )
-                            if (
-                                not document
-                                or document.source_id != passage.source_id
-                                or document.provenance.get("policy_scope_hold")
-                                or not rule
-                                or rule.review_status != "trusted"
-                                or not rule.access
-                                or not rule.processing
-                                or not (rule.passages or rule.full_document)
-                            ):
-                                raise ValueError(
-                                    f"Retained passage is unavailable under the frozen source policy: {identifier}"
-                                )
-                        for identifier in existing_evidence_ids:
-                            link = await session.get(Evidence, identifier)
-                            claim = await session.get(Claim, link.claim_id) if link else None
-                            if (
-                                not link
-                                or link.project_id != run.project_id
-                                or link.verification_status != "verified"
-                                or not claim
-                                or claim.task_id not in lineage
-                            ):
-                                raise ValueError(
-                                    f"Selected evidence is not verified in this task lineage: {identifier}"
-                                )
-                        reviews = list(
-                            await session.scalars(
-                                select(HumanReview).where(
-                                    HumanReview.run_id == run_id, HumanReview.status == "pending"
-                                )
-                            )
-                        )
-                        if not reviews or any(
-                            r.context.get("task_id") != str(source.id)
-                            or any(
-                                r.context.get(k)
-                                for k in (
-                                    "source_policy_review",
-                                    "uncertain_operation",
-                                    "uncertain_planning",
-                                    "plan_id",
-                                    "proposed_actions",
-                                )
-                            )
-                            for r in reviews
-                        ):
-                            raise ValueError(
-                                "Resolve unrelated pending approvals before retained-evidence continuation"
-                            )
-                        review_ids = [r.id for r in reviews]
-                        replacement = await repo.retry(source.id, note, allocation)
-                        replacement.provenance = {
-                            **replacement.provenance,
-                            "run_id": str(run_id),
-                            "approved_allocation": str(allocation),
-                            "research_continuation": {
-                                **selection,
-                                "source_run_id": str(run_id),
-                                "source_task_ids": [str(v) for v in lineage],
-                                "source_config_hash": run.config_hash,
-                            },
-                        }
-                        revision = {
-                            "proposal_hash": proposal_hash,
-                            "source_task_id": str(source.id),
-                            "continuation_task_id": str(replacement.id),
-                            "review_ids": [str(v) for v in review_ids],
-                            "source_config_hash": run.config_hash,
-                            "source_settings": before,
-                            "config_hash": self.config.fingerprint(),
-                            "settings": after,
-                            "allocation": str(allocation),
-                            "retained_only": not allow_acquisition,
-                            "reason": note,
-                            "actor": "human",
-                            "created_at": datetime.now(UTC).isoformat(),
-                        }
-                        run.provenance = {
-                            **run.provenance,
-                            "scope_task_ids": [str(replacement.id)],
-                            "resource_revisions": [
-                                *run.provenance.get("resource_revisions", []),
-                                revision,
-                            ],
-                        }
-                        run.settings, run.config_hash = after, self.config.fingerprint()
-                        session.add(
-                            AuditEvent(
-                                project_id=run.project_id,
-                                run_id=run.id,
-                                actor="human",
-                                event="research_continuation_prepared",
-                                details=revision,
-                            )
-                        )
-                # Use the existing approval mechanism. If interrupted between transactions,
-                # repeating preparation completes this step without creating another retry.
-                for review_id in review_ids:
-                    async with self.db.transaction() as session:
-                        review = await session.get(HumanReview, review_id)
-                        pending = bool(review and review.status == "pending")
-                    if pending:
-                        await resolve_review(
-                            self.db,
-                            review_id,
-                            "investigate",
-                            note=note,
-                            investigation_task_id=replacement.id,
-                        )
-                return replacement
-            finally:
-                await connection.execute(text("SELECT pg_advisory_unlock(:key)"), {"key": lock_id})
-                await connection.commit()
-
     async def operation(
         self,
         project_id: uuid.UUID,
@@ -640,21 +269,13 @@ class Engine:
 
         from research_engine.providers.openai import ProviderFailure
         from research_engine.providers.usage import usage_summary
-        from research_engine.services.search import SearchFailure
 
         started = time.monotonic()
         dispatch_attempt = str(uuid.uuid4())
         is_model = isinstance(self.agents, StructuredProvider) and role in self.config.agents
-        is_search = role == "acquisition_search"
-        tracked = is_model or is_search
+        tracked = is_model
         profile = self.config.models.get(self.config.agents.get(role, "")) if is_model else None
-        transport_limit = (
-            profile.retries
-            if profile
-            else max(0, self.config.acquisition.max_search_attempts - 1)
-            if is_search
-            else 0
-        )
+        transport_limit = profile.retries if profile else 0
         repair_limit = (
             self.config.acquisition.semantic_correction_attempts
             if is_model and provider_context is not None
@@ -994,64 +615,6 @@ class Engine:
                 )
                 details["response_artifact"] = {"content_hash": digest, "location": location}
             async with self.db.transaction() as session:
-                policy = self.config.acquisition.question_driven
-                if event == "provider_dispatch_started" and policy and policy.enabled and task_id:
-                    resources = ResearchStageBudget(policy)
-                    stage = resources.stage_for(role, key, (request or {}).get("context")) or {
-                        "acquisition_search": "acquisition",
-                        "acquisition_extractor": "extraction",
-                        "verifier": "verification",
-                        "acquisition_coverage": "coverage",
-                        "acquisition_writer": "report",
-                        "critic": "criticism",
-                    }.get(role)
-                    if stage:
-                        await TaskRepository(session, project_id).project_lock()
-                        task = cast(ResearchTask, await session.get(ResearchTask, task_id))
-                        measured = [
-                            await execution_components(session, e, unsettled_only=True)
-                            for e in await unsettled_executions(session, run_id, task_id)
-                        ]
-                        if any(unknown for _, unknown in measured):
-                            raise BudgetExhausted(
-                                "Unbounded provider exposure blocks research-stage dispatch"
-                            )
-                        current_run = cast(ResearchRun, await session.get(ResearchRun, run_id))
-                        report_allocation = self._report_allocation(
-                            current_run, task_id, role, (request or {}).get("context", {})
-                        )
-                        available = (
-                            report_allocation
-                            if report_allocation is not None
-                            else Decimal(
-                                str(task.provenance.get("reservation", task.estimated_cost))
-                            )
-                        ) - combine([c for c, _ in measured]).exposure
-                        if profile and request:
-                            details["research_resources"] = await resources.before_model(
-                                session,
-                                project_id=project_id,
-                                run_id=run_id,
-                                task_id=task_id,
-                                stage=stage,
-                                role=role,
-                                key=key,
-                                request=request,
-                                profile=profile,
-                                available_usd=available,
-                            )
-                        else:
-                            details["research_resources"] = await resources.before_search(
-                                session,
-                                project_id=project_id,
-                                run_id=run_id,
-                                task_id=task_id,
-                                stage=stage,
-                                key=key,
-                                parameters=(request or {}).get("parameters", {}),
-                                usd_per_credit=self.config.accounting.search_usd_per_credit,
-                                available_usd=available,
-                            )
                 session.add(
                     AuditEvent(
                         project_id=project_id,
@@ -1124,25 +687,6 @@ class Engine:
                                 remaining,
                                 self.config.research.timeout - used - (time.monotonic() - started),
                             )
-                    writer = self._protected_writer(role) if task_id is not None else None
-                    if writer:
-                        remaining -= writer.timeout
-                        if remaining <= 0 or (profile and remaining < profile.timeout):
-                            raise ExecutionDeadlineError(
-                                "Research stopped to preserve factual writer time"
-                            )
-                    coverage_context = (request or {}).get("context", {})
-                    required = reserved_coverage_calls(coverage_context)
-                    final_reserve = 0.0
-                    if required:
-                        coverage_profile = self.config.models[
-                            self.config.acquisition.coverage_profile
-                        ]
-                        final_reserve = required * coverage_profile.timeout
-                    if final_reserve and profile and remaining < profile.timeout + final_reserve:
-                        raise ExecutionDeadlineError(
-                            "Research stopped to preserve post-verification coverage time"
-                        )
                     if remaining <= 0 or (profile is not None and remaining < profile.timeout):
                         raise ExecutionDeadlineError("Active execution allowance exhausted")
                     if provider_context is not None:
@@ -1211,16 +755,12 @@ class Engine:
                         "incomplete_response",
                     }
                     transient = (
-                        (isinstance(error, SearchFailure) and error.retryable)
-                        or (
-                            isinstance(error, ProviderFailure)
-                            and last.get("category") in {"connection", "timeout"}
-                        )
-                        or (
-                            isinstance(error, ProviderFailure)
-                            and last.get("category") == "http_error"
-                            and last.get("http_status", 0) in {408, 429, 500, 502, 503, 504}
-                        )
+                        isinstance(error, ProviderFailure)
+                        and last.get("category") in {"connection", "timeout"}
+                    ) or (
+                        isinstance(error, ProviderFailure)
+                        and last.get("category") == "http_error"
+                        and last.get("http_status", 0) in {408, 429, 500, 502, 503, 504}
                     )
                     can_repair = (
                         repair and provider_context is not None and repair_used < repair_limit
@@ -1521,450 +1061,6 @@ class Engine:
         if clock := self.clocks.get(run_id):
             await clock.start()
 
-    async def synthesize_only(
-        self,
-        run_id: uuid.UUID,
-        task_id: uuid.UUID,
-        *,
-        writer_profile: str,
-        allocation: Decimal,
-        max_output_tokens: int = 8192,
-        max_context_chars: int | None = None,
-        report_cost_limit: Decimal | None = None,
-        allow_paid: bool = False,
-        proposal_hash: str | None = None,
-    ) -> dict[str, Any]:
-        """Prepare or execute one separately funded factual report, never research."""
-        from research_engine.agents.acquisition import InvestigationInput
-        from research_engine.agents.answers import ResearchNarrative
-        from research_engine.services import answers
-        from research_engine.services.acquisition import EvidenceAcquisition
-
-        if not allocation.is_finite() or allocation <= 0 or max_output_tokens < 1:
-            raise ValueError("Synthesis requires a positive finite allocation and output allowance")
-        if writer_profile not in self.config.models:
-            raise ValueError("Unknown factual writer model profile")
-        original_config, original_provider = self.config, self.agents
-        async with self.db.transaction() as session:
-            run = await session.get(ResearchRun, run_id)
-            task = await session.get(ResearchTask, task_id)
-            if (
-                run is None
-                or task is None
-                or task.project_id != run.project_id
-                or task.provenance.get("run_id") != str(run_id)
-                or run.provenance.get("execution_protocol") != "canonical-v1"
-                or not self.config.workflow.research_only
-                or run.status == "cancelled"
-                or run.active_started_at
-                or task.status not in {"completed", "blocked"}
-                or not task.provenance.get("knowledge_committed")
-            ):
-                raise ValueError("Synthesis-only requires settled canonical research at rest")
-            if (
-                Configuration.model_validate(run.settings).fingerprint()
-                != self.config.fingerprint()
-            ):
-                raise ValueError("Prepare synthesis from the unchanged frozen run configuration")
-            outstanding = await unsettled_executions(session, run_id, task_id)
-            existing_reports = run.provenance.get("report_operations", {})
-            if any(
-                row.agent != "acquisition_writer"
-                or not any(
-                    report.get("status") == "reserved"
-                    and report.get("task_id") == str(task_id)
-                    and row.operation_key.startswith(
-                        f"{task_id}:acquisition:qd:report:{report.get('corpus_fingerprint')}:"
-                    )
-                    for report in existing_reports.values()
-                )
-                for row in outstanding
-            ):
-                raise BudgetExhausted("Settle outstanding research operations before synthesis")
-            epoch = task.provenance.get("investigation_epoch")
-            snapshot_key = f"{task_id}:acquisition:inputs"
-            if epoch:
-                snapshot_key = f"epoch:{epoch}:" + snapshot_key
-            snapshot = await session.scalar(
-                select(AgentExecution).where(
-                    AgentExecution.run_id == run_id,
-                    AgentExecution.task_id == task_id,
-                    AgentExecution.operation_key == snapshot_key,
-                    AgentExecution.status == "completed",
-                )
-            )
-            if snapshot is None:
-                raise ValueError("Synthesis-only requires validated frozen acquisition inputs")
-            coverage = task.provenance.get("acquisition_coverage")
-            if not isinstance(coverage, dict):
-                raise ValueError("Persisted research coverage is unavailable")
-            project_id = run.project_id
-            source_config_hash = run.config_hash
-            frozen = InvestigationInput.model_validate(snapshot.output)
-        c = EvidenceAcquisition(self, project_id, run_id, task_id)
-        c.epoch = epoch
-        c.apply_inputs(frozen)
-        await c.restore()
-        report_config = self.config.model_copy(deep=True)
-        profile = report_config.models[writer_profile].model_copy(deep=True)
-        configured_output_limit = profile.max_output_tokens
-        # This is an explicit report-only model/output override, not a revision of
-        # the frozen investigation or its already settled operations.
-        profile.max_output_tokens = max_output_tokens
-        profile.retries = 0
-        profile.fallbacks = []
-        if not profile.structured_output or profile.purpose != "chat":
-            raise ValueError("Factual synthesis requires a structured chat model")
-        import yaml
-
-        catalogue = yaml.safe_load((self.settings.config_dir / "models.yaml").read_text()) or {}
-        reviewed = ModelProfile.model_validate(catalogue.get(writer_profile, profile.model_dump()))
-        if (reviewed.provider, reviewed.model) != (profile.provider, profile.model):
-            raise ValueError("Configured writer differs from the reviewed model profile")
-        if max_output_tokens > max(configured_output_limit, reviewed.max_output_tokens):
-            raise ValueError("Synthesis output allowance exceeds the configured model support")
-        context_limit = max_context_chars or reviewed.max_context_chars
-        if (
-            context_limit > max(profile.max_context_chars, reviewed.max_context_chars)
-            or context_limit < 1000
-        ):
-            raise ValueError("Synthesis context allowance exceeds the configured model support")
-        profile.max_context_chars = context_limit
-        report_config.models[writer_profile] = profile
-        report_config.agents["acquisition_writer"] = writer_profile
-        report_config.acquisition.writer_profile = writer_profile
-        policy = report_config.acquisition.question_driven
-        if policy is None or not policy.enabled or "report" not in policy.stages:
-            raise ValueError("Factual synthesis requires configured report-stage controls")
-        original_report_limit = Decimal(str(policy.stages["report"].max_cost_usd))
-        if report_cost_limit is not None:
-            if not report_cost_limit.is_finite() or report_cost_limit <= 0:
-                raise ValueError("Report-stage allocation must be positive and finite")
-            if report_cost_limit > Decimal(str(report_config.limits.max_cost)):
-                raise ValueError("Report-stage allocation exceeds the unchanged financial ceiling")
-            policy.stages["report"].max_cost_usd = report_cost_limit
-        c.config.writer_profile = writer_profile
-        self.config = report_config
-        try:
-            prepared = await answers.prepare_synthesis(c, coverage, profile=profile)
-            fingerprint = prepared["fingerprint"]
-            operation_key = (
-                f"factual-report:{task_id}:{fingerprint}:{writer_profile}:{max_output_tokens}"
-            )
-            self.report_operation_key = operation_key
-            c.report_operation_key = operation_key
-            requests = []
-            for context in prepared["contexts"]:
-                request, _ = await self.agent_request(
-                    run_id, "acquisition_writer", ResearchNarrative, context, lossless=True
-                )
-                requests.append(request)
-            worst_case = sum(
-                (ResearchStageBudget.model_ceiling(request, profile) for request in requests),
-                Decimal(0),
-            )
-            policy = self.config.acquisition.question_driven
-            if policy is None or not policy.enabled or "report" not in policy.stages:
-                raise ValueError("Factual synthesis requires configured report-stage controls")
-            async with self.db.transaction() as session:
-                run = cast(ResearchRun, await session.get(ResearchRun, run_id))
-                stage = await ResearchStageBudget(policy).snapshot(
-                    session, project_id=project_id, run_id=run_id, task_id=task_id
-                )
-                used = await cumulative_model_dispatches(session, run_id, task_id)
-                active_used = await investigation_active_seconds(session, run_id, task_id)
-                budgets = list(
-                    await session.scalars(
-                        select(ResearchBudget).where(
-                            ResearchBudget.project_id == project_id,
-                            ResearchBudget.scope_id.in_([project_id, run_id, task_id]),
-                        )
-                    )
-                )
-                if {b.scope for b in budgets} != {"project", "run", "task"}:
-                    raise ValueError("Synthesis requires existing project, run and task budgets")
-                available = min(b.limit - b.spent - b.reserved for b in budgets)
-                report_state = run.provenance.get("report_operations", {}).get(operation_key, {})
-                own_reserved = report_state.get("status") == "reserved"
-                reused = set(
-                    await session.scalars(
-                        select(AgentExecution.operation_key).where(
-                            AgentExecution.run_id == run_id,
-                            AgentExecution.task_id == task_id,
-                            AgentExecution.status == "completed",
-                            AgentExecution.operation_key.startswith(
-                                f"{task_id}:acquisition:qd:report:{fingerprint}:"
-                            ),
-                        )
-                    )
-                )
-                remaining_calls = sum(
-                    f"{task_id}:acquisition:qd:report:{fingerprint}:{index}" not in reused
-                    for index in range(len(requests))
-                )
-                consumed = Decimal(0)
-                if own_reserved:
-                    available += allocation
-                    costs = [
-                        await execution_components(session, row, unsettled_only=True)
-                        for row in outstanding
-                    ]
-                    if any(unknown for _, unknown in costs):
-                        raise BudgetExhausted("Reconcile uncertain report usage before retrying")
-                    consumed = combine([cost for cost, _ in costs]).exposure
-                report_limit = policy.stages["report"]
-                blockers = []
-                if allocation > available:
-                    blockers.append("Requested report reservation exceeds available approved funds")
-                if allocation + stage["stages"]["report"]["cost"] - consumed > Decimal(
-                    str(report_limit.max_cost_usd)
-                ):
-                    blockers.append(
-                        "Report allocation exceeds the unchanged report-stage monetary ceiling"
-                    )
-                if worst_case > allocation:
-                    blockers.append("Packed requests exceed the proposed report allocation")
-                if (
-                    stage["stages"]["report"]["model_calls"] + remaining_calls
-                    > report_limit.max_model_calls
-                ):
-                    blockers.append("Report-stage call allowance cannot cover all packed sections")
-                if used + remaining_calls > self.config.acquisition.max_model_calls:
-                    blockers.append("Cumulative model-call allowance cannot cover the report")
-                if active_used + remaining_calls * profile.timeout > self.config.research.timeout:
-                    blockers.append("Investigation active-time allowance cannot cover the report")
-                if (
-                    await self._active_elapsed(run) + remaining_calls * profile.timeout
-                    > self.config.limits.max_seconds
-                ):
-                    blockers.append("Run active-time allowance cannot cover the report")
-            proposal = {
-                "version": 1,
-                "kind": "factual_synthesis_only",
-                "run_id": str(run_id),
-                "task_id": str(task_id),
-                "source_config_hash": source_config_hash,
-                "corpus_fingerprint": fingerprint,
-                "operation_key": operation_key,
-                "writer_profile": writer_profile,
-                "model_profile": profile.model_dump(mode="json"),
-                "allocation": str(allocation),
-                "context_chars": [
-                    len(json.dumps(request["context"], ensure_ascii=False)) for request in requests
-                ],
-                "context_utf8_bytes": [
-                    len(json.dumps(request["context"], ensure_ascii=False).encode())
-                    for request in requests
-                ],
-                "conservative_cost_usd": str(worst_case),
-                "required_model_calls": len(requests),
-                "financial_limit_usd": str(self.config.limits.max_cost),
-                "report_stage_limit_usd": str(report_limit.max_cost_usd),
-                "previous_report_stage_limit_usd": str(original_report_limit),
-                "report_stage_model_call_limit": report_limit.max_model_calls,
-                "inventory": prepared.get("inventory", []),
-                "requests": requests,
-            }
-            identity = hashlib.sha256(
-                json.dumps(proposal, sort_keys=True, ensure_ascii=False).encode()
-            ).hexdigest()
-            manifest = {
-                **proposal,
-                "proposal_hash": identity,
-                "blockers": blockers,
-                "paid_calls": 0,
-            }
-            if not allow_paid:
-                return manifest
-            if proposal_hash != identity:
-                raise ValueError(
-                    "Explicit synthesis approval requires the exact current proposal hash"
-                )
-            if report_state.get("status") == "settled":
-                if reference := report_state.get("result_artifact"):
-                    self.artifacts.read(
-                        project_id, reference["location"], reference["content_hash"]
-                    )
-                return {
-                    **manifest,
-                    "already_settled": True,
-                    "result_artifact": report_state.get("result_artifact"),
-                }
-            if blockers:
-                raise BudgetExhausted("; ".join(blockers))
-            lock_id = int.from_bytes(hashlib.sha256(run_id.bytes).digest()[:8], "big", signed=True)
-            async with self.db.engine.connect() as connection:
-                locked = await connection.scalar(
-                    text("SELECT pg_try_advisory_lock(:key)"), {"key": lock_id}
-                )
-                await connection.commit()
-                if not locked:
-                    raise ValueError("Run is already being driven by another process")
-                try:
-                    async with self.db.transaction() as session:
-                        await TaskRepository(session, project_id).project_lock()
-                        run = cast(ResearchRun, await session.get(ResearchRun, run_id))
-                        task = cast(ResearchTask, await session.get(ResearchTask, task_id))
-                        if (
-                            run.config_hash != source_config_hash
-                            or run.active_started_at
-                            or task.status not in {"completed", "blocked"}
-                            or not task.provenance.get("knowledge_committed")
-                            or task.provenance.get("acquisition_coverage") != coverage
-                        ):
-                            raise ValueError("Research state changed after synthesis preparation")
-                        fresh = await answers.prepare_synthesis(c, coverage, profile=profile)
-                        if fresh["fingerprint"] != fingerprint:
-                            raise ValueError(
-                                "Research evidence changed after synthesis preparation"
-                            )
-                        before = dict(run.provenance.get("report_operations", {}))
-                        prior = before.get(operation_key)
-                        if prior and (
-                            prior.get("status") != "reserved"
-                            or prior.get("proposal_hash") != identity
-                            or Decimal(prior["allocation"]) != allocation
-                        ):
-                            raise ValueError(
-                                "A report operation already owns this request; inspect its receipts before retrying"
-                            )
-                        existing_ids = (
-                            {uuid.UUID(key) for key in prior["prior_execution_ids"]}
-                            if prior
-                            else set(
-                                await session.scalars(
-                                    select(AgentExecution.id).where(
-                                        AgentExecution.run_id == run_id,
-                                        AgentExecution.task_id == task_id,
-                                    )
-                                )
-                            )
-                        )
-                        if not prior:
-                            await BudgetManager(session, project_id).reserve(
-                                run_id, task_id, allocation
-                            )
-                        before[operation_key] = {
-                            "task_id": str(task_id),
-                            "allocation": str(allocation),
-                            "status": "reserved",
-                            "proposal_hash": identity,
-                            "model_profile": profile.model_dump(mode="json"),
-                            "source_config_hash": source_config_hash,
-                            "corpus_fingerprint": fingerprint,
-                            "prior_execution_ids": sorted(str(key) for key in existing_ids),
-                            "report_stage_limit_usd": str(report_limit.max_cost_usd),
-                        }
-                        run.provenance = {**run.provenance, "report_operations": before}
-                        if not prior:
-                            session.add(
-                                AuditEvent(
-                                    project_id=project_id,
-                                    run_id=run_id,
-                                    task_id=task_id,
-                                    actor="human",
-                                    event="factual_report_authorized",
-                                    details=before[operation_key],
-                                )
-                            )
-                    if isinstance(self.agents, StructuredProvider):
-                        self.agents = StructuredProvider(
-                            self.config,
-                            self.settings.prompt_dir,
-                            transport=self.agents.transport,
-                            approved_profiles=self.agents.approved_profiles,
-                        )
-                    clock = ActiveRunClock(self.db, run_id)
-                    self.clocks[run_id] = clock
-                    await clock.start()
-                    try:
-                        payload = await answers.synthesize_research(c, coverage, prepared=prepared)
-                    finally:
-                        await clock.pause()
-                        self.clocks.pop(run_id, None)
-                        async with self.db.transaction() as session:
-                            task = cast(ResearchTask, await session.get(ResearchTask, task_id))
-                            ids = (
-                                set(
-                                    await session.scalars(
-                                        select(AgentExecution.id).where(
-                                            AgentExecution.run_id == run_id,
-                                            AgentExecution.task_id == task_id,
-                                        )
-                                    )
-                                )
-                                - existing_ids
-                            )
-                            await self._settle(
-                                session,
-                                project_id,
-                                run_id,
-                                task,
-                                allocation=allocation,
-                                operation_key=operation_key,
-                                execution_ids=ids,
-                            )
-                            run = cast(ResearchRun, await session.get(ResearchRun, run_id))
-                            entries = dict(run.provenance["report_operations"])
-                            record = {**entries[operation_key], "status": "settled"}
-                            usage = await session.scalar(
-                                select(UsageRecord).where(
-                                    UsageRecord.run_id == run_id,
-                                    UsageRecord.operation_key == operation_key,
-                                )
-                            )
-                            if usage:
-                                record.update(
-                                    accounting_status="unreconciled"
-                                    if usage.details.get("unknown_cost")
-                                    else "complete",
-                                    usage_complete=usage.details.get("usage_complete", False),
-                                    settled_cost=str(usage.cost),
-                                    cost_kind=usage.cost_kind,
-                                )
-                            latest = await session.scalar(
-                                select(Artifact)
-                                .where(
-                                    Artifact.run_id == run_id,
-                                    Artifact.task_id == task_id,
-                                    Artifact.kind == "factual_research_synthesis",
-                                )
-                                .order_by(Artifact.created_at.desc())
-                                .limit(1)
-                            )
-                            if latest:
-                                record["result_artifact"] = {
-                                    "location": latest.location,
-                                    "content_hash": latest.content_hash,
-                                }
-                            entries[operation_key] = record
-                            run.provenance = {**run.provenance, "report_operations": entries}
-                    async with self.db.transaction() as session:
-                        dispatched = await cumulative_model_dispatches(session, run_id, task_id)
-                    return {**manifest, "result": payload, "paid_calls": dispatched - used}
-                finally:
-                    await connection.execute(
-                        text("SELECT pg_advisory_unlock(:key)"), {"key": lock_id}
-                    )
-                    await connection.commit()
-        finally:
-            self.config, self.agents = original_config, original_provider
-            self.report_operation_key = None
-
-    def _protected_writer(self, role: str) -> ModelProfile | None:
-        policy = self.config.acquisition.question_driven
-        if (
-            role in {"acquisition_writer", "acquisition_snapshot"}
-            or not policy
-            or not policy.enabled
-        ):
-            return None
-        if "report" in policy.protected_stages:
-            limit = policy.stages["report"]
-            if limit.max_model_calls and limit.max_cost_usd:
-                return self.config.models.get(self.config.agents.get("acquisition_writer", ""))
-        return None
-
     async def _operation_preflight(
         self,
         project_id: uuid.UUID,
@@ -1975,6 +1071,8 @@ class Engine:
         *,
         request: dict[str, Any] | None = None,
     ) -> None:
+        """Before each strategic dispatch: scope, run state, time, the model-call ceiling,
+        unreconciled exposure and the worst-case cost against the allocation."""
         if self.config.workflow.research_only and role in {"analyst", "director", "synthesis"}:
             raise ValueError(
                 "Research-only execution prohibits commercial and strategic model dispatch"
@@ -1987,24 +1085,10 @@ class Engine:
             elapsed = await self._active_elapsed(run)
             if elapsed >= self.config.limits.max_seconds:
                 raise ExecutionDeadlineError("Run duration limit reached")
-            if role in {"acquisition_snapshot", "acquisition_fetch"}:
-                return
-            if role != "acquisition_search":
-                count = await cumulative_model_dispatches(session, run_id, task_id)
-                profile = self.config.models.get(self.config.agents.get(role, ""))
-                context = (request or {}).get("context", {})
-                reserved = reserved_coverage_calls(context)
-                if task_id is not None and self._protected_writer(role):
-                    reserved += 1
-                if count + 1 + reserved > self.config.acquisition.max_model_calls:
-                    raise BudgetExhausted(
-                        "Investigation model-call ceiling cannot cover the next bounded operation "
-                        "and protected coverage reassessment and reporting capacity"
-                    )
+            count = await cumulative_model_dispatches(session, run_id, task_id)
+            if count + 1 > self.config.acquisition.max_model_calls:
+                raise BudgetExhausted("Model-call ceiling cannot cover the next bounded operation")
             task = await TaskRepository(session, project_id).get(task_id) if task_id else None
-            report_allocation = self._report_allocation(
-                run, task_id, role, (request or {}).get("context", {})
-            )
             pending = await unsettled_executions(session, run_id, task.id if task else None)
             measured = [
                 await execution_components(session, row, unsettled_only=True) for row in pending
@@ -2014,95 +1098,6 @@ class Engine:
                     "Unreconciled provider dispatch requires receipt recovery before further spending"
                 )
             consumed = float(combine([component for component, _ in measured]).exposure)
-            if role == "acquisition_search":
-                if task_id is None:
-                    raise ValueError("Search requires an investigation task")
-                cost = (
-                    self.config.acquisition.max_search_attempts
-                    * 2
-                    * self.config.accounting.search_usd_per_credit
-                )
-                allocation = (
-                    float(task.provenance.get("reservation", task.estimated_cost)) if task else 0
-                )
-                if consumed + cost > allocation:
-                    raise BudgetExhausted(
-                        "Task allocation cannot cover the next bounded search request"
-                    )
-                # A search is useful only if the resulting material can still
-                # receive extraction and independent verification. Use durable
-                # lineage counters and the same standard-rate output ceilings.
-                roles = {"extraction": "acquisition_extractor", "verification": "verifier"}
-                if any(
-                    self.config.agents.get(role_name) not in self.config.models
-                    for role_name in roles.values()
-                ):
-                    raise BudgetExhausted(
-                        "Search requires configured downstream extraction and verification models"
-                    )
-                profiles = {
-                    stage: self.config.models[self.config.agents[agent]]
-                    for stage, agent in roles.items()
-                }
-                policy = self.config.acquisition.question_driven
-                if policy and policy.enabled:
-                    usage = await ResearchStageBudget(policy).snapshot(
-                        session, project_id=project_id, run_id=run_id, task_id=task_id
-                    )
-                    floors = {
-                        stage: ResearchStageBudget.model_ceiling({}, profile)
-                        for stage, profile in profiles.items()
-                    }
-                    for stage, floor in floors.items():
-                        if stage not in policy.stages:
-                            raise BudgetExhausted(
-                                f"Search requires a downstream {stage} allocation"
-                            )
-                        used_stage, limit = usage["stages"][stage], policy.stages[stage]
-                        if (
-                            used_stage["model_calls"] >= limit.max_model_calls
-                            or used_stage["cost"] + floor > limit.max_cost_usd
-                        ):
-                            raise BudgetExhausted(
-                                f"Search deferred: no downstream {stage} capacity"
-                            )
-                    protected = sum(
-                        max(
-                            Decimal(0),
-                            policy.stages[name].max_cost_usd - usage["stages"][name]["cost"],
-                        )
-                        for name in policy.protected_stages
-                        if name not in profiles
-                    )
-                    if consumed + cost + float(sum(floors.values()) + protected) > allocation:
-                        raise BudgetExhausted("Search cannot fund minimum downstream processing")
-                used_calls = await cumulative_model_dispatches(session, run_id, task_id)
-                final_calls = int((request or {}).get("coverage_required_calls", 0))
-                if (
-                    used_calls + len(profiles) + final_calls
-                    > self.config.acquisition.max_model_calls
-                ):
-                    raise BudgetExhausted(
-                        "Search cannot leave model calls for downstream processing"
-                    )
-                timeout = max((profile.timeout for profile in profiles.values()), default=0)
-                if final_calls:
-                    timeout += (
-                        final_calls
-                        * self.config.models[self.config.acquisition.coverage_profile].timeout
-                    )
-                if (
-                    min(
-                        self.config.limits.max_seconds - elapsed,
-                        self.config.research.timeout
-                        - await investigation_active_seconds(session, run_id, task_id),
-                    )
-                    < timeout
-                ):
-                    raise ExecutionDeadlineError(
-                        "Search cannot leave time for downstream processing"
-                    )
-                return
             assignment = self.config.agents.get(role)
             if not assignment:
                 raise ValueError(f"Missing model assignment: {role}")
@@ -2136,9 +1131,7 @@ class Engine:
                 + profile.max_output_tokens * profile.output_per_million
             ) / 1_000_000
             allocation = (
-                float(report_allocation)
-                if report_allocation is not None
-                else float(task.provenance.get("reservation", task.estimated_cost))
+                float(task.provenance.get("reservation", task.estimated_cost))
                 if task
                 else min(
                     ProjectResearchConfig.model_validate(
@@ -2151,44 +1144,12 @@ class Engine:
                 raise BudgetExhausted(
                     "Task allocation cannot cover the next bounded provider operation"
                 )
-            if role != "acquisition_writer":
-                fraction = (
-                    1.0
-                    if role in {"acquisition_planner", "acquisition_extractor"}
-                    else 0.5
-                    if role.startswith("verifier")
-                    else 0.25
+            fraction = 0.5 if role.startswith("verifier") else 0.25
+            reserve = min(self.config.acquisition.downstream_reserve_usd * fraction, allocation)
+            if consumed + worst_case + reserve > allocation:
+                raise BudgetExhausted(
+                    "Operation stopped to preserve downstream verification/report capacity"
                 )
-                reserve = min(self.config.acquisition.downstream_reserve_usd * fraction, allocation)
-                if consumed + worst_case + reserve > allocation:
-                    raise BudgetExhausted(
-                        "Acquisition stopped to preserve downstream verification/report capacity"
-                    )
-
-    def _report_allocation(
-        self,
-        run: ResearchRun,
-        task_id: uuid.UUID | None,
-        role: str,
-        context: dict[str, Any],
-    ) -> Decimal | None:
-        key = context.get("_report_operation_key")
-        if key is None:
-            return None
-        approved = run.provenance.get("report_operations", {}).get(key, {})
-        profile = self.config.models[self.config.agents.get("acquisition_writer", "")]
-        policy = self.config.acquisition.question_driven
-        if (
-            key != self.report_operation_key
-            or role != "acquisition_writer"
-            or approved.get("task_id") != str(task_id)
-            or approved.get("status") != "reserved"
-            or approved.get("model_profile") != profile.model_dump(mode="json")
-            or policy is None
-            or approved.get("report_stage_limit_usd") != str(policy.stages["report"].max_cost_usd)
-        ):
-            raise BudgetExhausted("Synthesis-only operation lacks its reviewed reservation")
-        return Decimal(approved["allocation"])
 
     async def agent_request(
         self,
@@ -2201,10 +1162,6 @@ class Engine:
     ) -> tuple[dict[str, Any], dict[str, Any]]:
         """Pack the exact normal provider request without dispatch or persistence."""
         context = dict(context)
-        if self.report_operation_key:
-            if role != "acquisition_writer":
-                raise ValueError("Synthesis-only execution prohibits other model roles")
-            context["_report_operation_key"] = self.report_operation_key
         if self.config.workflow.research_only and role in {"analyst", "director", "synthesis"}:
             raise ValueError(
                 "Research-only execution prohibits commercial analysis and strategic synthesis"

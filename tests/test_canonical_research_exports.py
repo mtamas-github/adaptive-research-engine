@@ -204,31 +204,16 @@ async def test_report_hash_mismatch_remains_a_provenance_failure(monkeypatch, tm
 
 
 def canonical_fixture(monkeypatch, tmp_path):
-    """Saved inputs/report, with a spy on the existing canonical renderer only."""
+    """A canonical-v1 run with saved inputs and report; constructing an engine is spied."""
 
-    from research_engine.agents.acquisition import InvestigationInput
     from research_engine.config import Configuration
-    from research_engine.services import acquisition, answers
     from research_engine.workflow import engine as workflow
 
     db, settings, run, data = export_fixture(monkeypatch, tmp_path)
     config = Configuration()
     run.settings = config.model_dump(mode="json")
     run.provenance["execution_protocol"] = "canonical-v1"
-    settings.storage_dir, settings.prompt_dir = tmp_path / "originals", None
     task_id = run.provenance["scope_task_ids"][0]
-    frozen = InvestigationInput(
-        payload={
-            "controller_protocol": "canonical-v1",
-            "config_hash": config.fingerprint(),
-            "brief": {
-                "question": "Fictional question",
-                "completion_criteria": "Fictional coverage",
-            },
-            "project_config": {},
-            "scope": {},
-        }
-    )
     data["execution_history"] = [
         {
             "id": str(uuid.uuid4()),
@@ -237,7 +222,7 @@ def canonical_fixture(monkeypatch, tmp_path):
             "agent": "acquisition_snapshot",
             "operation_key": f"{task_id}:acquisition:inputs",
             "status": "completed",
-            "output": frozen.model_dump(mode="json"),
+            "output": {"payload": {"controller_protocol": "canonical-v1"}},
             "created_at": "2026-12-01T12:00:00Z",
             "provenance": {},
         }
@@ -258,30 +243,58 @@ def canonical_fixture(monkeypatch, tmp_path):
         def __init__(self, *args):
             calls.append("construct-existing-engine")
 
-    class ExistingController:
-        def __init__(self, engine, project_id, run_id, task_id):
-            assert project_id == run.project_id and run_id == run.id
-            self.task_id = task_id
-
-        def apply_inputs(self, value):
-            assert value == frozen
-            calls.append("frozen-inputs")
-
-        async def restore(self):
-            calls.append("read-receipts")
-
-        async def run(self, *args):
-            raise AssertionError("Export must never execute the controller")
-
-    async def same_reporter(controller, passed):
-        assert passed == coverage
-        calls.append("canonical-reporter")
-        return "# Partial research findings\n\nPersisted fictional verified finding [E:existing].\n\nReassessment remains pending.\n"
-
     monkeypatch.setattr(workflow, "Engine", ExistingEngine)
-    monkeypatch.setattr(acquisition, "EvidenceAcquisition", ExistingController)
-    monkeypatch.setattr(answers, "render_answer_report", same_reporter)
     return db, settings, run, data, calls
+
+
+async def test_saved_synthesis_supersedes_the_attempts_it_lists(monkeypatch, tmp_path):
+    from pathlib import Path
+
+    db, settings, run, data = export_fixture(monkeypatch, tmp_path)
+    old_task, current = str(uuid.uuid4()), run.provenance["scope_task_ids"][0]
+    store = DocumentStore(settings.artifact_dir)
+    digest, location = store.put(
+        run.project_id, json.dumps({"report": "# Earlier attempt only\n"}).encode()
+    )
+    data["artifacts"].append(
+        {
+            "id": str(uuid.uuid4()),
+            "run_id": str(run.id),
+            "task_id": old_task,
+            "kind": "acquisition_outcome",
+            "created_at": "2026-12-03T12:00:00Z",
+            "location": location,
+            "content_hash": digest,
+        }
+    )
+    digest, location = store.put(
+        run.project_id,
+        json.dumps(
+            {"report": "# Factual research synthesis\n", "source_task_ids": [current, old_task]}
+        ).encode(),
+    )
+    data["artifacts"].append(
+        {
+            "id": str(uuid.uuid4()),
+            "run_id": str(run.id),
+            "task_id": current,
+            "kind": "factual_research_synthesis",
+            "created_at": "2026-12-04T12:00:00Z",
+            "location": location,
+            "content_hash": digest,
+        }
+    )
+    root = Path(await exports.export_research_run(db, settings, run.id, tmp_path / "export"))
+    assert (root / "research/research-report.md").read_text() == "# Factual research synthesis\n"
+    history = json.loads((root / "research/report-history.json").read_text())
+    assert any(entry.get("consolidated_into") == [current] for entry in history)
+    assert any(
+        "# Earlier attempt only" in (root / entry["history_file"]).read_text()
+        for entry in history
+        if entry.get("history_file")
+    )
+    generation = json.loads((root / "technical/report-generation.json").read_text())
+    assert {g["method"] for g in generation} == {"saved_report", "saved_factual_synthesis"}
 
 
 async def test_canonical_export_copies_saved_report_without_regenerating(monkeypatch, tmp_path):

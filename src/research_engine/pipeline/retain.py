@@ -20,7 +20,7 @@ from research_engine.pipeline.ledger import Bound, Kind
 from research_engine.pipeline.policy import decide_chain
 from research_engine.pipeline.repository import Dispatch, Receipt, dispatch_key
 from research_engine.pipeline.stage import Stage
-from research_engine.services.acquisition_store import document_text
+from research_engine.services.document_text import document_text
 
 MAX_PDF_PAGES = 2_000
 

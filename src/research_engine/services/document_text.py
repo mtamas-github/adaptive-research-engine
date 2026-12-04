@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import io
 from typing import Any
 
 TEXT_TRANSFORM = "postgres-text-v1:nul-to-replacement-character"
@@ -42,3 +43,19 @@ class DocumentProcessingError(ValueError):
 
 class ProvenanceViolation(ValueError):
     """An immutable research input changed; recovery must stop."""
+
+
+def document_text(raw: bytes, max_pdf_pages: int) -> tuple[str, list[str]]:
+    if raw.startswith(b"%PDF"):
+        from pypdf import PdfReader
+
+        reader = PdfReader(io.BytesIO(raw))
+        pages: list[str] = []
+        for i, page in enumerate(reader.pages):
+            if i >= max_pdf_pages:
+                return "\n".join(pages), [f"unprocessed_pdf_pages:{len(reader.pages) - i}"]
+            pages.append(f"\n[Page {i + 1}]\n" + (page.extract_text() or ""))
+        return "\n".join(pages), []
+    from research_engine.services.retrieval import extract_text
+
+    return extract_text(raw, normalize=False), []
