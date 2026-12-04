@@ -18,6 +18,7 @@ from typing import Any
 from pydantic import ValidationError
 
 from research_engine.agents.answers import NarrativeStatement, ResearchNarrative
+from research_engine.pipeline.assess import claim_context
 from research_engine.pipeline.brief import Brief
 from research_engine.pipeline.caller import Validation, canonical
 from research_engine.pipeline.errors import (
@@ -26,6 +27,7 @@ from research_engine.pipeline.errors import (
     ProviderUnavailable,
     ResourceLimit,
 )
+from research_engine.pipeline.extract import reference_date
 from research_engine.pipeline.knowledge import EvidenceItem
 from research_engine.pipeline.ledger import Purpose
 from research_engine.pipeline.outcome import (
@@ -63,9 +65,16 @@ class Report:
 
 
 @dataclass(frozen=True)
+class Line:
+    text: str
+    cited: list[EvidenceItem]
+    qualifications: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
 class Section:
     title: str
-    lines: list[tuple[str, list[EvidenceItem]]]  # (text, cited evidence)
+    lines: list[Line]
     fallback: bool = False
 
 
@@ -90,8 +99,8 @@ async def write(stage: Stage, evidence: list[EvidenceItem], facts: Facts) -> Rep
     for group in _groups(stage, entries(evidence)):
         written, dropped = await _write_group(stage, group, stated)
         rejected += dropped
-        sections.append(written)
-        stated.extend(text for text, _ in written.lines)
+        sections.extend(written)
+        stated.extend(line.text for section in written for line in section.lines)
     answered = all(
         s.status is CriterionStatus.ANSWERED and not s.stale for s in facts.criteria.values()
     )
@@ -105,10 +114,13 @@ async def write(stage: Stage, evidence: list[EvidenceItem], facts: Facts) -> Rep
     return Report(kind, render(stage.brief, sections, facts), rejected)
 
 
-def _request(brief: Brief, group: list[Entry], stated: list[str]) -> dict[str, Any]:
+def _request(
+    brief: Brief, group: list[Entry], stated: list[str], today: str | None = None
+) -> dict[str, Any]:
     labels = [f"E{i}" for i in range(1, len(group) + 1)]
     return {
         "question": brief.question,
+        "reference_date": today,
         "criteria": [{"id": c.criterion_id, "text": c.text} for c in brief.criteria],
         "evidence": [
             {
@@ -116,6 +128,7 @@ def _request(brief: Brief, group: list[Entry], stated: list[str]) -> dict[str, A
                 "claim": entry[0].claim,
                 "stance": entry[0].stance,
                 "criterion_ids": list(dict.fromkeys(i for e in entry for i in e.criterion_ids)),
+                **claim_context(entry[0]),
             }
             for label, entry in zip(labels, group, strict=True)
         ],
@@ -128,7 +141,8 @@ def _groups(stage: Stage, evidence: list[Entry]) -> list[list[Entry]]:
     """All evidence in one request if it fits; otherwise by criterion, then packed."""
     limit = stage.caller.profiles["writer"].max_context_chars
     margin = MAX_ALREADY_STATED * 400  # room for what earlier groups stated
-    if len(canonical(_request(stage.brief, evidence, []))) <= limit - margin:
+    today = reference_date(stage)
+    if len(canonical(_request(stage.brief, evidence, [], today))) <= limit - margin:
         return [evidence]
     groups: list[list[Entry]] = []
     seen: set[Entry] = set()
@@ -140,40 +154,68 @@ def _groups(stage: Stage, evidence: list[Entry]) -> list[list[Entry]]:
         ]
         seen.update(items)
         packed, oversized = batches(
-            items, lambda g: _request(stage.brief, g, []), max(limit - margin, 1)
+            items, lambda g: _request(stage.brief, g, [], today), max(limit - margin, 1)
         )
         groups.extend(packed + [[item] for item in oversized])
     return groups
 
 
-async def _write_group(stage: Stage, group: list[Entry], stated: list[str]) -> tuple[Section, int]:
-    labels = {f"E{i}": e for i, e in enumerate(group, 1)}
+async def _write_group(
+    stage: Stage, group: list[Entry], stated: list[str]
+) -> tuple[list[Section], int]:
+    labels = labelled(group)
     last_rejected: list[int] = [0]
     try:
         result = await stage.caller.call(
             "writer",
-            _request(stage.brief, group, stated),
+            _request(stage.brief, group, stated, reference_date(stage)),
             ResearchNarrative,
             _validator(labels, last_rejected),
             purpose=Purpose.REPORT,
         )
     except (ResourceLimit, ProviderUnavailable, ModelOutputInvalid, ConfigError):
-        return _fallback(group), last_rejected[0]
-    accepted, rejected = _statements(result.value, labels)
-    lines = [
-        (s.text, [e for i in dict.fromkeys(s.evidence_ids) for e in labels[i]]) for s in accepted
-    ]
-    return Section("Findings", lines), len(rejected)
+        return [_fallback(group)], last_rejected[0]
+    return sections_from(result.value, labels)
 
 
-def _statements(
+def labelled(group: list[Entry]) -> dict[str, Entry]:
+    return {f"E{i}": e for i, e in enumerate(group, 1)}
+
+
+def sections_from(value: ResearchNarrative, labels: dict[str, Entry]) -> tuple[list[Section], int]:
+    """The writer's own sections, headings and qualifications, keeping only
+    statements bound to supplied evidence. Returns the sections and the number
+    of statements rejected."""
+    sections: list[Section] = []
+    rejected = 0
+    for title, accepted, dropped in _by_section(value, labels):
+        rejected += len(dropped)
+        lines = [
+            Line(
+                s.text,
+                [e for i in dict.fromkeys(s.evidence_ids) for e in labels[i]],
+                tuple(q for q in s.qualifications if q.strip()),
+            )
+            for s in accepted
+        ]
+        if lines:
+            sections.append(Section(title, lines))
+    return sections, rejected
+
+
+def _by_section(
     value: ResearchNarrative, labels: dict[str, Entry]
-) -> tuple[list[NarrativeStatement], list[str]]:
-    accepted: list[NarrativeStatement] = []
-    rejected: list[str] = []
+) -> list[tuple[str, list[NarrativeStatement], list[str]]]:
+    out: list[tuple[str, list[NarrativeStatement], list[str]]] = []
     for section in value.sections:
         raw = section if isinstance(section, dict) else section.model_dump()
-        for item in raw.get("statements", []) if isinstance(raw, dict) else []:
+        if not isinstance(raw, dict):
+            out.append(("Findings", [], ["malformed section"]))
+            continue
+        title = str(raw.get("title") or "Findings").strip() or "Findings"
+        accepted: list[NarrativeStatement] = []
+        rejected: list[str] = []
+        for item in raw.get("statements", []):
             try:
                 statement = NarrativeStatement.model_validate(item)
             except ValidationError:
@@ -184,7 +226,15 @@ def _statements(
                 rejected.append(problem)
             else:
                 accepted.append(statement)
-    return accepted, rejected
+        out.append((title, accepted, rejected))
+    return out
+
+
+def _statements(
+    value: ResearchNarrative, labels: dict[str, Entry]
+) -> tuple[list[NarrativeStatement], list[str]]:
+    sections = _by_section(value, labels)
+    return [s for _, a, _ in sections for s in a], [r for _, _, d in sections for r in d]
 
 
 def _problem(statement: NarrativeStatement, labels: dict[str, Entry]) -> str | None:
@@ -209,8 +259,15 @@ def _validator(
 
 
 def _fallback(group: list[Entry]) -> Section:
-    lines = [(f"{entry[0].claim} ({entry[0].stance} evidence)", list(entry)) for entry in group]
+    lines = [
+        Line(f"{entry[0].claim} ({entry[0].stance} evidence)", list(entry), _context(entry[0]))
+        for entry in group
+    ]
     return Section("Cited evidence (not narrated)", lines, fallback=True)
+
+
+def _context(item: EvidenceItem) -> tuple[str, ...]:
+    return tuple(f"{k.replace('_', ' ').capitalize()}: {v}" for k, v in claim_context(item).items())
 
 
 # --------------------------------------------------------------------------- rendering
@@ -223,16 +280,20 @@ def render(brief: Brief, sections: list[Section], facts: Facts) -> str:
         numbers = [sources.setdefault(e.url, len(sources) + 1) for e in items]
         return "".join(f"[{n}]" for n in dict.fromkeys(numbers))
 
-    titles = {e.url: e.title for s in sections for _, items in s.lines for e in items}
+    titles = {e.url: e.title for s in sections for line in s.lines for e in line.cited}
     out = [f"# {brief.question}", "", f"Research stopped: {facts.stop}."]
     out += _policy_limit(facts)
     if facts.review_reason:
         out += ["", f"**Review required:** {facts.review_reason}"]
     if not sections:
         out += ["", "No verified evidence is available for this question yet."]
+    if sections:
+        out += ["", "## Findings"]
     for section in sections:
-        out += ["", f"## {section.title}", ""]
-        out += [f"- {text} {cite(items)}".rstrip() for text, items in section.lines]
+        out += ["", f"### {section.title}", ""]
+        for line in section.lines:
+            out.append(f"- {line.text} {cite(line.cited)}".rstrip())
+            out += [f"  - {q}" for q in line.qualifications]
     out += ["", "## Criteria", ""]
     for criterion in brief.criteria:
         state = facts.criteria.get(criterion.criterion_id)

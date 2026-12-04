@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import uuid
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from decimal import Decimal
 from typing import Any
 
@@ -43,6 +43,8 @@ class RunState:
     active_seconds: float
     totals: Totals
     carried_queries: tuple[dict[str, Any], ...] = ()
+    # The run's start date: what "current" and "historical" are judged against.
+    reference_date: date | None = None
     # Saved when research ends, before the writer runs: {stop, rounds, review_reason}.
     research: dict[str, Any] | None = None
     # Set only for a finished run: the stored outcome, returned without dispatch.
@@ -128,6 +130,7 @@ class Repository:
                 carried_queries=tuple(run.settings.get("carried_queries", ())),
                 research=run.settings.get("research"),
                 outcome=None if run.status in UNFINISHED else run.settings.get("outcome"),
+                reference_date=(run.started_at or datetime.now(UTC)).date(),
             )
 
     def _new_run(self, brief: Brief, run_id: uuid.UUID) -> ResearchRun:
@@ -139,6 +142,7 @@ class Repository:
             config_hash=brief.fingerprint(),
             settings={"question": brief.question, "carried_queries": []},
             active_seconds=0.0,
+            started_at=datetime.now(UTC),
             active_started_at=datetime.now(UTC),
         )
 

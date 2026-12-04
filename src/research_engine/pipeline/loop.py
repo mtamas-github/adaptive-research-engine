@@ -147,18 +147,19 @@ async def _round(
 ) -> tuple[StopReason | None, list[Query]]:
     brief = stage.brief
     worked = await _process(stage)
+    previous = await knowledge.latest_assessment(brief)
     if brief.mode is Mode.FULL:
         known = await known_candidates(stage)
         if known:
             await retain(stage, known)
             await _process(stage)
             worked = True
-        todo = await unattempted(stage, queries + required_language_queries(brief))
+        states = {cid: s.status for cid, s in previous.states.items()} if previous else {}
+        todo = await unattempted(stage, queries + required_language_queries(brief), states)
         if todo:
             await retain(stage, await search(stage, todo))
             await _process(stage)
             worked = True
-    previous = await knowledge.latest_assessment(brief)
     evidence = await knowledge.evidence(brief)
     changed = bool(evidence) and (previous is None or previous.signature != signature(evidence))
     if not worked and not changed:

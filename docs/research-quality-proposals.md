@@ -1,6 +1,6 @@
 # Research-quality proposals (after Phase 5 review)
 
-**Status:** Proposals only. Nothing has been implemented. | **Date:** 4 December 2026
+**Status:** Approved and implemented offline (plan §18), except the "further verified details" section, which was not built. | **Date:** 4 December 2026
 
 Controller acceptance is separate from research quality. Each proposal stays inside the existing stage contracts:
 

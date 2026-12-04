@@ -19,6 +19,12 @@ from research_engine.pipeline.errors import ModelOutputInvalid
 from research_engine.pipeline.packing import batches
 from research_engine.pipeline.stage import Stage
 
+
+def reference_date(stage: Stage) -> str | None:
+    day = stage.run.reference_date
+    return day.isoformat() if day else None
+
+
 CHARS_PER_OUTPUT_TOKEN = 4  # input characters per reply token, from live runs
 
 
@@ -39,6 +45,9 @@ async def extract(stage: Stage) -> ExtractSummary:
     def build(group: list[PassageRow]) -> dict[str, Any]:
         labels = [f"P{i}" for i in range(1, len(group) + 1)]
         return {
+            "question": brief.question,
+            "jurisdiction": brief.jurisdiction,
+            "reference_date": reference_date(stage),
             "criteria": criteria,
             "passages": [
                 {"ref": label, "text": p.text} for label, p in zip(labels, group, strict=True)

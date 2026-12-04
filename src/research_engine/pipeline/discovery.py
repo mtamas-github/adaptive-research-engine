@@ -5,20 +5,31 @@
 - A query is sent once per project: its identity is recorded with the dispatch.
 - Candidates are taken round-robin across queries, so one query (or criterion)
   cannot fill every document slot (M03). Hits outside the policy are recorded
-  as denials and never fetched.
+  as denials and never fetched. At equal rank, a publisher with fewer retained
+  documents goes first.
+- A round's queries are taken one criterion at a time: unanswered criteria
+  first, then partial, then answered, and no criterion gets a second query
+  before every open criterion has had one. Within a criterion a language not
+  yet used this round is preferred, without a quota. A query restricted to a
+  host the policy does not review (``site:``) is never sent.
 """
 
 from __future__ import annotations
 
+import re
+from collections import Counter
+from collections.abc import Mapping
 from dataclasses import dataclass
 from decimal import Decimal
+from urllib.parse import urlsplit
 
 from research_engine.pipeline.boundary import SearchHit
 from research_engine.pipeline.brief import Brief
 from research_engine.pipeline.caller import digest
 from research_engine.pipeline.errors import ProviderError, ProviderUnavailable
 from research_engine.pipeline.ledger import Bound, Kind
-from research_engine.pipeline.policy import decide
+from research_engine.pipeline.outcome import CriterionStatus
+from research_engine.pipeline.policy import UNREVIEWED, decide
 from research_engine.pipeline.repository import Dispatch, Receipt, dispatch_key
 from research_engine.pipeline.stage import Stage
 
@@ -58,15 +69,59 @@ def required_language_queries(brief: Brief) -> list[Query]:
     return [Query(brief.question, language, ids) for language in brief.required_languages]
 
 
-async def unattempted(stage: Stage, queries: list[Query]) -> list[Query]:
-    """Queries not yet sent in this project, without duplicates, capped per round."""
+async def unattempted(
+    stage: Stage,
+    queries: list[Query],
+    states: Mapping[str, CriterionStatus] | None = None,
+) -> list[Query]:
+    """Queries not yet sent in this project, without duplicates, ordered across
+    criteria (see the module notes) and capped per round."""
     sent = await stage.corpus.attempted_queries(stage.brief.project_id)
     fresh: dict[str, Query] = {}
     for query in queries:
         identity = query_identity(stage.brief, query)
-        if identity not in sent:
+        if identity not in sent and not _unreviewed_site(stage.brief, query):
             fresh.setdefault(identity, query)
-    return list(fresh.values())[: stage.brief.limits.queries_per_round]
+    ordered = order_queries(stage.brief, list(fresh.values()), states or {})
+    return ordered[: stage.brief.limits.queries_per_round]
+
+
+PRIORITY = {CriterionStatus.UNANSWERED: 0, CriterionStatus.PARTIAL: 1, CriterionStatus.ANSWERED: 2}
+
+
+def order_queries(
+    brief: Brief, queries: list[Query], states: Mapping[str, CriterionStatus]
+) -> list[Query]:
+    """Round-robin over criteria, most open first; prefer an unused language."""
+    position = {c.criterion_id: i for i, c in enumerate(brief.criteria)}
+
+    def key(criterion_id: str) -> tuple[int, int]:
+        status = states.get(criterion_id, CriterionStatus.UNANSWERED)
+        return PRIORITY.get(status, 0), position.get(criterion_id, len(position))
+
+    buckets: dict[tuple[int, int], list[Query]] = {}
+    for query in queries:
+        target = min(query.criterion_ids or ("",), key=key)
+        buckets.setdefault(key(target), []).append(query)
+    order = [buckets[k] for k in sorted(buckets)]
+    used: Counter[str] = Counter()
+    result: list[Query] = []
+    while any(order):
+        for bucket in order:
+            if bucket:
+                pick = min(bucket, key=lambda q: used[q.language])  # first wins ties
+                bucket.remove(pick)
+                used[pick.language] += 1
+                result.append(pick)
+    return result
+
+
+def _unreviewed_site(brief: Brief, query: Query) -> bool:
+    match = re.search(r"\bsite:(\S+)", query.text)
+    if not match:
+        return False
+    reason = decide(brief.source_policy, "https://" + match.group(1)).reason
+    return reason.endswith(UNREVIEWED) or reason.startswith("denied host")
 
 
 async def known_candidates(stage: Stage) -> list[Candidate]:
@@ -159,19 +214,28 @@ async def _select(
     stage: Stage, results: list[tuple[Query, tuple[SearchHit, ...]]]
 ) -> list[Candidate]:
     project = stage.brief.project_id
-    seen = await stage.corpus.retained_urls(project) | set(await stage.corpus.denials(project))
+    retained = await stage.corpus.retained_urls(project)
+    seen = retained | set(await stage.corpus.denials(project))
+    per_host = Counter(_host(url) for url in retained)
     chosen: list[Candidate] = []
     depth = max((len(hits) for _, hits in results), default=0)
     for rank in range(depth):
-        for query, hits in results:
-            if rank >= len(hits) or len(chosen) >= stage.brief.limits.documents_per_round:
-                continue
-            decision = decide(stage.brief.source_policy, hits[rank].url)
+        row = [(query, hits[rank]) for query, hits in results if rank < len(hits)]
+        row.sort(key=lambda pair: per_host[_host(pair[1].url)])  # stable: query order kept
+        for query, hit in row:
+            if len(chosen) >= stage.brief.limits.documents_per_round:
+                break
+            decision = decide(stage.brief.source_policy, hit.url)
             if decision.url in seen:
                 continue
             seen.add(decision.url)
             if not decision.permitted:
                 await stage.corpus.record_denial(stage.run, decision.url, decision.reason)
                 continue
-            chosen.append(Candidate(decision.url, hits[rank].title, query))
+            per_host[_host(decision.url)] += 1
+            chosen.append(Candidate(decision.url, hit.title, query))
     return chosen
+
+
+def _host(url: str) -> str:
+    return (urlsplit(url).hostname or "").removeprefix("www.")

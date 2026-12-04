@@ -456,3 +456,26 @@ Before each run, the reviewer writes a short rubric of the facts a competent ans
   - Substantive and reporting acceptance remain open for both runs and are not recorded as passed.
   - Controller acceptance is now separate from research-quality work. The three effectiveness problems the reviewer found are analysed in `docs/research-quality-proposals.md`. Phase 6 scope is in `docs/phase6-removal-inventory.md`.
 
+
+## 18. Research-quality improvements (offline, 4 December 2026)
+
+Approved after the Phase 5 review and implemented without paid calls. No new agent, stage, model call or output schema. Kept separate from the Phase 6 migration.
+
+1. **Search selection** (`discovery.unattempted`, `order_queries`, `_select`):
+   - Proposed searches are taken round-robin across criteria: unanswered criteria first, then partial, then answered, so later criteria are no longer starved.
+   - Within a pass, the language used least so far is preferred. This is a preference, not a quota.
+   - A `site:` search aimed at an unreviewed or denied host is dropped before dispatch.
+   - Among candidates of equal rank, a permitted publisher with no retained documents comes first.
+   - The assessor is told to target permitted publishers that have yielded nothing yet.
+2. **Extractor context** (`extract`, `extractor.txt`):
+   - The request now carries the question, the jurisdiction and the reference date (the run's start date).
+   - The instruction separates material evidence from information on other subjects, including in multi-topic gazettes. Historical material stays material when its period is stated. `time_period` and `units` are always filled when the passage gives them.
+   - Relevance is not filtered in code: a jurisdiction filter would not catch the Phase 5 cases (the claims about Chad carry "Hungary, Republic of Chad").
+3. **Writer and report** (`write`, `writer.txt`, `assess`):
+   - The writer and the assessor receive each claim's `time_period` and `units` and the reference date.
+   - The report keeps the writer's section headings and prints each statement's qualifications under it.
+   - Bindings are unchanged: a statement citing an unknown label is dropped. No claim is published merely because it carries a date or a quantity; the proposed "further verified details" section was not built.
+- **Offline re-render** (`scripts/rerender_phase5.py`): both Phase 5 reports were re-rendered from the stored writer output. Before rendering, the script rebuilds the original writer request and checks that its call identity equals the stored one, so every label is proven to bind to the same evidence. Both matched. The originals are unchanged; the re-renders are `docs/acceptance/reports/*-rerendered.md`.
+  - Financing: 4 sections, 14 statements, 19 qualifications, 0 rejected. The dairy-processing contract window to 31 December 2026 and the historical status of the 2001 and 2020 schemes now appear.
+  - M3: 4 sections, 23 statements, 23 qualifications, 0 rejected.
+- Whether the extractor and search changes improve research quality can only be judged in a live run, which needs separate approval.

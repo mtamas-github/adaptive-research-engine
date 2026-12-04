@@ -339,3 +339,29 @@ async def test_queues_never_cross_projects(harness, other_project):
     assert await other.corpus.unextracted(other.brief) == []
     assert await other.corpus.pending_links(other_project.id) == []
     assert await other.corpus.retained_urls(other_project.id) == set()
+
+
+async def test_extractor_receives_question_jurisdiction_and_reference_date(harness):
+    model = ScriptedModel({"extractor": extract_each_passage(), "verifier": verify_all()})
+    s = await stage(harness, model=model)
+    await acquire(s)
+
+    await extract(s)
+
+    (_, request), *_ = model.calls
+    assert request["question"] == s.brief.question
+    assert request["jurisdiction"] == "Hungary"
+    assert request["reference_date"] == s.run.reference_date.isoformat()
+
+
+async def test_candidates_prefer_publishers_without_retained_documents(harness):
+    known, fresh = f"https://{PERMITTED}/more", f"https://data.{PERMITTED}/table"
+    web = two_page_web()
+    web.pages.update({known: html("K", "Known publisher"), fresh: html("F", "New publisher")})
+    s = await stage(harness, web, brief=harness.brief(documents_per_round=1))
+    await acquire(s)  # retains two documents from stats.example.gov
+    web.results_by_term.update({"first": [known], "second": [fresh]})
+
+    candidates = await search(s, [Query("first", "en", ("c1",)), Query("second", "en", ("c2",))])
+
+    assert [c.url for c in candidates] == [fresh]

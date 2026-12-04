@@ -46,6 +46,8 @@ class EvidenceItem:
     document_id: uuid.UUID
     url: str
     title: str
+    time_period: str | None = None
+    units: str | None = None
 
 
 @dataclass(frozen=True)
@@ -87,6 +89,8 @@ class Knowledge:
                         AcquisitionDocument.id,
                         Source.canonical_url,
                         Source.title,
+                        Claim.time_period,
+                        Claim.units,
                     )
                     .join(Claim, Claim.id == Evidence.claim_id)
                     .join(SourcePassage, SourcePassage.id == Evidence.passage_id)
@@ -104,12 +108,14 @@ class Knowledge:
                 )
             ).all()
         items = []
-        for evidence_id, claim, stance, provenance, document_id, url, title in rows:
+        for evidence_id, claim, stance, provenance, document_id, url, title, period, units in rows:
             keys = provenance.get("criterion_keys", [])
             criteria = tuple(ids_by_key[k] for k in keys if k in ids_by_key)
             if criteria:
                 items.append(
-                    EvidenceItem(evidence_id, claim, stance, criteria, document_id, url, title)
+                    EvidenceItem(
+                        evidence_id, claim, stance, criteria, document_id, url, title, period, units
+                    )
                 )
         return items
 

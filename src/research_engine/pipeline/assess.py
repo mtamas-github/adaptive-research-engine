@@ -23,6 +23,7 @@ from research_engine.pipeline.brief import Criterion
 from research_engine.pipeline.caller import Validation, canonical
 from research_engine.pipeline.discovery import Query
 from research_engine.pipeline.errors import ModelOutputInvalid
+from research_engine.pipeline.extract import reference_date
 from research_engine.pipeline.knowledge import Assessment, EvidenceItem, Knowledge, signature
 from research_engine.pipeline.outcome import NOT_ASSESSED, CriterionState, CriterionStatus
 from research_engine.pipeline.packing import batches
@@ -76,12 +77,14 @@ async def assess(
         return {
             "criteria": [{"id": c.criterion_id, "text": c.text} for c in group],
             "languages": list(stage.brief.required_languages),
+            "reference_date": reference_date(stage),
             "evidence": [
                 {
                     "ref": label,
                     "claim": e.claim,
                     "stance": e.stance,
                     "criterion_ids": [i for i in e.criterion_ids if i in ids],
+                    **claim_context(e),
                 }
                 for label, e in zip(labels, selected, strict=True)
             ],
@@ -118,6 +121,11 @@ async def assess(
                 )
     ordered = {c.criterion_id: states[c.criterion_id] for c in stage.brief.criteria}
     return AssessmentOutcome(Assessment(ordered, signature(evidence)), next_queries)
+
+
+def claim_context(item: EvidenceItem) -> dict[str, str]:
+    """The claim's own date and units, when the extractor recorded them."""
+    return {k: v for k, v in (("time_period", item.time_period), ("units", item.units)) if v}
 
 
 def _with(request: dict[str, Any], discovery: dict[str, Any], limit: int) -> dict[str, Any]:
