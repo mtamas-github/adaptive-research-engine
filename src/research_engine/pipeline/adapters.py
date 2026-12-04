@@ -73,7 +73,9 @@ class OpenAIModel:
         except APIStatusError as error:
             status = error.status_code
             raise ProviderError(
-                f"HTTP {status}", retryable=status in RETRYABLE, status=status
+                f"HTTP {status}: {_detail(error.body or error.message)}",
+                retryable=status in RETRYABLE,
+                status=status,
             ) from error
         except (APITimeoutError, APIConnectionError, TimeoutError) as error:
             raise ProviderError(type(error).__name__, retryable=True) from error
@@ -83,6 +85,11 @@ class OpenAIModel:
             input_tokens=usage.prompt_tokens if usage else None,
             output_tokens=usage.completion_tokens if usage else None,
         )
+
+
+def _detail(value: object, limit: int = 300) -> str:
+    """A short provider message for diagnosis; never the request itself."""
+    return " ".join(str(value).split())[:limit]
 
 
 def _arguments(

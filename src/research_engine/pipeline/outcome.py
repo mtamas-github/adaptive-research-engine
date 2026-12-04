@@ -34,6 +34,10 @@ class ReportKind(StrEnum):
     NONE = "none"
 
 
+# The answer text of a criterion that has never been assessed against this corpus.
+NOT_ASSESSED = "Not assessed"
+
+
 class CriterionStatus(StrEnum):
     ANSWERED = "answered"
     PARTIAL = "partial"

@@ -1282,15 +1282,20 @@ app.add_typer(pipeline_group, name="pipeline")
 def pipeline_run(
     brief_file: Path = typer.Argument(..., exists=True, dir_okay=False),
     run_id: str | None = typer.Option(None, help="Resume this run (same brief and mode)."),
+    profile: str | None = typer.Option(None, help="Execution profile for role models."),
     allow_paid: bool = typer.Option(False, help="Required: the run calls paid providers."),
     approve_model: list[str] = typer.Option([], help="Approve an approval-required profile."),
 ) -> None:
     """Run or resume a factual investigation with the replacement pipeline."""
-    execute(_pipeline_run(brief_file, run_id, allow_paid, approve_model))
+    execute(_pipeline_run(brief_file, run_id, profile, allow_paid, approve_model))
 
 
 async def _pipeline_run(
-    brief_file: Path, run_id: str | None, allow_paid: bool, approved: list[str]
+    brief_file: Path,
+    run_id: str | None,
+    profile: str | None,
+    allow_paid: bool,
+    approved: list[str],
 ) -> None:
     from research_engine.pipeline.adapters import OpenAIModel, SafeFetch, TavilySearch
     from research_engine.pipeline.brief_file import load_brief
@@ -1301,7 +1306,7 @@ async def _pipeline_run(
     if not allow_paid:
         raise ValueError("The pipeline calls paid providers; pass --allow-paid to proceed")
     settings = Settings()
-    config = load_configuration(settings.config_dir, None)
+    config = load_configuration(settings.config_dir, profile)
     database = Database(settings.database_url)
     try:
         loaded = load_brief(brief_file, config)

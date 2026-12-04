@@ -35,6 +35,7 @@ from research_engine.pipeline.extract import extract
 from research_engine.pipeline.knowledge import Assessment, EvidenceItem, Knowledge, signature
 from research_engine.pipeline.ledger import Ledger
 from research_engine.pipeline.outcome import (
+    NOT_ASSESSED,
     CriterionState,
     CriterionStatus,
     RunOutcome,
@@ -261,9 +262,7 @@ async def criteria_states(
             state = latest.states[cid]
             states[cid] = replace(state, stale=True) if latest.signature != current else state
         elif evidence:
-            states[cid] = CriterionState(
-                cid, CriterionStatus.UNANSWERED, "Not assessed", stale=True
-            )
+            states[cid] = CriterionState(cid, CriterionStatus.UNANSWERED, NOT_ASSESSED, stale=True)
         else:
             states[cid] = CriterionState(cid, CriterionStatus.UNANSWERED, "No verified evidence")
     return states

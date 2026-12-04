@@ -20,7 +20,7 @@ from research_engine.pipeline.caller import Validation
 from research_engine.pipeline.discovery import Query
 from research_engine.pipeline.errors import ModelOutputInvalid
 from research_engine.pipeline.knowledge import Assessment, EvidenceItem, Knowledge, signature
-from research_engine.pipeline.outcome import CriterionState, CriterionStatus
+from research_engine.pipeline.outcome import NOT_ASSESSED, CriterionState, CriterionStatus
 from research_engine.pipeline.packing import batches
 from research_engine.pipeline.plan import to_query
 from research_engine.pipeline.schemas import CriterionAssessment, RoundAssessment
@@ -52,7 +52,7 @@ def select_evidence(evidence: list[EvidenceItem], criterion_id: str) -> list[Evi
 def stale_state(previous: Assessment | None, criterion_id: str) -> CriterionState:
     if previous and criterion_id in previous.states:
         return replace(previous.states[criterion_id], stale=True)
-    return CriterionState(criterion_id, CriterionStatus.UNANSWERED, "Not assessed", stale=True)
+    return CriterionState(criterion_id, CriterionStatus.UNANSWERED, NOT_ASSESSED, stale=True)
 
 
 async def assess(

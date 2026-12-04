@@ -28,7 +28,12 @@ from research_engine.pipeline.errors import (
 )
 from research_engine.pipeline.knowledge import EvidenceItem
 from research_engine.pipeline.ledger import Purpose
-from research_engine.pipeline.outcome import CriterionState, CriterionStatus, ReportKind
+from research_engine.pipeline.outcome import (
+    NOT_ASSESSED,
+    CriterionState,
+    CriterionStatus,
+    ReportKind,
+)
 from research_engine.pipeline.packing import batches
 from research_engine.pipeline.stage import Stage
 
@@ -62,13 +67,25 @@ class Section:
     fallback: bool = False
 
 
+# One claim with one stance, and every verified link that carries it.
+type Entry = tuple[EvidenceItem, ...]
+
+
+def entries(evidence: list[EvidenceItem]) -> list[Entry]:
+    """The writer sees each distinct claim once, so it cannot restate it per link."""
+    grouped: dict[tuple[str, str], list[EvidenceItem]] = {}
+    for item in evidence:
+        grouped.setdefault((" ".join(item.claim.split()), item.stance), []).append(item)
+    return [tuple(items) for items in grouped.values()]
+
+
 async def write(stage: Stage, evidence: list[EvidenceItem], facts: Facts) -> Report:
     if not evidence:
         return Report(ReportKind.NO_EVIDENCE, render(stage.brief, [], facts), 0)
     sections: list[Section] = []
     rejected = 0
     stated: list[str] = []
-    for group in _groups(stage, evidence):
+    for group in _groups(stage, entries(evidence)):
         written, dropped = await _write_group(stage, group, stated)
         rejected += dropped
         sections.append(written)
@@ -86,7 +103,7 @@ async def write(stage: Stage, evidence: list[EvidenceItem], facts: Facts) -> Rep
     return Report(kind, render(stage.brief, sections, facts), rejected)
 
 
-def _request(brief: Brief, group: list[EvidenceItem], stated: list[str]) -> dict[str, Any]:
+def _request(brief: Brief, group: list[Entry], stated: list[str]) -> dict[str, Any]:
     labels = [f"E{i}" for i in range(1, len(group) + 1)]
     return {
         "question": brief.question,
@@ -94,32 +111,32 @@ def _request(brief: Brief, group: list[EvidenceItem], stated: list[str]) -> dict
         "evidence": [
             {
                 "ref": label,
-                "claim": e.claim,
-                "stance": e.stance,
-                "criterion_ids": list(e.criterion_ids),
+                "claim": entry[0].claim,
+                "stance": entry[0].stance,
+                "criterion_ids": list(dict.fromkeys(i for e in entry for i in e.criterion_ids)),
             }
-            for label, e in zip(labels, group, strict=True)
+            for label, entry in zip(labels, group, strict=True)
         ],
         "already_stated": stated[-MAX_ALREADY_STATED:],
         "refs": dict.fromkeys(labels, "evidence"),
     }
 
 
-def _groups(stage: Stage, evidence: list[EvidenceItem]) -> list[list[EvidenceItem]]:
+def _groups(stage: Stage, evidence: list[Entry]) -> list[list[Entry]]:
     """All evidence in one request if it fits; otherwise by criterion, then packed."""
     limit = stage.caller.profiles["writer"].max_context_chars
     margin = MAX_ALREADY_STATED * 400  # room for what earlier groups stated
     if len(canonical(_request(stage.brief, evidence, []))) <= limit - margin:
         return [evidence]
-    groups: list[list[EvidenceItem]] = []
-    seen: set[Any] = set()
+    groups: list[list[Entry]] = []
+    seen: set[Entry] = set()
     for criterion in stage.brief.criteria:
         items = [
-            e
-            for e in evidence
-            if criterion.criterion_id in e.criterion_ids and e.evidence_id not in seen
+            entry
+            for entry in evidence
+            if any(criterion.criterion_id in e.criterion_ids for e in entry) and entry not in seen
         ]
-        seen.update(e.evidence_id for e in items)
+        seen.update(items)
         packed, oversized = batches(
             items, lambda g: _request(stage.brief, g, []), max(limit - margin, 1)
         )
@@ -127,9 +144,7 @@ def _groups(stage: Stage, evidence: list[EvidenceItem]) -> list[list[EvidenceIte
     return groups
 
 
-async def _write_group(
-    stage: Stage, group: list[EvidenceItem], stated: list[str]
-) -> tuple[Section, int]:
+async def _write_group(stage: Stage, group: list[Entry], stated: list[str]) -> tuple[Section, int]:
     labels = {f"E{i}": e for i, e in enumerate(group, 1)}
     last_rejected: list[int] = [0]
     try:
@@ -143,12 +158,14 @@ async def _write_group(
     except (ResourceLimit, ProviderUnavailable, ModelOutputInvalid, ConfigError):
         return _fallback(group), last_rejected[0]
     accepted, rejected = _statements(result.value, labels)
-    lines = [(s.text, [labels[i] for i in dict.fromkeys(s.evidence_ids)]) for s in accepted]
+    lines = [
+        (s.text, [e for i in dict.fromkeys(s.evidence_ids) for e in labels[i]]) for s in accepted
+    ]
     return Section("Findings", lines), len(rejected)
 
 
 def _statements(
-    value: ResearchNarrative, labels: dict[str, EvidenceItem]
+    value: ResearchNarrative, labels: dict[str, Entry]
 ) -> tuple[list[NarrativeStatement], list[str]]:
     accepted: list[NarrativeStatement] = []
     rejected: list[str] = []
@@ -168,18 +185,18 @@ def _statements(
     return accepted, rejected
 
 
-def _problem(statement: NarrativeStatement, labels: dict[str, EvidenceItem]) -> str | None:
+def _problem(statement: NarrativeStatement, labels: dict[str, Entry]) -> str | None:
     unknown = [i for i in statement.evidence_ids if i not in labels]
     if unknown:
         return f"unknown evidence {unknown}"
-    cited = [labels[i] for i in statement.evidence_ids]
+    cited = [e for i in statement.evidence_ids for e in labels[i]]
     if statement.classification != "contradictory" and all(e.stance == "opposing" for e in cited):
         return "affirmative statement resting only on opposing evidence"
     return None
 
 
 def _validator(
-    labels: dict[str, EvidenceItem], last_rejected: list[int]
+    labels: dict[str, Entry], last_rejected: list[int]
 ) -> Callable[[ResearchNarrative], Validation]:
     def validate(value: ResearchNarrative) -> Validation:
         accepted, rejected = _statements(value, labels)
@@ -189,8 +206,8 @@ def _validator(
     return validate
 
 
-def _fallback(group: list[EvidenceItem]) -> Section:
-    lines = [(f"{e.claim} ({e.stance} evidence)", [e]) for e in group]
+def _fallback(group: list[Entry]) -> Section:
+    lines = [(f"{entry[0].claim} ({entry[0].stance} evidence)", list(entry)) for entry in group]
     return Section("Cited evidence (not narrated)", lines, fallback=True)
 
 
@@ -216,10 +233,11 @@ def render(brief: Brief, sections: list[Section], facts: Facts) -> str:
     out += ["", "## Criteria", ""]
     for criterion in brief.criteria:
         state = facts.criteria.get(criterion.criterion_id)
-        status = state.status.value if state else "unanswered"
-        stale = " (stale: not reassessed)" if state and state.stale else ""
-        answer = f" — {state.answer}" if state else ""
-        out.append(f"- **{criterion.text}**: {status}{stale}{answer}")
+        if state is None or state.answer == NOT_ASSESSED:
+            out.append(f"- **{criterion.text}**: not assessed; see the findings above")
+            continue
+        stale = " (stale: evidence changed since this assessment)" if state.stale else ""
+        out.append(f"- **{criterion.text}**: {state.status.value}{stale} — {state.answer}")
     if sources:
         out += ["", "## Sources", ""]
         out += [f"{n}. {titles.get(url) or url} — {url}" for url, n in sources.items()]

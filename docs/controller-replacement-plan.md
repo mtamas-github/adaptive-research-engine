@@ -293,7 +293,7 @@ Before each run, the reviewer writes a short rubric of the facts a competent ans
 | 1 ✓ | `errors`, `outcome`, `ledger`, `caller`, `repository` | Unit tests for admission, retries, correction, identity, settlement |
 | 2 ✓ | `policy`, `search`, `fetch`, `extract`, `verify` adapted from kept code | Stage tests with boundary fakes |
 | 3 ✓ | `plan`, `assess`, `write`, `loop`; CLI command beside the old one | All scenarios pass |
-| 4 | Offline: replay the M3 corpus through the writer; check accounting | Reconciled spend; no repeated statements |
+| 4 ✓ | Offline: replay the M3 corpus through the writer; check accounting | Reconciled spend; no repeated statements |
 | 5 | Live acceptance (§9) | Both runs meet their criteria |
 | 6 | Remove the old controller, operation wrapper and coverage subsystem | Suite green; application near 12,000 lines |
 
@@ -378,4 +378,35 @@ Before each run, the reviewer writes a short rubric of the facts a competent ans
 - Kept code changed: `SourceTooLarge(ValueError)` replaces the bare `ValueError` for the download limit in `services/retrieval.py`. Old behaviour is unchanged.
 - `make check`: 396 passed, 9 skipped, no expected failures. The pipeline is about 3,600 lines.
 - No paid calls were made. The production `research` database was not touched.
+
+## 16. Phase 4 record (complete, 4 December 2026)
+
+- **Corpus:** the M3 acceptance project (`9e0f52f8…`): 135 passages, 141 claims, and 111 verified links from 76 distinct claims, across six criteria. It was copied with `pg_dump` into a disposable database, `research_m3replay_test`, which carries the test marker. Production was only read.
+- **Tool:** `scripts/replay_m3.py` refuses unmarked databases. It maps the old `req-N` requirement ids to the brief's criteria and marks the old engine's passages as extracted. It then runs synthesis-only and prints the spend reconciliation and a repetition check.
+- **Real-writer result** (`gpt-6.1-terra`, `terra_medium`):
+
+  | Measure | Value |
+  |---|---|
+  | Calls | One, no correction |
+  | Tokens | 9,103 input, 3,204 output |
+  | Cost | $0.025123, matching the profile prices exactly |
+  | Statements | 27 written, 0 rejected |
+  | Repetition | none exact, none near |
+  | Reconciliation | ledger equals usage rows; every dispatch settled |
+  | Rerun | reused the stored narrative: 0 dispatches, $0 |
+
+- **Reporting quality:**
+  - Statements are cited and keep production, area and yield distinct, as well as observed and derived indicators.
+  - Inferences are labelled, and unread datasets are called access leads.
+  - Gate met: spend reconciled, no repeated statements.
+- **Changes made in this phase:**
+  - The writer now sends each distinct claim and stance once, with all of its links behind one label. Before, it sent 111 link entries for 76 claims, which invited repetition.
+  - Provider errors keep a short, truncated provider message, so a refusal can be diagnosed.
+  - A criterion never assessed against the corpus now reads "not assessed; see the findings above" instead of "unanswered (stale)".
+  - `pipeline run` takes `--profile`, so role models can come from an execution profile.
+- **Findings for the live runs:**
+  - **The base model assignment points the writer at Gemini (`carbon_high`).** It has never succeeded here: production has no Gemini calls, and the replay got HTTP 400 `INVALID_ARGUMENT` from Google twice (no cost). The old engine wrote M3 with `terra_medium`. Live runs should use `--profile m3-hungary-crop-yields-and-drought` or name models in the brief until the Gemini schema problem is fixed or `config/agents.yaml` changes.
+  - **Never run the fake writer on a database later used for a paid run.** Same profile and same request means the same call identity, so the paid run would reuse the fake text. The replay database was rebuilt before the paid run for this reason.
+  - **Legacy data limits:** some old source titles lost their accents in the old engine, and old searches are stored under `acquisition_search`, so the replay report lists no searches. Fresh runs are not affected.
+- **Total paid spend:** $0.025123. The production `research` database was not modified.
 
