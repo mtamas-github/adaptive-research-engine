@@ -1,0 +1,22 @@
+# Brief for `research-engine pipeline run config/pipeline-brief.example.yaml --allow-paid`.
+# Copy it, set project_id (from `research-engine project list`) and the criteria.
+project_id: 00000000-0000-0000-0000-000000000000
+question: What agricultural financing is available to Hungarian farmers, and on what terms?
+criteria:
+  - id: c1
+    text: Which public programmes offer loans or credit to agricultural producers?
+  - id: c2
+    text: What interest rates, amounts and eligibility conditions apply?
+required_languages: [en, hu]
+jurisdiction: Hungary
+mode: full            # full | retained_only | synthesis_only
+sources:
+  use_acquisition_permissions: true   # reviewed rules from config/acquisition.yaml
+  permitted_hosts: []                 # extra full-document hosts
+  denied_hosts: []
+known_urls: []                        # original URLs to fetch without searching
+limits:
+  max_usd: 3
+  max_active_seconds: 1800
+  max_rounds: 4
+models: {}            # optional per role: planner, extractor, verifier, assessor, writer

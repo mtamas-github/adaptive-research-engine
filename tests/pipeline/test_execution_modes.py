@@ -38,7 +38,9 @@ async def test_synthesis_only_calls_the_writer_and_nothing_else(harness):
     model, web = ScriptedModel(handlers()), FakeWeb()
     outcome = await run(harness.brief(mode=Mode.SYNTHESIS_ONLY), harness.deps(model, web))
 
-    assert calls_by_role(model) == {"writer": model.count("writer")} and model.count("writer") >= 1
+    # The corpus is unchanged, so the identical writer request reuses the stored
+    # narrative (plan §5.1); no other role may run in this mode.
+    assert set(calls_by_role(model)) <= {"writer"}
     assert web.searches == [] and web.fetches == []
     assert outcome.stop is StopReason.REPORT_ONLY
     assert outcome.report is ReportKind.NARRATIVE

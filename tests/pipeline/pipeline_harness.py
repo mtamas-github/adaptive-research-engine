@@ -30,12 +30,7 @@ from research_engine.pipeline.boundary import Role
 from research_engine.pipeline.brief import Brief, Criterion, Limits, Mode, SourcePolicy
 from research_engine.pipeline.loop import Deps
 
-PHASE_3 = [
-    pytest.mark.integration,
-    pytest.mark.xfail(
-        raises=NotImplementedError, strict=True, reason="Pipeline loop arrives in phase 3"
-    ),
-]
+PHASE_3 = [pytest.mark.integration]
 ROLES: tuple[Role, ...] = ("planner", "extractor", "verifier", "assessor", "writer")
 PERMITTED = "stats.example.gov"
 DENIED = "bank.example.com"

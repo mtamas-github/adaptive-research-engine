@@ -43,6 +43,8 @@ class RunState:
     active_seconds: float
     totals: Totals
     carried_queries: tuple[dict[str, Any], ...] = ()
+    # Saved when research ends, before the writer runs: {stop, rounds, review_reason}.
+    research: dict[str, Any] | None = None
     # Set only for a finished run: the stored outcome, returned without dispatch.
     outcome: dict[str, Any] | None = None
 
@@ -63,6 +65,7 @@ class Dispatch:
     identity: str | None = None
     model: str | None = None
     prompt_hash: str | None = None
+    meta: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -123,6 +126,7 @@ class Repository:
                 active_seconds=run.active_seconds or 0.0,
                 totals=await self._totals(session, run),
                 carried_queries=tuple(run.settings.get("carried_queries", ())),
+                research=run.settings.get("research"),
                 outcome=None if run.status in UNFINISHED else run.settings.get("outcome"),
             )
 
@@ -234,6 +238,23 @@ class Repository:
             row.active_seconds, row.active_started_at = active_seconds, None
             row.ended_at = datetime.now(UTC)
 
+    async def save_round(
+        self, run: RunState, round_no: int, carried: list[dict[str, Any]], active_seconds: float
+    ) -> None:
+        async with self.db.transaction() as session:
+            row = await self._run(session, run)
+            row.wave, row.active_seconds = round_no, active_seconds
+            row.settings = {**row.settings, "carried_queries": carried}
+
+    async def save_research(
+        self, run: RunState, research: dict[str, Any], active_seconds: float
+    ) -> None:
+        """Persist how research ended before the writer runs (plan §4.4)."""
+        async with self.db.transaction() as session:
+            row = await self._run(session, run)
+            row.stop_reason, row.active_seconds = research["stop"], active_seconds
+            row.settings = {**row.settings, "research": research}
+
     async def _run(self, session: AsyncSession, run: RunState) -> ResearchRun:
         row = await session.get(ResearchRun, run.run_id, with_for_update=True)
         if row is None or row.project_id != run.project_id:
@@ -255,7 +276,11 @@ class Repository:
                     provider=dispatch.provider,
                     model=dispatch.model,
                     prompt_hash=dispatch.prompt_hash,
-                    output={"identity": dispatch.identity, "bound_usd": str(dispatch.bound.usd)},
+                    output={
+                        **dispatch.meta,
+                        "identity": dispatch.identity,
+                        "bound_usd": str(dispatch.bound.usd),
+                    },
                 )
             )
 

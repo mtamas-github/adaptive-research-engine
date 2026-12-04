@@ -1,0 +1,278 @@
+"""What the project knows, reloaded from the database (plan §4.4: persist, reload, report).
+
+- Admissible evidence: verified links on documents that are not quarantined.
+- Assessments: ``audit_events`` ``round_assessed``, keyed by criterion text, so the
+  latest one serves any later run or mode of the project. Each carries the
+  signature of the evidence it saw; a different current signature makes it stale.
+- Integrity: originals and passages are re-hashed before a report; a mismatch
+  quarantines that document.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import uuid
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from sqlalchemy import func, select
+
+from research_engine.db.models import (
+    AcquisitionDocument,
+    AgentExecution,
+    AuditEvent,
+    Claim,
+    Evidence,
+    Source,
+    SourceDocument,
+    SourcePassage,
+)
+from research_engine.db.session import Database
+from research_engine.pipeline.brief import Brief
+from research_engine.pipeline.corpus import criterion_key, digest
+from research_engine.pipeline.outcome import CriterionState, CriterionStatus
+from research_engine.pipeline.repository import RunState
+
+
+@dataclass(frozen=True)
+class EvidenceItem:
+    evidence_id: uuid.UUID
+    claim: str
+    stance: str
+    criterion_ids: tuple[str, ...]
+    document_id: uuid.UUID
+    url: str
+    title: str
+
+
+@dataclass(frozen=True)
+class Assessment:
+    states: dict[str, CriterionState]
+    signature: str
+
+
+@dataclass(frozen=True)
+class RunCounts:
+    documents: int
+    verified_links: int
+    languages: frozenset[str]
+
+
+def signature(evidence: list[EvidenceItem]) -> str:
+    return digest(",".join(sorted(str(e.evidence_id) for e in evidence)))
+
+
+class Knowledge:
+    def __init__(self, db: Database) -> None:
+        self.db = db
+
+    async def evidence(self, brief: Brief) -> list[EvidenceItem]:
+        """Verified, admissible evidence for the brief's criteria, oldest first."""
+        ids_by_key = {criterion_key(c): c.criterion_id for c in brief.criteria}
+        async with self.db.transaction() as session:
+            rows = (
+                await session.execute(
+                    select(
+                        Evidence.id,
+                        Claim.text,
+                        Evidence.stance,
+                        Claim.provenance,
+                        AcquisitionDocument.id,
+                        Source.canonical_url,
+                        Source.title,
+                    )
+                    .join(Claim, Claim.id == Evidence.claim_id)
+                    .join(SourcePassage, SourcePassage.id == Evidence.passage_id)
+                    .join(
+                        AcquisitionDocument,
+                        AcquisitionDocument.id == SourcePassage.acquisition_document_id,
+                    )
+                    .join(Source, Source.id == Evidence.source_id)
+                    .where(
+                        Evidence.project_id == brief.project_id,
+                        Evidence.verification_status == "verified",
+                        ~AcquisitionDocument.provenance.has_key("quarantined"),
+                    )
+                    .order_by(Evidence.created_at, Evidence.id)
+                )
+            ).all()
+        items = []
+        for evidence_id, claim, stance, provenance, document_id, url, title in rows:
+            keys = provenance.get("criterion_keys", [])
+            criteria = tuple(ids_by_key[k] for k in keys if k in ids_by_key)
+            if criteria:
+                items.append(
+                    EvidenceItem(evidence_id, claim, stance, criteria, document_id, url, title)
+                )
+        return items
+
+    # ------------------------------------------------------------------ assessments
+
+    async def save_assessment(
+        self, run: RunState, brief: Brief, round_no: int, assessment: Assessment
+    ) -> None:
+        by_id = {c.criterion_id: criterion_key(c) for c in brief.criteria}
+        async with self.db.transaction() as session:
+            session.add(
+                AuditEvent(
+                    project_id=run.project_id,
+                    run_id=run.run_id,
+                    actor="pipeline",
+                    event="round_assessed",
+                    details={
+                        "round": round_no,
+                        "signature": assessment.signature,
+                        "criteria": {
+                            by_id[cid]: _state_json(state)
+                            for cid, state in assessment.states.items()
+                        },
+                    },
+                )
+            )
+
+    async def latest_assessment(self, brief: Brief) -> Assessment | None:
+        """The newest saved state of each brief criterion, from any run of the project."""
+        async with self.db.transaction() as session:
+            rows = (
+                await session.scalars(
+                    select(AuditEvent.details)
+                    .where(
+                        AuditEvent.project_id == brief.project_id,
+                        AuditEvent.event == "round_assessed",
+                    )
+                    .order_by(AuditEvent.created_at.desc())
+                    .limit(1)
+                )
+            ).all()
+        if not rows:
+            return None
+        saved = rows[0]["criteria"]
+        states = {
+            c.criterion_id: _state_from_json(c.criterion_id, saved[criterion_key(c)])
+            for c in brief.criteria
+            if criterion_key(c) in saved
+        }
+        return Assessment(states, rows[0]["signature"])
+
+    # ------------------------------------------------------------------ integrity
+
+    async def quarantine_broken(self, project_id: uuid.UUID) -> list[str]:
+        """Re-hash retained originals and passages; quarantine documents that changed."""
+        async with self.db.transaction() as session:
+            documents = (
+                await session.scalars(
+                    select(AcquisitionDocument).where(
+                        AcquisitionDocument.project_id == project_id,
+                        ~AcquisitionDocument.provenance.has_key("quarantined"),
+                    )
+                )
+            ).all()
+            problems = []
+            for document in documents:
+                problem = await self._check(session, document)
+                if problem:
+                    document.provenance = {**document.provenance, "quarantined": problem}
+                    problems.append(problem)
+            return problems
+
+    async def _check(self, session: Any, document: AcquisitionDocument) -> str | None:
+        if document.original_document_id is not None:
+            original = await session.get(SourceDocument, document.original_document_id)
+            if not await asyncio.to_thread(_file_matches, original.location, original.content_hash):
+                return f"retained original of document {document.id} failed its hash check"
+        passages = await session.scalars(
+            select(SourcePassage).where(
+                SourcePassage.acquisition_document_id == document.id,
+                SourcePassage.text.is_not(None),
+            )
+        )
+        for passage in passages:
+            if digest(passage.text or "") != passage.content_hash:
+                return f"passage {passage.id} of document {document.id} failed its hash check"
+        return None
+
+    # ------------------------------------------------------------------ reporting facts
+
+    async def run_counts(self, run: RunState) -> RunCounts:
+        run_id = str(run.run_id)
+        async with self.db.transaction() as session:
+            documents = await session.scalar(
+                select(func.count()).where(
+                    AcquisitionDocument.project_id == run.project_id,
+                    AcquisitionDocument.provenance["run_id"].astext == run_id,
+                )
+            )
+            verified = await session.scalar(
+                select(func.count()).where(
+                    Evidence.project_id == run.project_id,
+                    Evidence.verification_status == "verified",
+                    Evidence.provenance["run_id"].astext == run_id,
+                )
+            )
+            languages = await session.scalars(
+                select(AgentExecution.output["language"].astext).where(
+                    AgentExecution.project_id == run.project_id,
+                    AgentExecution.run_id == run.run_id,
+                    AgentExecution.agent == "search",
+                    AgentExecution.status == "completed",
+                )
+            )
+            return RunCounts(documents or 0, verified or 0, frozenset(x for x in languages if x))
+
+    async def searched(self, project_id: uuid.UUID) -> list[tuple[str, str]]:
+        """Every completed search of the project as (query, language), oldest first."""
+        async with self.db.transaction() as session:
+            rows = await session.execute(
+                select(
+                    AgentExecution.output["query"].astext, AgentExecution.output["language"].astext
+                )
+                .where(
+                    AgentExecution.project_id == project_id,
+                    AgentExecution.agent == "search",
+                    AgentExecution.status == "completed",
+                )
+                .order_by(AgentExecution.created_at)
+            )
+            return list(dict.fromkeys((q, lang) for q, lang in rows if q))
+
+    async def languages_searched(self, project_id: uuid.UUID) -> set[str]:
+        return {language for _, language in await self.searched(project_id)}
+
+    async def unverified_links(self, project_id: uuid.UUID) -> int:
+        async with self.db.transaction() as session:
+            return (
+                await session.scalar(
+                    select(func.count()).where(
+                        Evidence.project_id == project_id,
+                        Evidence.verification_status == "unverified",
+                    )
+                )
+                or 0
+            )
+
+
+def _file_matches(location: str, expected_hash: str) -> bool:
+    path = Path(location)
+    return path.is_file() and digest(path.read_bytes()) == expected_hash
+
+
+def _state_json(state: CriterionState) -> dict[str, Any]:
+    return {
+        "status": state.status.value,
+        "answer": state.answer,
+        "evidence_ids": [str(i) for i in state.evidence_ids],
+        "gaps": list(state.gaps),
+        "stale": state.stale,
+    }
+
+
+def _state_from_json(criterion_id: str, value: dict[str, Any]) -> CriterionState:
+    return CriterionState(
+        criterion_id=criterion_id,
+        status=CriterionStatus(value["status"]),
+        answer=value["answer"],
+        evidence_ids=tuple(uuid.UUID(i) for i in value["evidence_ids"]),
+        gaps=tuple(value["gaps"]),
+        stale=value["stale"],
+    )

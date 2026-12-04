@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 from pipeline_fakes import (
     FakeWeb,
     ScriptedModel,
@@ -115,3 +117,15 @@ async def test_opposing_only_evidence_never_supports_an_affirmative_statement(ha
     assert outcome.rejected_statements >= 1
     assert outcome.report is not ReportKind.NARRATIVE
     assert "Finding 0" not in outcome.report_markdown
+
+
+async def test_known_original_urls_are_fetched_without_searching_for_them(harness):
+    known = f"https://{PERMITTED}/programme"
+    web = FakeWeb(pages={known: html("Programme", "Loans up to 50 million HUF [c1] [c2].")})
+    model = ScriptedModel(handlers(planner=plan_nothing()))
+
+    outcome = await run(replace(harness.brief(), known_urls=(known,)), harness.deps(model, web))
+
+    assert web.fetches == [known]
+    assert outcome.documents == 1
+    assert "50 million HUF" in outcome.report_markdown

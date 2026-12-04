@@ -8,9 +8,10 @@ reviewer, not recorded here.
 from __future__ import annotations
 
 import uuid
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 from decimal import Decimal
 from enum import StrEnum
+from typing import Any
 
 from research_engine.pipeline.brief import Mode
 
@@ -97,3 +98,53 @@ class RunOutcome:
             f"over {self.dispatches} dispatches"
             + (f"\nReview required: {self.review_reason}" if self.review_reason else "")
         )
+
+
+def to_json(outcome: RunOutcome) -> dict[str, Any]:
+    """Lossless JSON for the stored outcome; ``from_json`` returns an equal record."""
+    return {
+        **{f.name: getattr(outcome, f.name) for f in fields(outcome)},
+        "run_id": str(outcome.run_id),
+        "mode": outcome.mode.value,
+        "stop": outcome.stop.value,
+        "report": outcome.report.value,
+        "spend_usd": str(outcome.spend_usd),
+        "charged_exposure_usd": str(outcome.charged_exposure_usd),
+        "searched_languages": sorted(outcome.searched_languages),
+        "criteria": {
+            key: {
+                "status": state.status.value,
+                "answer": state.answer,
+                "evidence_ids": [str(i) for i in state.evidence_ids],
+                "gaps": list(state.gaps),
+                "stale": state.stale,
+            }
+            for key, state in outcome.criteria.items()
+        },
+    }
+
+
+def from_json(value: dict[str, Any]) -> RunOutcome:
+    return RunOutcome(
+        **{
+            **value,
+            "run_id": uuid.UUID(value["run_id"]),
+            "mode": Mode(value["mode"]),
+            "stop": StopReason(value["stop"]),
+            "report": ReportKind(value["report"]),
+            "spend_usd": Decimal(value["spend_usd"]),
+            "charged_exposure_usd": Decimal(value["charged_exposure_usd"]),
+            "searched_languages": frozenset(value["searched_languages"]),
+            "criteria": {
+                key: CriterionState(
+                    criterion_id=key,
+                    status=CriterionStatus(state["status"]),
+                    answer=state["answer"],
+                    evidence_ids=tuple(uuid.UUID(i) for i in state["evidence_ids"]),
+                    gaps=tuple(state["gaps"]),
+                    stale=state["stale"],
+                )
+                for key, state in value["criteria"].items()
+            },
+        }
+    )

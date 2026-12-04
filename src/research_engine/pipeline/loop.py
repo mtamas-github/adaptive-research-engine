@@ -1,17 +1,60 @@
-"""The research loop (plan §4.4). Stub until phase 3."""
+"""The research loop (plan §4.4).
+
+``run`` opens or resumes a run, researches within the brief's mode, saves how
+research ended, checks integrity, reloads the corpus and writes the report.
+Each round: process retained work, acquire (full mode only), assess when the
+verified evidence changed, save the round, stop when answered or nothing is left.
+"""
 
 from __future__ import annotations
 
+import json
 import uuid
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass, field, replace
+from decimal import Decimal
 from pathlib import Path
+from typing import Any
 
 from research_engine.config import ModelProfile
 from research_engine.db.session import Database
+from research_engine.pipeline.assess import assess
 from research_engine.pipeline.boundary import FetchPort, ModelPort, Role, SearchPort
-from research_engine.pipeline.brief import Brief
-from research_engine.pipeline.outcome import RunOutcome
+from research_engine.pipeline.brief import Brief, Mode
+from research_engine.pipeline.caller import Caller, digest
+from research_engine.pipeline.corpus import Corpus
+from research_engine.pipeline.discovery import (
+    Query,
+    known_candidates,
+    required_language_queries,
+    search,
+    unattempted,
+)
+from research_engine.pipeline.errors import IntegrityViolation, ProviderUnavailable, ResourceLimit
+from research_engine.pipeline.extract import extract
+from research_engine.pipeline.knowledge import Assessment, EvidenceItem, Knowledge, signature
+from research_engine.pipeline.ledger import Ledger
+from research_engine.pipeline.outcome import (
+    CriterionState,
+    CriterionStatus,
+    RunOutcome,
+    StopReason,
+    from_json,
+    to_json,
+)
+from research_engine.pipeline.plan import plan
+from research_engine.pipeline.repository import Repository
+from research_engine.pipeline.retain import retain
+from research_engine.pipeline.stage import Stage
+from research_engine.pipeline.verify import verify
+from research_engine.pipeline.write import Facts, write
+
+PROMPTS = Path(__file__).parent / "prompts"
+ROLES: tuple[Role, ...] = ("planner", "extractor", "verifier", "assessor", "writer")
+
+
+def load_prompts() -> dict[Role, str]:
+    return {role: (PROMPTS / f"{role}.txt").read_text() for role in ROLES}
 
 
 @dataclass(frozen=True)
@@ -23,6 +66,7 @@ class Deps:
     search: SearchPort
     fetch: FetchPort
     search_usd_per_credit: float = 0.008
+    prompts: Mapping[Role, str] = field(default_factory=load_prompts)
 
 
 async def run(brief: Brief, deps: Deps, *, run_id: uuid.UUID | None = None) -> RunOutcome:
@@ -32,8 +76,194 @@ async def run(brief: Brief, deps: Deps, *, run_id: uuid.UUID | None = None) -> R
     - An existing ``run_id`` resumes it; the brief fingerprint (including the mode)
       must match, otherwise ``ConfigError``. A finished run returns its stored
       outcome without any dispatch.
-    - ``brief.mode`` decides which actions are permitted (``Mode.permits``).
-    - The outcome is persisted before the writer runs; the report is written from
-      the reloaded corpus. Only ``IntegrityViolation`` opens a review.
+    - The research outcome is persisted before the writer runs; the report is written
+      from the reloaded corpus. Only an integrity failure sets a review reason.
     """
-    raise NotImplementedError("Pipeline loop is implemented in phase 3")
+    repo = Repository(deps.db)
+    state = await repo.open(brief, run_id)
+    if state.outcome is not None:
+        return from_json(state.outcome)
+    ledger = Ledger(brief.limits, totals=state.totals, active_seconds=state.active_seconds)
+    caller = Caller(
+        deps.model, deps.profiles, deps.prompts, ledger, repo, state, policy_hash(brief)
+    )
+    stage = Stage(
+        brief,
+        state,
+        repo,
+        Corpus(deps.db, deps.storage_dir),
+        ledger,
+        caller,
+        deps.search,
+        deps.fetch,
+        Decimal(str(deps.search_usd_per_credit)),
+    )
+    knowledge = Knowledge(deps.db)
+    if state.research is None:
+        stop, rounds, review = await research(stage, knowledge)
+        ended = {"stop": stop.value, "rounds": rounds, "review_reason": review}
+        await repo.save_research(state, ended, ledger.active_seconds)
+    else:
+        ended = state.research
+    return await report(stage, knowledge, ended)
+
+
+def policy_hash(brief: Brief) -> str:
+    policy = asdict(brief.source_policy)
+    return digest(json.dumps(policy, sort_keys=True, default=sorted))
+
+
+# --------------------------------------------------------------------------- research
+
+
+async def research(stage: Stage, knowledge: Knowledge) -> tuple[StopReason, int, str | None]:
+    brief, run_state = stage.brief, stage.run
+    round_no = run_state.round
+    if brief.mode is Mode.SYNTHESIS_ONLY:
+        return StopReason.REPORT_ONLY, round_no, None
+    try:
+        queries = [_query(q) for q in run_state.carried_queries]
+        if brief.mode is Mode.FULL and round_no == 0:
+            queries = await plan(stage)
+        while round_no < brief.limits.max_rounds:
+            round_no += 1
+            stop, queries = await _round(stage, knowledge, round_no, queries)
+            if stop is StopReason.NO_USEFUL_ACTION:
+                return stop, round_no - 1, None
+            if stop is not None:
+                return stop, round_no, None
+        return StopReason.MAX_ROUNDS, round_no, None
+    except ResourceLimit:
+        return StopReason.RESOURCE_LIMIT, round_no, None
+    except ProviderUnavailable:
+        return StopReason.PROVIDER_UNAVAILABLE, round_no, None
+    except IntegrityViolation as breach:
+        return StopReason.INTEGRITY_FAILURE, round_no, f"Integrity failure: {breach}"
+
+
+async def _round(
+    stage: Stage, knowledge: Knowledge, round_no: int, queries: list[Query]
+) -> tuple[StopReason | None, list[Query]]:
+    brief = stage.brief
+    worked = await _process(stage)
+    if brief.mode is Mode.FULL:
+        known = await known_candidates(stage)
+        if known:
+            await retain(stage, known)
+            await _process(stage)
+            worked = True
+        todo = await unattempted(stage, queries + required_language_queries(brief))
+        if todo:
+            await retain(stage, await search(stage, todo))
+            await _process(stage)
+            worked = True
+    previous = await knowledge.latest_assessment(brief)
+    evidence = await knowledge.evidence(brief)
+    changed = bool(evidence) and (previous is None or previous.signature != signature(evidence))
+    if not worked and not changed:
+        return StopReason.NO_USEFUL_ACTION, []
+    carried: list[Query] = []
+    answered = False
+    if changed:
+        result = await assess(stage, knowledge, previous)
+        await knowledge.save_assessment(stage.run, brief, round_no, result.assessment)
+        carried = result.next_queries if brief.mode is Mode.FULL else []
+        answered = await _complete(stage, knowledge, result.assessment)
+    await stage.repo.save_round(
+        stage.run, round_no, [asdict(q) for q in carried], stage.ledger.active_seconds
+    )
+    return (StopReason.ANSWERED if answered else None), carried
+
+
+async def _process(stage: Stage) -> bool:
+    extracted = await extract(stage)
+    verified = await verify(stage)
+    return bool(
+        extracted.passages
+        or extracted.skipped
+        or verified.verified
+        or verified.rejected
+        or verified.unverifiable
+    )
+
+
+async def _complete(stage: Stage, knowledge: Knowledge, assessment: Assessment) -> bool:
+    """Every criterion answered and current, and every required language searched."""
+    if any(s.status is not CriterionStatus.ANSWERED or s.stale for s in assessment.states.values()):
+        return False
+    searched = await knowledge.languages_searched(stage.brief.project_id)
+    return set(stage.brief.required_languages) <= searched
+
+
+def _query(value: Mapping[str, Any]) -> Query:
+    return Query(value["text"], value["language"], tuple(value["criterion_ids"]))
+
+
+# --------------------------------------------------------------------------- report
+
+
+async def report(stage: Stage, knowledge: Knowledge, ended: Mapping[str, Any]) -> RunOutcome:
+    brief, state, ledger = stage.brief, stage.run, stage.ledger
+    stop, review = StopReason(ended["stop"]), ended.get("review_reason")
+    problems = await knowledge.quarantine_broken(brief.project_id)
+    if problems:
+        stop = StopReason.INTEGRITY_FAILURE
+        review = "Integrity failure: " + "; ".join(problems[:3])
+    evidence = await knowledge.evidence(brief)
+    criteria = await criteria_states(knowledge, brief, evidence)
+    unprocessed = len(await stage.corpus.unextracted(brief)) if not problems else 0
+    facts = Facts(
+        stop=stop.value,
+        criteria=criteria,
+        searched=await knowledge.searched(brief.project_id),
+        denials=await stage.corpus.denials(brief.project_id),
+        unprocessed_passages=unprocessed,
+        unverified_links=await knowledge.unverified_links(brief.project_id),
+        review_reason=review,
+    )
+    written = await write(stage, evidence, facts)
+    counts = await knowledge.run_counts(state)
+    outcome = RunOutcome(
+        run_id=state.run_id,
+        mode=brief.mode,
+        stop=stop,
+        criteria=criteria,
+        report=written.kind,
+        report_markdown=written.markdown,
+        rounds=int(ended["rounds"]),
+        searches=ledger.totals.searches,
+        fetches=ledger.totals.fetches,
+        documents=counts.documents,
+        verified_links=counts.verified_links,
+        dispatches=ledger.totals.model_dispatches + ledger.totals.searches,
+        rejected_statements=written.rejected,
+        unprocessed_passages=facts.unprocessed_passages,
+        unverified_links=facts.unverified_links,
+        spend_usd=ledger.totals.spent,
+        charged_exposure_usd=ledger.totals.charged,
+        searched_languages=counts.languages,
+        review_reason=review,
+    )
+    await stage.repo.finish(state, stop.value, to_json(outcome), ledger.active_seconds)
+    return outcome
+
+
+async def criteria_states(
+    knowledge: Knowledge, brief: Brief, evidence: list[EvidenceItem]
+) -> dict[str, CriterionState]:
+    """The latest assessment, marked stale where the corpus has changed since."""
+    latest = await knowledge.latest_assessment(brief)
+    current = signature(evidence)
+    states: dict[str, CriterionState] = {}
+    for criterion in brief.criteria:
+        cid = criterion.criterion_id
+        if latest and cid in latest.states:
+            state = latest.states[cid]
+            states[cid] = replace(state, stale=True) if latest.signature != current else state
+        elif evidence:
+            states[cid] = CriterionState(
+                cid, CriterionStatus.UNANSWERED, "Not assessed", stale=True
+            )
+        else:
+            states[cid] = CriterionState(cid, CriterionStatus.UNANSWERED, "No verified evidence")
+    return states

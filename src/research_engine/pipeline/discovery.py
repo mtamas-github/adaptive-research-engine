@@ -67,6 +67,28 @@ async def unattempted(stage: Stage, queries: list[Query]) -> list[Query]:
     return list(fresh.values())[: stage.brief.limits.queries_per_round]
 
 
+async def known_candidates(stage: Stage) -> list[Candidate]:
+    """Original URLs named in the brief, fetched without searching when not yet seen."""
+    brief = stage.brief
+    ids = tuple(c.criterion_id for c in brief.criteria)
+    origin = Query(
+        "known original URL", brief.required_languages[0] if brief.required_languages else "", ids
+    )
+    project = brief.project_id
+    seen = await stage.corpus.retained_urls(project) | set(await stage.corpus.denials(project))
+    chosen: list[Candidate] = []
+    for url in brief.known_urls:
+        decision = decide(brief.source_policy, url)
+        if decision.url in seen:
+            continue
+        seen.add(decision.url)
+        if decision.permitted:
+            chosen.append(Candidate(decision.url, "", origin))
+        else:
+            await stage.corpus.record_denial(stage.run, decision.url, decision.reason)
+    return chosen
+
+
 async def search(stage: Stage, queries: list[Query]) -> list[Candidate]:
     """Run the queries and select this round's candidates."""
     results = [(query, await _search_one(stage, query)) for query in queries]
@@ -85,6 +107,7 @@ async def _search_one(stage: Stage, query: Query) -> tuple[SearchHit, ...]:
             provider="search",
             bound=bound,
             identity=query_identity(stage.brief, query),
+            meta={"query": query.text, "language": query.language},
         )
         await stage.repo.begin(stage.run, dispatch)
         try:

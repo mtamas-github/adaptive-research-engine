@@ -1272,3 +1272,69 @@ def export_research_command(
             await database.close()
 
     execute(work())
+
+
+pipeline_group = typer.Typer(no_args_is_help=True, help="Replacement research pipeline.")
+app.add_typer(pipeline_group, name="pipeline")
+
+
+@pipeline_group.command("run")
+def pipeline_run(
+    brief_file: Path = typer.Argument(..., exists=True, dir_okay=False),
+    run_id: str | None = typer.Option(None, help="Resume this run (same brief and mode)."),
+    allow_paid: bool = typer.Option(False, help="Required: the run calls paid providers."),
+    approve_model: list[str] = typer.Option([], help="Approve an approval-required profile."),
+) -> None:
+    """Run or resume a factual investigation with the replacement pipeline."""
+    execute(_pipeline_run(brief_file, run_id, allow_paid, approve_model))
+
+
+async def _pipeline_run(
+    brief_file: Path, run_id: str | None, allow_paid: bool, approved: list[str]
+) -> None:
+    from research_engine.pipeline.adapters import OpenAIModel, SafeFetch, TavilySearch
+    from research_engine.pipeline.brief_file import load_brief
+    from research_engine.pipeline.errors import ConfigError
+    from research_engine.pipeline.loop import Deps
+    from research_engine.pipeline.loop import run as run_pipeline
+
+    if not allow_paid:
+        raise ValueError("The pipeline calls paid providers; pass --allow-paid to proceed")
+    settings = Settings()
+    config = load_configuration(settings.config_dir, None)
+    database = Database(settings.database_url)
+    try:
+        loaded = load_brief(brief_file, config)
+        needs = {n for n in loaded.profile_names.values() if config.models[n].requires_approval}
+        if needs - set(approved):
+            raise ConfigError(
+                f"Approve these model profiles first: {sorted(needs - set(approved))}"
+            )
+        scope = config.acquisition.scope
+        deps = Deps(
+            db=database,
+            storage_dir=settings.storage_dir,
+            profiles=loaded.profiles,
+            model=OpenAIModel(loaded.profiles),
+            search=TavilySearch(
+                config.search.api_key_env,
+                depth=config.acquisition.search_depth,
+                max_results=config.acquisition.results_per_query,
+                preferred_domains=tuple(scope.preferred_domains),
+            ),
+            fetch=SafeFetch(loaded.brief.source_policy),
+        )
+        outcome = await run_pipeline(
+            loaded.brief, deps, run_id=identifier(run_id) if run_id else None
+        )
+    except ConfigError as error:
+        console.print(f"[red]{error}[/red]")
+        raise typer.Exit(2) from None
+    finally:
+        await database.close()
+    report = settings.artifact_dir / "pipeline" / f"{outcome.run_id}.md"
+    report.parent.mkdir(parents=True, exist_ok=True)
+    report.write_text(outcome.report_markdown)
+    console.print(f"Run: {outcome.run_id}")
+    console.print(outcome.summary())
+    console.print(f"Report: {report}")

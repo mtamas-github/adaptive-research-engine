@@ -38,7 +38,7 @@ async def retain(stage: Stage, candidates: list[Candidate]) -> RetainSummary:
     summary = RetainSummary()
     for candidate in candidates:
         page = await _fetch(stage, candidate.url)
-        if page is None or page.status != 200:
+        if page is None:
             summary.failed.append(candidate.url)
             continue
         await _keep(stage, candidate, page, summary)
@@ -88,6 +88,9 @@ async def _keep(
         await stage.corpus.record_denial(stage.run, decision.url, decision.reason)
         summary.denied.append(decision.url)
         return
+    if page.status != 200:
+        summary.failed.append(decision.url)
+        return
     try:
         text, _ = await asyncio.to_thread(document_text, page.body, MAX_PDF_PAGES)
     except PyPdfError:
@@ -102,7 +105,7 @@ async def _keep(
         summary.denied.append(decision.url)
         return
     kept = await stage.corpus.retain(
-        stage.brief.project_id, decision.url, candidate.title, page.body, text, decision.rule
+        stage.run, decision.url, candidate.title, page.body, text, decision.rule
     )
     if kept.new:
         summary.documents += 1

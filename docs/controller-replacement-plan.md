@@ -190,13 +190,13 @@ async def call(role: Role, request: Request, schema: type[S], validate: Validato
 - **One logical assessment per round** covering all criteria. It may use several dispatches.
 - **Evidence selection is one pure function:** per criterion, all opposing evidence, then supporting evidence spread across distinct documents up to a cap, plus open gaps and qualifications.
 - **Too large:** split criteria into groups, one dispatch each. A criterion that cannot fit alone is not sent; it keeps its previous state marked stale and the packing failure is recorded.
-- **Missing criteria in a response:** one correction naming them; still missing, they keep their previous state marked stale. Criteria are never dropped.
+- **Missing criteria in a response:** they keep their previous state marked stale, with no extra call. Criteria are never dropped.
 - **Deterministic after the call:** references exist; `disconfirmation_examined` is false when no original text was supplied; methodology obligations (required languages searched) and combined completion are derived in code.
 - **Progress** is a status change or new verified evidence from a new document. Extra citations or new wording are not progress.
 
 ### 5.4 Writer
 
-- Writes from the reloaded corpus, grouped by criterion, then subject. Each group sees what earlier groups already stated, to avoid repetition.
+- Writes from the reloaded corpus in one call when everything fits. Otherwise it writes one group per criterion, and each group sees what earlier groups already stated.
 - Statements are validated individually; invalid ones are dropped and counted.
 - Opposing-only evidence can never support an affirmative statement.
 - A criterion group that cannot fit, or a writer that fails, falls back to the cited deterministic rendering for that material.
@@ -292,7 +292,7 @@ Before each run, the reviewer writes a short rubric of the facts a competent ans
 | 0b ✓ | This revision: modes, ceilings, persistence order, assessment rules, scenarios | Approved |
 | 1 ✓ | `errors`, `outcome`, `ledger`, `caller`, `repository` | Unit tests for admission, retries, correction, identity, settlement |
 | 2 ✓ | `policy`, `search`, `fetch`, `extract`, `verify` adapted from kept code | Stage tests with boundary fakes |
-| 3 | `plan`, `assess`, `write`, `loop`; CLI command beside the old one | All scenarios pass |
+| 3 ✓ | `plan`, `assess`, `write`, `loop`; CLI command beside the old one | All scenarios pass |
 | 4 | Offline: replay the M3 corpus through the writer; check accounting | Reconciled spend; no repeated statements |
 | 5 | Live acceptance (§9) | Both runs meet their criteria |
 | 6 | Remove the old controller, operation wrapper and coverage subsystem | Suite green; application near 12,000 lines |
@@ -359,4 +359,23 @@ Before each run, the reviewer writes a short rubric of the facts a competent ans
   - Search failures are retried as separate admitted dispatches, then raise `ProviderUnavailable`. A failed fetch is recorded and skipped.
 - Tests: `test_policy.py` (5, no database) and `test_stages.py` (13). `make check`: 352 passed, 9 skipped, 35 xfailed (the scenarios, until phase 3).
 - The production `research` database was not touched.
+
+## 15. Phase 3 record (complete, 4 December 2026)
+
+- Added `plan.py`, `assess.py`, `write.py`, `knowledge.py` (assessments, admissible evidence, integrity, run counts) and the loop in `loop.py`; real adapters in `adapters.py` (OpenAI/OpenRouter, Tavily, `SafeFetch`); `brief_file.py` and the `research-engine pipeline run BRIEF --allow-paid` command, with an example in `config/pipeline-brief.example.yaml`. Role prompts live in `pipeline/prompts/`.
+- All 35 scenario cases pass without the expected-failure marker, plus a new known-URL scenario.
+- Decisions made while implementing:
+  - **A round assesses only when the verified evidence changed** since the latest assessment (compared by signature). This replaces the "learned" flag, and it is what lets a resumed run finish an interrupted assessment.
+  - **Assessments are project-wide.** Each is saved as a `round_assessed` audit event keyed by criterion text, so synthesis-only and later runs use the latest one. When the evidence has changed since, the criteria are reported stale.
+  - **How research ended is saved before the writer runs.** A resume after a writer crash goes straight to the report.
+  - **Integrity is re-checked before every report.** Retained originals and passages are re-hashed. A changed document is quarantined and dropped from the report, and the run stops with `integrity_failure` and a review reason.
+  - **"Answered" in code needs cited supporting evidence.** Otherwise it is downgraded to partial, so opposing-only evidence never answers a criterion.
+  - **A writer group that cannot be written falls back to cited rendering for that group.** The report is then `fallback`.
+  - **Call reuse applies to the writer too.** A synthesis-only rerun on an unchanged corpus reuses the stored narrative and makes no call. The scenario now asserts that no other role runs, instead of requiring a writer call.
+  - **`SafeFetch` checks the policy before each hop is requested.** A refused redirect is never fetched.
+  - **The brief's known URLs are fetched in the first round without searching.**
+  - **Model profiles come from the brief or from `config/agents.yaml`.** Defaults: planner→researcher, assessor→analyst, writer→synthesis.
+- Kept code changed: `SourceTooLarge(ValueError)` replaces the bare `ValueError` for the download limit in `services/retrieval.py`. Old behaviour is unchanged.
+- `make check`: 396 passed, 9 skipped, no expected failures. The pipeline is about 3,600 lines.
+- No paid calls were made. The production `research` database was not touched.
 

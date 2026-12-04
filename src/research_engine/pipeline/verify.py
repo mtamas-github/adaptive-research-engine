@@ -59,7 +59,7 @@ async def verify(stage: Stage) -> VerifySummary:
             labels[label].evidence_id: (_passes(v), v.model_dump(mode="json"))
             for label, v in verdicts.items()
         }
-        await stage.corpus.save_verdicts(stage.brief.project_id, decided)
+        await stage.corpus.save_verdicts(stage.brief.project_id, decided, run_id=stage.run.run_id)
         summary.verified += sum(passed for passed, _ in decided.values())
         summary.rejected += sum(not passed for passed, _ in decided.values())
         summary.unanswered += len(group) - len(decided)  # stay pending for the next round
@@ -91,6 +91,7 @@ async def _unverifiable(
     await stage.corpus.save_verdicts(
         stage.brief.project_id,
         {link.evidence_id: (False, {"unverifiable": reason}) for link in links},
+        run_id=stage.run.run_id,
         status_if_rejected="unverifiable",
     )
     summary.unverifiable += len(links)

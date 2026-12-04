@@ -154,9 +154,10 @@ class Corpus:
     # ------------------------------------------------------------------ retention
 
     async def retain(
-        self, project_id: uuid.UUID, url: str, title: str, raw: bytes, text: str, rule: SourceRule
+        self, run: RunState, url: str, title: str, raw: bytes, text: str, rule: SourceRule
     ) -> Retained:
         """Store one fetched version and its permitted passages. Idempotent per version."""
+        project_id = run.project_id
         text, normalization = normalize_text(text)
         policy_hash = digest(f"{rule!r}|{PASSAGE_CHARS}|{TEXT_TRANSFORM}")
         async with self.db.transaction() as session:
@@ -180,7 +181,11 @@ class Corpus:
                 text_hash=digest(text),
                 policy_hash=policy_hash,
                 byte_size=len(raw),
-                provenance={"rule": rule.domain, "text_normalization": normalization},
+                provenance={
+                    "rule": rule.domain,
+                    "run_id": str(run.run_id),
+                    "text_normalization": normalization,
+                },
             )
             session.add(document)
             await session.flush()
@@ -308,9 +313,14 @@ class Corpus:
             rows = (
                 await session.scalars(
                     select(SourcePassage)
+                    .join(
+                        AcquisitionDocument,
+                        AcquisitionDocument.id == SourcePassage.acquisition_document_id,
+                    )
                     .where(
                         SourcePassage.project_id == brief.project_id,
                         SourcePassage.text.is_not(None),
+                        ~AcquisitionDocument.provenance.has_key("quarantined"),
                     )
                     .order_by(SourcePassage.created_at, SourcePassage.start_offset)
                 )
@@ -411,6 +421,7 @@ class Corpus:
         project_id: uuid.UUID,
         verdicts: dict[uuid.UUID, tuple[bool, dict[str, Any]]],
         *,
+        run_id: uuid.UUID,
         status_if_rejected: str = "rejected",
     ) -> None:
         async with self.db.transaction() as session:
@@ -422,7 +433,7 @@ class Corpus:
             for row in rows:
                 verified, detail = verdicts[row.id]
                 row.verification_status = "verified" if verified else status_if_rejected
-                row.provenance = {**row.provenance, "verdict": detail}
+                row.provenance = {**row.provenance, "verdict": detail, "run_id": str(run_id)}
 
 
 def _keys(brief: Brief, criterion_ids: tuple[str, ...]) -> list[str]:
