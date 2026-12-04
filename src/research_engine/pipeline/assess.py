@@ -6,7 +6,10 @@
   A criterion that cannot fit alone, is missing from the reply, or comes back with
   unknown references keeps its previous state, marked stale. Criteria are never dropped.
 - "Answered" needs at least one cited supporting link; otherwise it is downgraded
-  to partial in code, so opposing-only evidence never answers a criterion.
+  to partial in code, so opposing-only evidence never answers a criterion. A state
+  that cites nothing is unanswered.
+- The request also carries a discovery summary (searches, retained documents,
+  refused hosts, permitted publishers) for planning searches; it is never evidence.
 """
 
 from __future__ import annotations
@@ -16,13 +19,13 @@ from dataclasses import dataclass, replace
 from typing import Any
 
 from research_engine.pipeline.brief import Criterion
-from research_engine.pipeline.caller import Validation
+from research_engine.pipeline.caller import Validation, canonical
 from research_engine.pipeline.discovery import Query
 from research_engine.pipeline.errors import ModelOutputInvalid
 from research_engine.pipeline.knowledge import Assessment, EvidenceItem, Knowledge, signature
 from research_engine.pipeline.outcome import NOT_ASSESSED, CriterionState, CriterionStatus
 from research_engine.pipeline.packing import batches
-from research_engine.pipeline.plan import to_query
+from research_engine.pipeline.plan import to_query, usable
 from research_engine.pipeline.schemas import CriterionAssessment, RoundAssessment
 from research_engine.pipeline.stage import Stage
 
@@ -59,6 +62,7 @@ async def assess(
     stage: Stage, knowledge: Knowledge, previous: Assessment | None
 ) -> AssessmentOutcome:
     evidence = await knowledge.evidence(stage.brief)
+    discovery = await knowledge.discovery(stage.brief)
 
     def items(group: list[Criterion]) -> list[EvidenceItem]:
         chosen = [e for c in group for e in select_evidence(evidence, c.criterion_id)]
@@ -70,6 +74,7 @@ async def assess(
         labels = [f"E{i}" for i in range(1, len(selected) + 1)]
         return {
             "criteria": [{"id": c.criterion_id, "text": c.text} for c in group],
+            "languages": list(stage.brief.required_languages),
             "evidence": [
                 {
                     "ref": label,
@@ -86,12 +91,16 @@ async def assess(
     groups, oversized = batches(list(stage.brief.criteria), build, limit)
     states = {c.criterion_id: stale_state(previous, c.criterion_id) for c in oversized}
     next_queries: list[Query] = []
+    languages = set(stage.brief.required_languages)
     for group in groups:
         labels = {f"E{i}": e for i, e in enumerate(items(group), 1)}
         ids = {c.criterion_id for c in group}
         try:
             result = await stage.caller.call(
-                "assessor", build(group), RoundAssessment, _validator(ids, set(labels))
+                "assessor",
+                _with(build(group), discovery, limit),
+                RoundAssessment,
+                _validator(ids, set(labels)),
             )
         except ModelOutputInvalid:
             states.update({i: stale_state(previous, i) for i in ids})
@@ -103,9 +112,17 @@ async def assess(
                 _state(row, labels) if row else stale_state(previous, criterion_id)
             )
             if row and states[criterion_id].status is not CriterionStatus.ANSWERED:
-                next_queries.extend(to_query(q, ids) for q in row.next_queries)
+                next_queries.extend(
+                    to_query(q, ids) for q in row.next_queries if usable(q, ids, languages)
+                )
     ordered = {c.criterion_id: states[c.criterion_id] for c in stage.brief.criteria}
     return AssessmentOutcome(Assessment(ordered, signature(evidence)), next_queries)
+
+
+def _with(request: dict[str, Any], discovery: dict[str, Any], limit: int) -> dict[str, Any]:
+    """Add the discovery summary when it fits; criteria and evidence come first."""
+    extended = {**request, "discovery": discovery}
+    return extended if len(canonical(extended)) <= limit else request
 
 
 def _state(row: CriterionAssessment, labels: dict[str, EvidenceItem]) -> CriterionState:
@@ -113,6 +130,8 @@ def _state(row: CriterionAssessment, labels: dict[str, EvidenceItem]) -> Criteri
     status = CriterionStatus(row.state)
     if status is CriterionStatus.ANSWERED and not any(e.stance == "supporting" for e in cited):
         status = CriterionStatus.PARTIAL
+    if not cited:  # discovery outcomes are never evidence
+        status = CriterionStatus.UNANSWERED
     return CriterionState(
         criterion_id=row.criterion_id,
         status=status,

@@ -1,0 +1,95 @@
+# Phase 5 evaluation rubrics
+
+Written by the reviewer before the live runs. For evaluating the final reports only:
+never an input to the engine (briefs, prompts, configuration or fixtures).
+
+## Approved run configuration
+
+| Parameter | Approved |
+|---|---|
+| M3 run | at most $2 |
+| Financing run | at most $2 |
+| Total | at most $4 |
+| Planner, extractor, assessor | `luna_low` |
+| Verifier, writer | `terra_medium` |
+| Manual intervention | none during execution |
+
+## 1. Crop yields and drought
+
+- [ ] Identify the official KSH historical wheat and maize yield datasets, including product identifiers and original links.
+- [ ] Distinguish harvested area, production volume and yield, including their measurement units.
+- [ ] Establish actual historical coverage and latest available observations at national level.
+- [ ] Identify county-level or regional datasets for both crops, including geographical definitions and historical coverage.
+- [ ] Identify relevant HungaroMet historical meteorological datasets, including observation types, station coverage and available periods.
+- [ ] Identify relevant Copernicus drought indicators, including their definitions, spatial resolution, frequency and historical availability.
+- [ ] Establish a defensible potential historical overlap between crop and environmental datasets.
+- [ ] Explain geographical and temporal alignment requirements, methodological changes and genuine limitations.
+- [ ] Produce a coherent, consolidated report with traceable original evidence and no unsupported causal conclusions.
+
+Reference points:
+
+| Known reference | Expected discovery |
+|---|---|
+| KSH mez0018 | National crop yield statistics |
+| KSH mez0071 and mez0072 | Territorial wheat and maize statistics |
+| HungaroMet homogenised station series | Observations from 1901 to the previous year, ten stations (per the earlier description) |
+| Copernicus Combined Drought Indicator | Operational from 2012, about 5 km resolution |
+| Potential comparison period | From 2012, subject to actual overlap |
+| Methodological limitations | Territorial definitions, measurement differences, aggregation, crop-season alignment |
+
+## 2. Agricultural financing
+
+Score each item as satisfied, partial, missing or permission-blocked. Evaluate operational
+success, substantive success and reporting quality independently. Permission limits explain
+incomplete findings but are not substantive success; an honest no-evidence report shows only
+graceful failure handling.
+
+Substantive:
+
+- [ ] Identify multiple actual financing providers and named agricultural financing products.
+- [ ] Distinguish commercial banks, public financing institutions, programme operators, guarantors and subsidy administrators.
+- [ ] Identify working capital and seasonal agricultural financing products.
+- [ ] Identify machinery, equipment and leasing products.
+- [ ] Identify land acquisition and agricultural investment financing products.
+- [ ] Establish documented financing amounts, interest rates, fees and maturities where available.
+- [ ] Establish collateral, guarantees and repayment conditions.
+- [ ] Establish applicant eligibility, restrictions and application requirements.
+- [ ] Distinguish commercial lending, subsidised lending and public guarantee programmes.
+- [ ] Establish publication dates, effective dates and current application availability.
+- [ ] Distinguish advertised financing terms from actual approvals and disbursements.
+
+Reporting:
+
+- [ ] A coherent product-by-product comparison.
+- [ ] Hungarian product names and original source links preserved.
+- [ ] Material factual statements supported by verified evidence.
+- [ ] Current, historical and unconfirmed product conditions distinguished.
+- [ ] Missing information and source-permission limitations explicitly identified.
+- [ ] No duplicated findings, inconsistent conclusions or internal reference-label leakage.
+- [ ] No commercial feasibility assessments, investment recommendations or conclusions about the proposed business model.
+
+Operational:
+
+- [ ] Completes without manual intervention.
+- [ ] Discovery in Hungarian and English.
+- [ ] Respects source permissions and resource limits.
+- [ ] Persists the research outcome and produces a useful report.
+- [ ] Reconciles all provider dispatches and expenditure.
+- [ ] Accurate and actionable terminal stop reason.
+
+## Results
+
+### M3 attempt 4 (run `0bbcac80`, $0.81)
+
+| Checklist item | Result |
+|---|---|
+| KSH wheat and maize datasets with identifiers and links | Partial: 4.1.21, 4.1.15, 6.4.1.8 with links; mez0018/0071/0072 not found |
+| Area, production and yield distinguished, with units | Met |
+| National coverage and latest observations | Partial: 1990–2020 displayed; latest not established |
+| County or regional datasets for both crops | Partial: maize regional and 2023 county results; wheat missing |
+| HungaroMet historical meteorological datasets | Not met: odp.met.hu never reached |
+| Copernicus drought indicators | Not met: no Copernicus source |
+| Defensible historical overlap | Partial: built on KSH's PAI-based drought area, not on Copernicus |
+| Alignment requirements and limitations | Mostly met: 2018 territorial change, units, PAI reference period |
+| Coherent, traceable report with no causal claims | Partial: no causal claims, but internal labels leak and one overlap figure is inconsistent |
+

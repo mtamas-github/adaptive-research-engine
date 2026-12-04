@@ -19,6 +19,7 @@ from research_engine.pipeline.stage import Stage
 async def plan(stage: Stage) -> list[Query]:
     brief = stage.brief
     known = {c.criterion_id for c in brief.criteria}
+    languages = set(brief.required_languages)
     request: dict[str, Any] = {
         "question": brief.question,
         "criteria": [{"id": c.criterion_id, "text": c.text} for c in brief.criteria],
@@ -27,10 +28,12 @@ async def plan(stage: Stage) -> list[Query]:
         "refs": {},
     }
     try:
-        result = await stage.caller.call("planner", request, QueryPlan, _validator(known))
+        result = await stage.caller.call(
+            "planner", request, QueryPlan, _validator(known, languages)
+        )
     except ModelOutputInvalid:
         return []
-    return [to_query(q, known) for q in result.value.queries if _usable(q, known)]
+    return [to_query(q, known) for q in result.value.queries if usable(q, known, languages)]
 
 
 def to_query(planned: PlannedQuery, known: set[str]) -> Query:
@@ -38,13 +41,20 @@ def to_query(planned: PlannedQuery, known: set[str]) -> Query:
     return Query(planned.text.strip(), planned.language.strip().lower(), ids)
 
 
-def _usable(planned: PlannedQuery, known: set[str]) -> bool:
-    return bool(planned.text.strip()) and any(i in known for i in planned.criterion_ids)
+def usable(planned: PlannedQuery, known: set[str], languages: set[str]) -> bool:
+    """Text, a known criterion, and one of the brief's language codes (any code
+    when the brief requires none); the search provider rejects other values."""
+    language = planned.language.strip().lower()
+    return (
+        bool(planned.text.strip())
+        and any(i in known for i in planned.criterion_ids)
+        and (language in languages if languages else len(language) == 2)
+    )
 
 
-def _validator(known: set[str]) -> Callable[[QueryPlan], Validation]:
+def _validator(known: set[str], languages: set[str]) -> Callable[[QueryPlan], Validation]:
     def validate(value: QueryPlan) -> Validation:
-        rejected = tuple(q.text for q in value.queries if not _usable(q, known))
+        rejected = tuple(q.text for q in value.queries if not usable(q, known, languages))
         return Validation(accepted=len(value.queries) - len(rejected), rejected=rejected)
 
     return validate

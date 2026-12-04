@@ -5,7 +5,8 @@ the research must cover, and the jurisdiction.
 
 Return up to 8 search queries that are most likely to find original, authoritative
 sources (official bodies, statutes, statistical offices, programme documents) that
-answer the criteria. For every query give its text, its language and the ids of the
+answer the criteria. For every query give its text, its language code (one of the
+required languages, for example "hu") and the ids of the
 criteria it serves.
 
 Rules:

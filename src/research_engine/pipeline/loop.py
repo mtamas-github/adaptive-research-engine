@@ -165,7 +165,9 @@ async def _round(
         return StopReason.NO_USEFUL_ACTION, []
     carried: list[Query] = []
     answered = False
-    if changed:
+    # Action-driven: any round that did work is assessed, so discovery can adapt even
+    # before anything is verified. The run stops once a round has nothing left to do.
+    if changed or worked:
         result = await assess(stage, knowledge, previous)
         await knowledge.save_assessment(stage.run, brief, round_no, result.assessment)
         carried = result.next_queries if brief.mode is Mode.FULL else []

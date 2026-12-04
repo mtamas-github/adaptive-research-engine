@@ -188,6 +188,7 @@ async def call(role: Role, request: Request, schema: type[S], validate: Validato
 ### 5.3 Assessment
 
 - **One logical assessment per round** covering all criteria. It may use several dispatches.
+- **Action-driven (amended in phase 5):** every round that did work is assessed, even with no verified evidence yet. The request also carries a discovery summary: searches run and their result counts, documents retained, passages not extracted, refused hosts and permitted publishers. The assessor uses it only to plan the next searches. It is never evidence: a criterion state that cites no verified link is unanswered. The run stops when a round has nothing left to do, every criterion is answered, or a limit is reached.
 - **Evidence selection is one pure function:** per criterion, all opposing evidence, then supporting evidence spread across distinct documents up to a cap, plus open gaps and qualifications.
 - **Too large:** split criteria into groups, one dispatch each. A criterion that cannot fit alone is not sent; it keeps its previous state marked stale and the packing failure is recorded.
 - **Missing criteria in a response:** they keep their previous state marked stale, with no extra call. Criteria are never dropped.
@@ -294,7 +295,7 @@ Before each run, the reviewer writes a short rubric of the facts a competent ans
 | 2 ✓ | `policy`, `search`, `fetch`, `extract`, `verify` adapted from kept code | Stage tests with boundary fakes |
 | 3 ✓ | `plan`, `assess`, `write`, `loop`; CLI command beside the old one | All scenarios pass |
 | 4 ✓ | Offline: replay the M3 corpus through the writer; check accounting | Reconciled spend; no repeated statements |
-| 5 | Live acceptance (§9) | Both runs meet their criteria |
+| 5 (in progress) | Live acceptance (§9) | Both runs meet their criteria |
 | 6 | Remove the old controller, operation wrapper and coverage subsystem | Suite green; application near 12,000 lines |
 
 ---
@@ -409,4 +410,28 @@ Before each run, the reviewer writes a short rubric of the facts a competent ans
   - **Never run the fake writer on a database later used for a paid run.** Same profile and same request means the same call identity, so the paid run would reuse the fake text. The replay database was rebuilt before the paid run for this reason.
   - **Legacy data limits:** some old source titles lost their accents in the old engine, and old searches are stored under `acquisition_search`, so the replay report lists no searches. Fresh runs are not affected.
 - **Total paid spend:** $0.025123. The production `research` database was not modified.
+
+## 17. Phase 5 record (in progress, 4 December 2026)
+
+- **Setup:**
+  - The live runs use a disposable database, `research_live_test`, with a new empty project for each attempt. Production is unchanged.
+  - The briefs are `config/acceptance/{m3,financing}.yaml`. Each takes its question and six criteria from the original project.
+  - Models: `luna_low` for planner, extractor and assessor; `terra_medium` for verifier and writer.
+  - The reviewer's checklists are in `docs/acceptance/phase5-rubrics.md` and are never an engine input.
+- **M3 attempts** (total $1.355 of the $2 allowance):
+
+  | # | Spend | Stop | What happened | Change made afterwards |
+  |---|---|---|---|---|
+  | 1 | $0.128 | no useful action | Every result was refused: briefs had no way to load the project's reviewed permissions, and the base config permits nothing | Brief field `sources.permissions_file`, reading a reviewed project file's trusted rules |
+  | 2 | $0.271 | provider unavailable | The assessor proposed a search with language "hungary"; the provider rejected it, and one rejected search stopped the run | Query languages must be brief codes; a rejected search is skipped; only 401/402/403 stop |
+  | 3 | $0.146 | no useful action | Each extraction batch (about 60,000 characters) hit the extractor's 4,096-token reply limit, so every reply was cut off; with no evidence, nothing proposed new searches | Extraction batches bounded by reply size (4 characters per output token) |
+  | 4 | $0.810 | max rounds (correct) | Clean: 24 searches, 24 documents, 173 verified links, 85 dispatches all settled and reconciled. All six criteria partial | — (see below) |
+
+- **Attempt 4 against the checklist:**
+  - **Operational:** pass. Correct stop reason, spend reconciled, report delivered, both languages searched.
+  - **Reporting:** partial. Statements are cited, qualified and not repeated. But the criteria answers leak internal evidence labels ("E21/E31"), and one answer gives the drought overlap differently from the findings.
+  - **Substantive:** fail. Found KSH 4.1.21, 4.1.15, 6.4.1.8 and county maize results, and handled the units, the 2018 territorial change and the PAI construction well. Missed HungaroMet (odp.met.hu was never reached) and the Copernicus drought indicators, and found no wheat county data or mez0018/0071/0072. Discovery was skewed: 21 Hungarian searches to 3 English ones, none aimed at the EU publishers.
+- **Process correction (the reviewer's direction):**
+  - Fixing and restarting between attempts repeated the old pattern. From here on: one live attempt at a time, no code change while it runs, fixes made offline with tests, and approval before the next paid run.
+  - After attempt 4, the stopping rule was made action-driven (§5.3). The "zero results" scenario now expects one assessment and a stop only when no new search remains. A new scenario covers adapting discovery before any evidence exists.
 

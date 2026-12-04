@@ -18,6 +18,7 @@ from research_engine.pipeline.brief_file import load_brief
 from research_engine.pipeline.errors import ConfigError, ProviderError
 from research_engine.pipeline.schemas import QueryPlan
 
+ROLES_AGENTS = ("researcher", "extractor", "verifier", "analyst", "synthesis")
 PLAN = {"queries": [{"text": "hitel", "language": "hu", "criterion_ids": ["c1"]}]}
 
 
@@ -192,5 +193,32 @@ def test_brief_file_builds_the_brief_and_role_profiles(tmp_path: Path):
     assert loaded.profile_names["writer"] == "cheap"
 
     path.write_text(path.read_text().replace("models: {writer: cheap}", "models: {critic: x}"))
+    with pytest.raises(ConfigError):
+        load_brief(path, config)
+
+
+def test_brief_takes_reviewed_permissions_from_a_project_file(tmp_path: Path):
+    config = Configuration(models={"cheap": profile()}, agents=dict.fromkeys(ROLES_AGENTS, "cheap"))
+    reviewed = tmp_path / "project.yaml"
+    reviewed.write_text(
+        "acquisition_permissions:\n"
+        "- {domain: stats.example.gov, access: true, processing: true, passages: true,"
+        " review_status: trusted, permission_basis: reviewed}\n"
+        "- {domain: pending.example.gov, access: true, processing: true, passages: true,"
+        " review_status: pending, permission_basis: reviewed}\n"
+    )
+    path = tmp_path / "brief.yaml"
+    path.write_text(
+        Path("config/pipeline-brief.example.yaml")
+        .read_text()
+        .replace("permitted_hosts: []", f"permissions_file: {reviewed}\n  permitted_hosts: []")
+    )
+
+    policy = load_brief(path, config).brief.source_policy
+
+    assert [r.domain for r in policy.rules] == ["stats.example.gov"]
+    assert not policy.permits("pending.example.gov")
+
+    path.write_text(path.read_text().replace(str(reviewed), str(tmp_path / "missing.yaml")))
     with pytest.raises(ConfigError):
         load_brief(path, config)

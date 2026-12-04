@@ -24,7 +24,7 @@ from sqlalchemy import select, update
 from research_engine.agents.evidence import ExtractionChoices
 from research_engine.db.models import Evidence, SourceDocument, SourcePassage
 from research_engine.pipeline.brief import Brief, SourcePolicy, SourceRule
-from research_engine.pipeline.caller import Caller
+from research_engine.pipeline.caller import Caller, canonical
 from research_engine.pipeline.corpus import Corpus
 from research_engine.pipeline.discovery import (
     Query,
@@ -33,10 +33,12 @@ from research_engine.pipeline.discovery import (
     unattempted,
 )
 from research_engine.pipeline.errors import IntegrityViolation, ProviderUnavailable
-from research_engine.pipeline.extract import extract
+from research_engine.pipeline.extract import CHARS_PER_OUTPUT_TOKEN, extract
 from research_engine.pipeline.ledger import Ledger
+from research_engine.pipeline.plan import usable
 from research_engine.pipeline.repository import Repository
 from research_engine.pipeline.retain import retain
+from research_engine.pipeline.schemas import PlannedQuery
 from research_engine.pipeline.stage import Stage
 from research_engine.pipeline.verify import verify
 
@@ -114,6 +116,31 @@ async def test_search_failures_retry_then_report_unavailable(harness):
     with pytest.raises(ProviderUnavailable):
         await search(s, [Query("hitel", "hu", ("c1",))])
     assert len(await unattempted(s, [Query("hitel", "hu", ("c1",))])) == 1  # retried later
+
+
+def test_queries_need_a_brief_language_code():
+    def q(language: str) -> PlannedQuery:
+        return PlannedQuery(text="aszály", language=language, criterion_ids=["c1"])
+
+    assert usable(q(" HU "), {"c1"}, {"hu", "en"})
+    assert not usable(q("hungary"), {"c1"}, {"hu", "en"})
+    assert not usable(q("de"), {"c1"}, {"hu", "en"})
+    assert usable(q("de"), {"c1"}, set()) and not usable(q("english"), {"c1"}, set())
+    assert not usable(q("hu"), {"c9"}, {"hu"})
+
+
+async def test_a_rejected_search_is_skipped_but_refused_credentials_stop(harness):
+    web = two_page_web()
+    web.search_errors = [http_error(400)(None)]  # type: ignore[list-item]
+    s = await stage(harness, web)
+
+    candidates = await search(s, [Query("bad", "en", ("c1",)), Query("hitel", "hu", ("c1",))])
+
+    assert {c.url for c in candidates} == {HITEL}
+    assert s.ledger.totals.searches == 2
+    web.search_errors = [http_error(401)(None)]  # type: ignore[list-item]
+    with pytest.raises(ProviderUnavailable):
+        await search(s, [Query("loans", "en", ("c1",))])
 
 
 # --------------------------------------------------------------------------- retention
@@ -197,6 +224,25 @@ async def test_extraction_links_claims_to_passages_and_drains_the_queue(harness)
     assert await s.corpus.unextracted(s.brief) == []
     assert len(await s.corpus.pending_links(harness.project.id)) == 2
     assert (await extract(s)).passages == 0  # nothing re-read
+
+
+async def test_extraction_batches_are_bounded_by_the_reply_size(harness, other_project):
+    model = ScriptedModel({"extractor": extract_each_passage(), "verifier": verify_all()})
+    together = await stage(harness, model=model)
+    await acquire(together)
+    await extract(together)
+    (role, request), *_ = model.calls
+    assert role == "extractor" and len(request["passages"]) == 2
+
+    # A reply limit below the two-passage request splits it, one passage per call.
+    tokens = (len(canonical(request)) - 1) // CHARS_PER_OUTPUT_TOKEN
+    model = ScriptedModel({"extractor": extract_each_passage(), "verifier": verify_all()})
+    brief = harness.brief(project=other_project)
+    split = await stage(harness, model=model, brief=brief, max_output_tokens=tokens)
+    await acquire(split)
+
+    assert (await extract(split)).passages == 2
+    assert [len(r["passages"]) for _, r in model.calls] == [1, 1]
 
 
 async def test_invalid_claims_are_rejected_individually(harness):

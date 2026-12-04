@@ -23,6 +23,8 @@ from research_engine.pipeline.repository import Dispatch, Receipt, dispatch_key
 from research_engine.pipeline.stage import Stage
 
 SEARCH_CREDITS_BOUND = 2  # an advanced search costs at most two credits
+# Credentials or account refused: no later search can succeed.
+REFUSED = frozenset({401, 402, 403})
 
 
 @dataclass(frozen=True)
@@ -116,8 +118,10 @@ async def _search_one(stage: Stage, query: Query) -> tuple[SearchHit, ...]:
             )
         except ProviderError as error:
             await _settle(stage, dispatch, None, "failed", str(error))
-            if not error.retryable:
+            if error.status in REFUSED:
                 raise ProviderUnavailable(f"search: {error}") from error
+            if not error.retryable:
+                return ()  # this query was rejected; the other queries still run
             failure = error
             continue
         credits = None if page.credits is None else Decimal(str(page.credits))

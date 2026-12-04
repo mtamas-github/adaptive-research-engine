@@ -19,6 +19,8 @@ from research_engine.pipeline.errors import ModelOutputInvalid
 from research_engine.pipeline.packing import batches
 from research_engine.pipeline.stage import Stage
 
+CHARS_PER_OUTPUT_TOKEN = 4  # input characters per reply token, from live runs
+
 
 @dataclass
 class ExtractSummary:
@@ -44,7 +46,10 @@ async def extract(stage: Stage) -> ExtractSummary:
             "refs": dict.fromkeys(labels, "passage"),
         }
 
-    limit = stage.caller.profiles["extractor"].max_context_chars
+    profile = stage.caller.profiles["extractor"]
+    # Claims grow with the passages sent, so a batch is also bounded by the reply size;
+    # a reply cut off at the output limit is unusable JSON.
+    limit = min(profile.max_context_chars, profile.max_output_tokens * CHARS_PER_OUTPUT_TOKEN)
     groups, oversized = batches(pending, build, limit)
     for passage in oversized:
         await stage.corpus.skip_extraction(brief, passage, "passage exceeds extractor context")

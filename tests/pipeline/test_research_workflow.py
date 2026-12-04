@@ -80,11 +80,34 @@ async def test_zero_results_stop_without_repeating_queries(harness):
     outcome = await run(harness.brief(), harness.deps(model, web))
 
     assert len(web.searches) == len(set(web.searches))
-    assert model.count("assessor") == 0  # nothing learned, nothing to assess
+    # Searching was work, so it is assessed; the assessor only proposes searches
+    # already run, so the next round has no useful action and the run stops.
+    assert model.count("assessor") == 1
     assert outcome.stop is StopReason.NO_USEFUL_ACTION
     assert outcome.report is ReportKind.NO_EVIDENCE
     assert model.count("writer") == 0
     assert "loans" in outcome.report_markdown and "hitel" in outcome.report_markdown
+
+
+async def test_no_evidence_yet_adapts_discovery_instead_of_stopping(harness):
+    """Searches that find nothing usable lead to new searches, not to a stop; the
+    discovery summary reaches the assessor but never counts as evidence."""
+    page = f"https://{PERMITTED}/aszaly"
+    web = FakeWeb(pages={page: html("A", "Drought area [c1].")}, results_by_term={"aszaly": [page]})
+    model = ScriptedModel(
+        handlers(
+            planner=plan_queries(("drought", "en")),
+            assessor=assess_from_evidence([("aszaly adatok", "hu")]),
+        )
+    )
+
+    outcome = await run(harness.brief(), harness.deps(model, web))
+
+    assert ("aszaly adatok", "hu") in web.searches  # proposed after an empty first round
+    first = next(r for role, r in model.calls if role == "assessor")
+    assert first["evidence"] == [] and first["discovery"]["searches"]
+    assert PERMITTED in first["discovery"]["permitted_publishers"]
+    assert outcome.verified_links > 0
 
 
 async def test_retrieval_is_balanced_across_criteria(harness):

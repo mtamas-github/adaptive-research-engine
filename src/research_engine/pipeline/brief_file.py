@@ -11,6 +11,7 @@ Example (see ``config/pipeline-brief.example.yaml``)::
     mode: full
     sources:
       use_acquisition_permissions: true
+      permissions_file: projects/<name>/inputs/project.yaml   # optional
       permitted_hosts: []
       denied_hosts: []
     known_urls: []
@@ -26,8 +27,9 @@ from decimal import Decimal
 from pathlib import Path
 
 import yaml
-from pydantic import Field
+from pydantic import Field, TypeAdapter, ValidationError
 
+from research_engine.acquisition_config import SourcePermission
 from research_engine.config import Configuration, ModelProfile
 from research_engine.config_base import StrictModel
 from research_engine.pipeline.boundary import Role
@@ -51,6 +53,8 @@ class CriterionEntry(StrictModel):
 
 class SourcesEntry(StrictModel):
     use_acquisition_permissions: bool = True
+    # A reviewed project file whose ``acquisition_permissions`` replace the configured ones.
+    permissions_file: Path | None = None
     permitted_hosts: list[str] = Field(default_factory=list)
     denied_hosts: list[str] = Field(default_factory=list)
 
@@ -91,8 +95,13 @@ class LoadedBrief:
 def load_brief(path: Path, config: Configuration) -> LoadedBrief:
     entry = BriefFile.model_validate(yaml.safe_load(path.read_text()))
     denied = frozenset(h.lower() for h in entry.sources.denied_hosts)
+    acquisition = config.acquisition
+    if entry.sources.permissions_file:
+        acquisition = acquisition.model_copy(
+            update={"permissions": _permissions(entry.sources.permissions_file)}
+        )
     rules = (
-        policy_from_config(config.acquisition, denied).rules
+        policy_from_config(acquisition, denied).rules
         if entry.sources.use_acquisition_permissions
         else ()
     )
@@ -122,3 +131,15 @@ def load_brief(path: Path, config: Configuration) -> LoadedBrief:
             raise ConfigError(f"No configured model profile for the {role} role")
         names[role] = name
     return LoadedBrief(brief, {role: config.models[n] for role, n in names.items()}, names)
+
+
+def _permissions(path: Path) -> list[SourcePermission]:
+    if not path.is_file():
+        raise ConfigError(f"Permissions file not found: {path}")
+    data = yaml.safe_load(path.read_text()) or {}
+    try:
+        return TypeAdapter(list[SourcePermission]).validate_python(
+            data.get("acquisition_permissions", [])
+        )
+    except ValidationError as error:
+        raise ConfigError(f"Invalid permissions in {path}: {error}") from error
