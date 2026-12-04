@@ -1,0 +1,78 @@
+"""External boundary ports. Tests fake these and nothing else (plan §2 rule 10).
+
+Each port performs exactly one physical call. Ports raise ``ProviderError`` on
+failure; retries, admission, receipts and validation belong to the caller.
+
+Model request wire contract (what every stage sends as ``request``):
+
+- ``request["refs"]``: ``{label: kind}`` for every request-local label supplied,
+  kind in ``{"passage", "evidence", "criterion"}``. Labels look like ``P1``/``E1``.
+- planner:   ``criteria`` [{id, text}], ``required_languages`` [str], ``jurisdiction``
+- extractor: ``criteria`` [{id, text}], ``passages`` [{ref, text}]
+- verifier:  ``links`` [{ref, claim, stance, passage}]
+- assessor:  ``criteria`` [{id, text}], ``evidence`` [{ref, claim, stance, criterion_ids}]
+- writer:    ``criteria`` [{id, text}], ``evidence`` [{ref, claim, stance, criterion_ids}],
+             ``already_stated`` [str]
+- any role, on correction: ``correction`` {attempt, rejected: [...], reason}
+
+Responses are JSON text matching the schema passed in (see ``pipeline.schemas``).
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Any, Literal, Protocol
+
+from pydantic import BaseModel
+
+Role = Literal["planner", "extractor", "verifier", "assessor", "writer"]
+
+
+@dataclass(frozen=True)
+class ModelReply:
+    text: str
+    input_tokens: int | None
+    output_tokens: int | None
+
+    @property
+    def usage_known(self) -> bool:
+        return self.input_tokens is not None and self.output_tokens is not None
+
+
+@dataclass(frozen=True)
+class SearchHit:
+    url: str
+    title: str
+    snippet: str
+
+
+@dataclass(frozen=True)
+class SearchPage:
+    hits: tuple[SearchHit, ...]
+    credits: float | None
+
+
+@dataclass(frozen=True)
+class FetchedPage:
+    requested_url: str
+    final_url: str
+    redirect_chain: tuple[str, ...]
+    status: int
+    content_type: str
+    body: bytes = field(repr=False)
+
+
+class ModelPort(Protocol):
+    async def complete(
+        self, role: Role, request: dict[str, Any], schema: type[BaseModel]
+    ) -> ModelReply: ...
+
+
+class SearchPort(Protocol):
+    async def search(
+        self, query: str, *, language: str, jurisdiction: str | None
+    ) -> SearchPage: ...
+
+
+class FetchPort(Protocol):
+    async def fetch(self, url: str) -> FetchedPage: ...
