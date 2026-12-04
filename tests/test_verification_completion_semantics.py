@@ -170,7 +170,8 @@ async def test_literal_completion_reuses_current_components_and_genuine_gaps(mon
         c, ProjectResearchConfig.model_validate({"evidence_policy": {"min_independent_sources": 1}})
     )
     assert [ctx["requirement_id"] for ctx in calls] == ["req-1", "req-2"]
-    assert all(ctx["_coverage_required_calls"] == 2 for ctx in calls)
+    # Derived completion needs no slot; closing repairs protect only later criteria.
+    assert [ctx["_coverage_required_calls"] for ctx in calls] == [1, 0]
     component_ids = {
         eid for item in coverage["requirements"][:-1] for eid in item["supporting_evidence_ids"]
     }

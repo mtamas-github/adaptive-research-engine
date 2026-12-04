@@ -942,12 +942,45 @@ class EvidenceAcquisition:
                             or source.project_id != self.project_id
                             or document.source_id != source.id
                             or document.raw_content_hash != receipt.raw_content_hash
-                            or url not in recorded_urls
                             or canonical_url(
                                 document.provenance.get("final_url", source.canonical_url)
                             )
                             != source.canonical_url
                         ):
+                            raise ProvenanceViolation(
+                                "Restored source receipt failed document identity validation"
+                            )
+                        chain = receipt.diagnostics.get("redirect_chain")
+                        if chain is None and url not in recorded_urls:
+                            # Older deduplicated fetches kept the last redirect trace on the
+                            # source. Only use it for its own fetch interval and exact version.
+                            trace = source.provenance
+                            if (
+                                source.content_hash == document.raw_content_hash
+                                and source.retrieved_at is not None
+                                and operation.created_at
+                                <= source.retrieved_at
+                                <= operation.updated_at
+                                and trace.get("requested_url") == url
+                                and trace.get("redirects")
+                            ):
+                                chain = [*trace["redirects"], trace.get("final_url")]
+                        if chain is not None:
+                            if (
+                                operation.project_id != self.project_id
+                                or operation.operation_key
+                                != f"{prefix}acquisition:fetch:{digest(url)}"
+                                or not isinstance(chain, list)
+                                or len(chain) < 2
+                                or chain[0] != url
+                                or chain[-1] != source.canonical_url
+                            ):
+                                raise ProvenanceViolation(
+                                    "Redirect chain does not bind this fetch to its document version"
+                                )
+                            for hop in chain:
+                                self.config.check_access(canonical_url(hop))
+                        elif url not in recorded_urls:
                             raise ProvenanceViolation(
                                 "Restored source receipt failed document identity validation"
                             )
@@ -1250,6 +1283,11 @@ class EvidenceAcquisition:
                             "query_jurisdiction": q.jurisdiction if q else None,
                         },
                     )
+                    if fetched.redirects:
+                        receipt.diagnostics["redirect_chain"] = [
+                            *fetched.redirects,
+                            fetched.final_url,
+                        ]
                 if receipt.status == "retrieved" and not receipt.passage_ids:
                     receipt = receipt.model_copy(
                         update={
@@ -1356,6 +1394,7 @@ class EvidenceAcquisition:
             "stop_reason": "processing_incomplete",
         }
         technical = False
+        report_allowed = False
         report = ""
         acquisition_limited = False
 
@@ -1370,6 +1409,7 @@ class EvidenceAcquisition:
         try:
             await c.load_inputs(brief, document_paths, pc)
             await c.restore()
+            report_allowed = True
             for document in c.inputs["document_manifests"]:
                 if document.get("excluded"):
                     c.limit_gaps.append(document["excluded"])
@@ -2055,6 +2095,11 @@ class EvidenceAcquisition:
                 )
             else:
                 technical = True
+                # Operational failures can leave reportable verified knowledge. Unknown
+                # errors and failed trust checks must block publication.
+                report_allowed = report_allowed and isinstance(
+                    error, (ApplicationContextError, ProviderFailure)
+                )
                 coverage["complete"] = False
                 coverage["stop_reason"] = "technical_processing_failure"
             coverage.setdefault("gaps", []).append(f"{type(error).__name__}: {error}")
@@ -2086,7 +2131,7 @@ class EvidenceAcquisition:
         }
         # The research outcome survives writer failure or interruption.
         await c.checkpoint("acquisition_outcome", outcome)
-        if not technical:
+        if report_allowed:
             factual = await answers.synthesize_research(c, coverage)
             report = factual["report"]
         return AcquisitionOutcome(

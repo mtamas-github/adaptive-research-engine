@@ -68,7 +68,10 @@ from research_engine.services.accounting import (
     scoped_configuration,
     unsettled_executions,
 )
-from research_engine.services.acquisition_resources import ResearchStageBudget
+from research_engine.services.acquisition_resources import (
+    ResearchStageBudget,
+    reserved_coverage_calls,
+)
 from research_engine.services.budgets import BudgetExhausted, BudgetManager
 from research_engine.services.document_text import ProvenanceViolation, normalize_text, reject_nul
 from research_engine.services.documentation import (
@@ -1115,9 +1118,9 @@ class Engine:
                                 "Research stopped to preserve factual writer time"
                             )
                     coverage_context = (request or {}).get("context", {})
-                    required = coverage_context.get("_coverage_required_calls", 0)
+                    required = reserved_coverage_calls(coverage_context)
                     final_reserve = 0.0
-                    if required and coverage_context.get("_coverage_phase") != "final":
+                    if required:
                         coverage_profile = self.config.models[
                             self.config.acquisition.coverage_profile
                         ]
@@ -1976,10 +1979,7 @@ class Engine:
                 count = await cumulative_model_dispatches(session, run_id, task_id)
                 profile = self.config.models.get(self.config.agents.get(role, ""))
                 context = (request or {}).get("context", {})
-                required = context.get("_coverage_required_calls", 0)
-                if isinstance(required, bool) or not isinstance(required, int) or required < 0:
-                    raise BudgetExhausted("Invalid required coverage reassessment count")
-                reserved = required if context.get("_coverage_phase") != "final" else 0
+                reserved = reserved_coverage_calls(context)
                 if task_id is not None and self._protected_writer(role):
                     reserved += 1
                 if count + 1 + reserved > self.config.acquisition.max_model_calls:

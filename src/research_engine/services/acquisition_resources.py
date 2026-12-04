@@ -29,6 +29,15 @@ class StageBudgetExhausted(BudgetExhausted):
     """An undispatched stage ceiling; retrying the same transport cannot repair it."""
 
 
+def reserved_coverage_calls(context: dict[str, Any]) -> int:
+    required = context.get("_coverage_required_calls", 0)
+    if isinstance(required, bool) or not isinstance(required, int) or required < 0:
+        raise StageBudgetExhausted("Invalid required coverage reassessment count")
+    if context.get("_coverage_phase") == "final" and not context.get("correction"):
+        return 0
+    return int(required)
+
+
 class ResearchStageBudget:
     def __init__(self, policy: ResearchStagePolicy):
         self.policy = policy
@@ -195,11 +204,8 @@ class ResearchStageBudget:
         context = request.get("context", {})
         final_calls = 0
         final_cost = Decimal(0)
-        if stage == "coverage" and context.get("_coverage_phase") in {"initial", "progress"}:
-            required = context.get("_coverage_required_calls", 0)
-            if isinstance(required, bool) or not isinstance(required, int) or required < 0:
-                raise StageBudgetExhausted("Invalid required coverage reassessment count")
-            final_calls = required
+        if stage == "coverage" and context.get("_coverage_phase"):
+            final_calls = reserved_coverage_calls(context)
             # Final evidence is larger than the empty initial context. Reserve a
             # full permitted request per question, including billed reasoning.
             input_bound = (

@@ -229,3 +229,45 @@ async def test_active_deadline_preserves_final_full_quality_attempt_time(
         {"_coverage_phase": "final", "_coverage_required_calls": 3},
     )
     assert result.answer == "valid" and len(calls) == 1
+
+
+async def test_final_correction_leaves_first_attempts_for_other_criteria(
+    database, project, settings, monkeypatch
+):
+    calls = []
+
+    def model(request):
+        calls.append(request)
+        return response(request, {"answer": "invalid" if len(calls) == 1 else "valid"})
+
+    engine, run, task = await seed(database, project, settings, monkeypatch, model, retries=0)
+    engine.config.agents["acquisition_coverage"] = "luna_low"
+    engine.config.acquisition.coverage_profile = "luna_low"
+    engine.config.acquisition.question_driven = ResearchStagePolicy(
+        enabled=True,
+        stages={"coverage": StageLimit(max_model_calls=3, max_cost_usd=Decimal(".25"))},
+        protected_stages=[],
+    )
+
+    def validate(value):
+        if value.answer != "valid":
+            raise ValueError("Invalid evidence reference")
+
+    for i in range(3):
+        attempt = engine.agent(
+            project.id,
+            run.id,
+            task.id,
+            f"qd:coverage:final:{i}",
+            "acquisition_coverage",
+            Answer,
+            {"_coverage_phase": "final", "_coverage_required_calls": 2 - i},
+            validate=validate,
+        )
+        if i == 0:
+            with pytest.raises(StageBudgetExhausted) as error:
+                await attempt
+            assert isinstance(error.value.__cause__, OperationValidationError)
+        else:
+            assert (await attempt).answer == "valid"
+    assert len(calls) == 3

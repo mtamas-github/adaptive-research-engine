@@ -8,6 +8,7 @@ writes stay inside a rolled-back outer transaction; new objects go to tmp_path.
 import json
 import os
 import uuid
+from datetime import timedelta
 from decimal import Decimal
 from pathlib import Path
 
@@ -45,7 +46,7 @@ OPPOSING_ONLY = "f5aa821b-e132-4a06-9c2f-a4b8df1549e1"
 
 
 @pytest.fixture
-async def corpus(database, tmp_path, monkeypatch):
+async def corpus(database, tmp_path, monkeypatch, request):
     # A clone must be deliberately selected. Never reopen a production task.
     if os.getenv(
         "ARE_M3_OFFLINE_CLONE"
@@ -57,6 +58,7 @@ async def corpus(database, tmp_path, monkeypatch):
         pytest.fail("External HTTP forbidden during historical replay")
 
     monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", external_http_forbidden)
+    project_id, run_id, task_id = getattr(request, "param", (PROJECT, RUN, TASK))
     original = DocumentStore(PROJECT_STORAGE)
     async with database.engine.connect() as conn, conn.begin() as outer:
         monkeypatch.setattr(
@@ -67,13 +69,13 @@ async def corpus(database, tmp_path, monkeypatch):
             ),
         )
         async with database.transaction() as s:
-            run = await s.get(ResearchRun, RUN)
-            assert run and run.project_id == PROJECT and run.status == "review"
-            task = await s.get(ResearchTask, TASK)
+            run = await s.get(ResearchRun, run_id)
+            assert run and run.project_id == project_id and run.status == "review"
+            task = await s.get(ResearchTask, task_id)
             assert task.status == "blocked"
             snapshot = await s.scalar(
                 select(AgentExecution).where(
-                    AgentExecution.run_id == RUN, AgentExecution.agent == "acquisition_snapshot"
+                    AgentExecution.run_id == run_id, AgentExecution.agent == "acquisition_snapshot"
                 )
             )
         config = Configuration.model_validate(run.settings)
@@ -171,7 +173,8 @@ async def corpus(database, tmp_path, monkeypatch):
             return private_read(project, location, digest)
 
         monkeypatch.setattr(engine.artifacts, "read", read)
-        c = EvidenceAcquisition(engine, PROJECT, RUN, TASK)
+        monkeypatch.setattr(engine.documents, "read", read)
+        c = EvidenceAcquisition(engine, project_id, run_id, task_id)
         c.apply_inputs(InvestigationInput.model_validate(snapshot.output))
         await c.restore()
         yield c, run, task, transport_calls, writer_claims, mode
@@ -372,3 +375,206 @@ async def test_recorded_coverage_dispatches_in_chronological_order(corpus):
             accepted += 1
     assert (len(dispatched), accepted, rejected, reused) == (48, 41, 7, 7)
     assert len(prior) == 6 and not calls
+
+
+LATEST = tuple(
+    map(
+        uuid.UUID,
+        (
+            "9e0f52f8-bfc1-48c4-a64b-15b542fbb759",
+            "278030e6-7ff8-443c-8818-7e8e6ab7ee00",
+            "5479eace-3a41-43f4-9be3-83150e396213",
+        ),
+    )
+)
+
+
+@pytest.mark.parametrize("corpus", [LATEST], indirect=True)
+@pytest.mark.parametrize("local_failure", [False, True], ids=["provider", "local-packing"])
+async def test_latest_m3_optional_critic_cannot_veto_writer(corpus, monkeypatch, local_failure):
+    from research_engine.services import acquisition
+
+    c, run, task, calls, writer_claims, _ = corpus
+    # Start at the saved closing assessment, before the production critic.
+    async with c.engine.db.transaction() as s:
+        checkpoint = await s.scalar(
+            select(Artifact)
+            .where(Artifact.run_id == run.id, Artifact.kind == "question_coverage_v2")
+            .order_by(Artifact.created_at.desc())
+            .limit(1)
+        )
+    coverage = json.loads(
+        c.engine.artifacts.read(run.project_id, checkpoint.location, checkpoint.content_hash)
+    )
+    assert coverage["stop_reason"] == "coverage_stage_budget_exhausted"
+    load_state = acquisition.load_question_state
+
+    async def terminal_state(controller):
+        state = await load_state(controller)
+        state.update(coverage=coverage, pending_processing=[], queued_queries=[])
+        return state
+
+    async def saved_coverage(*args, **kwargs):
+        return coverage
+
+    monkeypatch.setattr(acquisition, "load_question_state", terminal_state)
+    monkeypatch.setattr(answers, "assess_questions", saved_coverage)
+    if local_failure:
+        # Same records, actual 41,775-character singleton first. This exercises
+        # the pre-dispatch branch even after packing stops at the first group.
+        records = answers._records
+
+        async def oversized_first(controller):
+            rows, passages = await records(controller)
+            rows.sort(key=lambda r: r["id"] != "68b2194d-22f4-47bf-8424-223c5d7fea59")
+            return rows, passages
+
+        monkeypatch.setattr(answers, "_records", oversized_first)
+    pc = ProjectResearchConfig.model_validate(c.inputs["project_config"])
+    outcome = await c.run(c.inputs["brief"], [], pc)
+    deferred = [d for d in outcome.coverage["deferred_stages"] if d["stage"] == "criticism"]
+    assert not outcome.technical_failure and not outcome.complete
+    assert deferred[-1]["error_type"] == (
+        "ApplicationContextError" if local_failure else "ProviderFailure"
+    )
+    assert calls.count("FactualReview") == (0 if local_failure else 1)
+    assert "ResearchNarrative" in calls and set(calls) <= {"FactualReview", "ResearchNarrative"}
+    assert outcome.result.report and writer_claims
+    async with c.engine.db.transaction() as s:
+        stored = await s.scalar(
+            select(Artifact).where(
+                Artifact.run_id == run.id, Artifact.kind == "factual_research_synthesis"
+            )
+        )
+    assert (
+        json.loads(c.engine.artifacts.read(run.project_id, stored.location, stored.content_hash))[
+            "report"
+        ]
+        == outcome.result.report
+    )
+
+
+@pytest.mark.parametrize("corpus", [LATEST], indirect=True)
+async def test_latest_redirect_requires_fetch_bound_version(corpus):
+    from research_engine.db.models import Source
+    from research_engine.services.document_text import ProvenanceViolation
+
+    c, run, task, calls, *_ = corpus
+    async with c.engine.db.transaction() as session:
+        operation = await session.get(
+            AgentExecution, uuid.UUID("a39d34eb-9cdc-4fc0-83d9-6f1adb9190b5")
+        )
+        source = await session.get(Source, uuid.UUID(operation.output["source_id"]))
+        assert operation.output["document_id"] == "4747e715-4b70-4ff3-b172-48c67d295379"
+        assert (
+            source.provenance["redirects"][0] == "https://ksh.hu/stadat_files/mez/hu/mez0018.html"
+        )
+        assert operation.output["raw_content_hash"] == source.content_hash
+        chain = [*source.provenance["redirects"], source.canonical_url]
+        # A later observation of the same URL and hash cannot authorize this receipt.
+        source.retrieved_at = operation.created_at - timedelta(seconds=1)
+    with pytest.raises(ProvenanceViolation, match="document identity"):
+        await c.restore()
+    # New receipts carry their own fetch-specific chain even after another fetch.
+    async with c.engine.db.transaction() as session:
+        operation = await session.get(AgentExecution, operation.id)
+        operation.output = {**operation.output, "diagnostics": {"redirect_chain": chain}}
+    await c.restore()
+    async with c.engine.db.transaction() as session:
+        operation = await session.get(AgentExecution, operation.id)
+        operation.output = {
+            **operation.output,
+            "diagnostics": {"redirect_chain": [chain[-1], chain[-1]]},
+        }
+    with pytest.raises(ProvenanceViolation, match="Redirect chain"):
+        await c.restore()
+    assert not calls
+
+
+@pytest.mark.parametrize("corpus", [LATEST], indirect=True)
+async def test_latest_coverage_original_examination_rejections(corpus, monkeypatch):
+    from research_engine.agents.evidence import resolve_references
+
+    c, run, task, calls, *_ = corpus
+    async with c.engine.db.transaction() as session:
+        events = list(
+            await session.scalars(
+                select(AuditEvent)
+                .where(
+                    AuditEvent.run_id == run.id,
+                    AuditEvent.actor == "acquisition_coverage",
+                )
+                .order_by(AuditEvent.created_at, AuditEvent.id)
+            )
+        )
+
+    def read(reference):
+        return json.loads(
+            c.engine.artifacts.read(c.project_id, reference["location"], reference["content_hash"])
+        )
+
+    async def no_prior(controller):
+        return {}
+
+    monkeypatch.setattr(answers, "_previous_coverage", no_prior)
+    rows, _ = await answers._records(c)
+    verified = {
+        e["id"]: e
+        for r in rows
+        for e in r["evidence"]
+        if e["status"] == "verified"
+        and e["stance"] == "supporting"
+        and not e.get("policy_scope_hold")
+    }
+    # Use each saved selection and its corresponding raw response, before any
+    # semantic repair. Receipts, evidence IDs and permissions are not regenerated.
+    prepared, responses = {}, {}
+    requirements = dict(c.requirements)
+    replayed = 0
+    pc = ProjectResearchConfig.model_validate(c.inputs["project_config"])
+    for event in events:
+        d = event.details
+        if event.event == "operation_request_prepared":
+            prepared[d["execution_id"]] = d["request_artifact"]
+        elif event.event == "provider_response_received":
+            responses[d["execution_id"]] = d["response_artifact"]
+        elif event.event == "agent_attempt_failed" and d["failure"]["message"].startswith(
+            "Retained-original examination"
+        ):
+            wire, raw = read(prepared[d["execution_id"]]), read(responses[d["execution_id"]])
+            context, bindings = wire["context"], wire["reference_bindings"]
+            key = context["requirement_id"]
+            assert not context["originals"] and raw["disconfirmation_examined"]
+            eligible = {
+                i: verified[i]
+                for item in context["support"]
+                for e in item["evidence"]
+                if (i := bindings[e["id"]]) in verified
+            }
+            c.requirements = {key: requirements[key]}
+            monkeypatch.setattr(
+                answers,
+                "_selection",
+                lambda *args, ctx=context, links=eligible: (
+                    ctx,
+                    {"manifest_key": "saved-selection"},
+                    links,
+                ),
+            )
+
+            async def replay(operation, role, schema, ctx, *, validate, raw=raw, bindings=bindings):
+                result = schema.model_validate(raw)
+                assert not resolve_references(result, bindings)
+                validate(result)
+                return result
+
+            monkeypatch.setattr(c, "model", replay)
+            value = await answers.assess_questions(c, pc)
+            item = value["requirements"][0]
+            assert item["disconfirmation_examined"] is False
+            assert item["provisional_answer"] == raw["provisional_answer"]
+            assert item["supporting_evidence_ids"] == [
+                bindings[i] for i in raw["supporting_evidence_ids"]
+            ]
+            replayed += 1
+    assert replayed == 10 and not calls

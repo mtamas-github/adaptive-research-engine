@@ -9,7 +9,8 @@ from __future__ import annotations
 import json
 import re
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Iterable, Iterator
+from itertools import islice
 from typing import Any
 
 from sqlalchemy import select
@@ -158,24 +159,25 @@ def passage_accounting(passages: list[Any], processed: set[str]) -> dict[str, in
 
 
 def request_groups(
-    rows: list[dict[str, Any]],
+    rows: Iterable[dict[str, Any]],
     context: Callable[[list[dict[str, Any]]], dict[str, Any]],
     max_chars: int = 54000,
-) -> list[list[dict[str, Any]]]:
+) -> Iterator[list[dict[str, Any]]]:
     """Pack whole records against the actual serialized request, including indexes."""
-    groups: list[list[dict[str, Any]]] = []
     group: list[dict[str, Any]] = []
     for row in rows:
         candidate = [*group, row]
         if group and len(json.dumps(context(candidate), ensure_ascii=False)) > max_chars:
-            groups.append(group)
+            yield group
             group = []
-        if len(json.dumps(context([row]), ensure_ascii=False)) > max_chars:
-            raise ValueError("One complete reporting record exceeds authorized model context")
+        size = len(json.dumps(context([row]), ensure_ascii=False))
+        if size > max_chars:
+            raise ApplicationContextError(
+                "One complete reporting record exceeds authorized model context", size, max_chars
+            )
         group.append(row)
     if group:
-        groups.append(group)
-    return groups
+        yield group
 
 
 def recoverable_output_error(error: Exception) -> bool:
@@ -925,6 +927,8 @@ async def assess_questions(
     request_limit_reached = False
     selection_manifests = []
     components = completion_components(c)
+    assessment_keys = {}
+    pending = set()
     for key, requirement in c.requirements.items():
         if key == "completion" and components:
             continue
@@ -951,13 +955,23 @@ async def assess_questions(
                 sort_keys=True,
             )
         )
-        if prior and (
-            _reuse_assessment(prior, basis, material_key, set(current_support))
-            or (
-                prior.get("exhausted_material_key") == material_key
-                and set(prior_ids) <= current_support.keys()
+        assessment_keys[key] = material_key
+        if not (
+            prior
+            and (
+                _reuse_assessment(prior, basis, material_key, set(current_support))
+                or (
+                    prior.get("exhausted_material_key") == material_key
+                    and set(prior_ids) <= current_support.keys()
+                )
             )
         ):
+            pending.add(key)
+    for key, material_key in assessment_keys.items():
+        requirement = c.requirements[key]
+        prior = prior_answers.get(key)
+        if key not in pending:
+            assert prior is not None
             item = dict(prior)
             if not item.get("reassessment_incomplete"):
                 item["assessment_status"] = f"{prior['state']}_assessment_reused"
@@ -968,7 +982,10 @@ async def assess_questions(
             continue
         context, manifest, eligible = _selection(c, key, requirement, rows, gap_leads or [])
         context["_coverage_phase"] = phase
-        context["_coverage_required_calls"] = len(c.requirements) - bool(components)
+        pending.remove(key)
+        context["_coverage_required_calls"] = (
+            len(pending) if phase == "final" else len(assessment_keys)
+        )
         context["evidence_standard"] = {
             "min_independent_original_sources": pc.evidence_policy.min_independent_sources,
             "require_original_sources": pc.evidence_policy.require_original_sources,
@@ -1006,10 +1023,8 @@ async def assess_questions(
                 raise ValueError(
                     "Supported question requires verified support and no material unresolved gaps"
                 )
-            if value.disconfirmation_examined and not has_originals:
-                raise ValueError(
-                    "Retained-original examination requires supplied permitted original text"
-                )
+            if not has_originals:
+                value.disconfirmation_examined = False
             if re.search(r"\[(?:E|P):|https?://", value.provisional_answer, re.I):
                 raise ValueError(
                     "Answer text must omit free citation markup/URLs; application binds citations"
@@ -1052,13 +1067,21 @@ async def assess_questions(
                     context,
                     validate=validate,
                 )
-            except (BudgetExhausted, ExecutionDeadlineError) as error:
-                limited = f"{type(error).__name__}: {error}"
-                limits[phase] = limited
-                if "cumulative model-call ceiling reached" in str(error):
-                    limits.update(progress=limited, final=limited)
             except Exception as error:
-                if isinstance(error, ProviderFailure) and not recoverable_output_error(error):
+                if (
+                    phase == "final"
+                    and pending
+                    and isinstance(error, (BudgetExhausted, ExecutionDeadlineError))
+                    and isinstance(error.__cause__, OperationValidationError)
+                ):
+                    # A guarded correction cannot cancel later criteria's first attempts.
+                    error = error.__cause__
+                if isinstance(error, (BudgetExhausted, ExecutionDeadlineError)):
+                    limited = f"{type(error).__name__}: {error}"
+                    limits[phase] = limited
+                    if "cumulative model-call ceiling reached" in str(error):
+                        limits.update(progress=limited, final=limited)
+                elif isinstance(error, ProviderFailure) and not recoverable_output_error(error):
                     limited = f"Provider unavailable during coverage: {error}"
                     limits[phase] = limited
                 elif isinstance(error, ApplicationContextError) or recoverable_output_error(error):
@@ -2503,12 +2526,13 @@ async def review_material_conclusions(
         ],
     }
     groups = request_groups(
-        [_compact_claim(r) for r in material],
+        (_compact_claim(r) for r in material),
         lambda g: {**base, "claims": g},
         max_chars=30000,
     )
     results: list[dict[str, Any]] = []
-    for group in groups[:max_groups]:
+    considered = 0
+    for group in islice(groups, max_groups):
         links = {
             e["id"]: {**e, "claim_id": r["id"]}
             for r in material
@@ -2586,7 +2610,7 @@ async def review_material_conclusions(
                 "status": "deferred",
                 "reason": str(error),
                 "completed_groups": len(results),
-                "unreviewed_groups": len(groups) - len(results),
+                "unreviewed_claims": len(material) - considered,
                 "reviews": results,
             }
             await c.checkpoint("question_material_criticism_v2", result)
@@ -2602,6 +2626,7 @@ async def review_material_conclusions(
                 }
             )
             continue
+        considered += len(group)
         results.append(
             {
                 "status": "reviewed",
@@ -2612,7 +2637,7 @@ async def review_material_conclusions(
         )
     result = {
         "status": "reviewed"
-        if len(results) == len(groups)
+        if considered == len(material)
         and all(
             r.get("status") == "reviewed" and not r.get("original_inspections_deferred")
             for r in results
@@ -2623,7 +2648,7 @@ async def review_material_conclusions(
         "needs_human": any(r.get("needs_human", False) for r in results),
         "reviews": results,
         "completed_groups": len(results),
-        "unreviewed_groups": max(0, len(groups) - len(results)),
+        "unreviewed_claims": len(material) - considered,
         "no_recursive_inspections": True,
     }
     await c.checkpoint("question_material_criticism_v2", result)
