@@ -79,7 +79,9 @@ async def extract(stage: Stage) -> ExtractSummary:
             for claim in result.value.claims
             if not _problem(claim, labels, known)
         ]
-        summary.links += await stage.corpus.save_extraction(brief, group, drafts)
+        summary.links += await stage.corpus.save_extraction(
+            brief, group, drafts, task_id=stage.run.task_id
+        )
         summary.passages += len(group)
         summary.claims += len(drafts)
         summary.rejected += len(result.validation.rejected)

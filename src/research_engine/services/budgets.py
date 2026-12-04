@@ -115,3 +115,47 @@ class BudgetManager:
                 details=data,
             )
         )
+
+    async def book(
+        self,
+        run_id: uuid.UUID,
+        task_id: uuid.UUID,
+        reserved: Decimal,
+        spent: Decimal,
+        *,
+        operation_key: str,
+        details: dict[str, Any],
+    ) -> None:
+        """Release a reservation and book spend already recorded in usage rows.
+
+        The closing usage row costs nothing, so usage totals count each dispatch
+        once; it is the idempotency key, so booking twice changes nothing.
+        """
+        from research_engine.services.accounting import CostComponents
+
+        if spent < 0:
+            raise ValueError("Spend cannot be negative")
+        rows = await self.budgets(run_id, task_id)
+        if await self.session.scalar(
+            select(UsageRecord.id).where(
+                UsageRecord.run_id == run_id, UsageRecord.operation_key == operation_key
+            )
+        ):
+            return
+        for budget in rows:
+            if budget.reserved < reserved:
+                raise ValueError("Reservation accounting mismatch")
+            budget.reserved -= reserved
+            budget.spent += spent
+        self.session.add(
+            UsageRecord(
+                project_id=self.project_id,
+                run_id=run_id,
+                task_id=task_id,
+                operation_key=operation_key,
+                provider="pipeline",
+                cost=Decimal(0),
+                cost_kind="reported",
+                details={**details, "accounting": CostComponents().model_dump(mode="json")},
+            )
+        )

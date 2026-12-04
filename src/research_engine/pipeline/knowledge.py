@@ -34,7 +34,7 @@ from research_engine.db.session import Database
 from research_engine.pipeline.brief import Brief
 from research_engine.pipeline.corpus import criterion_key, digest
 from research_engine.pipeline.outcome import CriterionState, CriterionStatus
-from research_engine.pipeline.repository import RunState
+from research_engine.pipeline.repository import RunState, owned
 
 
 @dataclass(frozen=True)
@@ -130,6 +130,7 @@ class Knowledge:
                 AuditEvent(
                     project_id=run.project_id,
                     run_id=run.run_id,
+                    task_id=run.task_id,
                     actor="pipeline",
                     event="round_assessed",
                     details={
@@ -144,7 +145,13 @@ class Knowledge:
             )
 
     async def latest_assessment(self, brief: Brief) -> Assessment | None:
-        """The newest saved state of each brief criterion, from any run of the project."""
+        """The newest saved assessment of the brief's criteria, from any run of the project.
+
+        Strategic tasks of one project assess different criteria, so the newest
+        assessment covering all of this brief's criteria wins, then the newest
+        covering any of them.
+        """
+        keys = {criterion_key(c) for c in brief.criteria}
         async with self.db.transaction() as session:
             rows = (
                 await session.scalars(
@@ -154,18 +161,19 @@ class Knowledge:
                         AuditEvent.event == "round_assessed",
                     )
                     .order_by(AuditEvent.created_at.desc())
-                    .limit(1)
                 )
             ).all()
-        if not rows:
+        full = [r for r in rows if keys <= r["criteria"].keys()]
+        chosen = (full or [r for r in rows if keys & r["criteria"].keys()] or [None])[0]
+        if chosen is None:
             return None
-        saved = rows[0]["criteria"]
+        saved = chosen["criteria"]
         states = {
             c.criterion_id: _state_from_json(c.criterion_id, saved[criterion_key(c)])
             for c in brief.criteria
             if criterion_key(c) in saved
         }
-        return Assessment(states, rows[0]["signature"])
+        return Assessment(states, chosen["signature"])
 
     # ------------------------------------------------------------------ integrity
 
@@ -207,25 +215,25 @@ class Knowledge:
     # ------------------------------------------------------------------ reporting facts
 
     async def run_counts(self, run: RunState) -> RunCounts:
-        run_id = str(run.run_id)
         async with self.db.transaction() as session:
             documents = await session.scalar(
                 select(func.count()).where(
                     AcquisitionDocument.project_id == run.project_id,
-                    AcquisitionDocument.provenance["run_id"].astext == run_id,
+                    owned(AcquisitionDocument.provenance, run),
                 )
             )
             verified = await session.scalar(
                 select(func.count()).where(
                     Evidence.project_id == run.project_id,
                     Evidence.verification_status == "verified",
-                    Evidence.provenance["run_id"].astext == run_id,
+                    owned(Evidence.provenance, run),
                 )
             )
             languages = await session.scalars(
                 select(AgentExecution.output["language"].astext).where(
                     AgentExecution.project_id == run.project_id,
                     AgentExecution.run_id == run.run_id,
+                    *([owned(AgentExecution.output, run)] if run.investigation else []),
                     AgentExecution.agent == "search",
                     AgentExecution.status == "completed",
                 )

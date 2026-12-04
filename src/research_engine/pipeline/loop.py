@@ -44,7 +44,7 @@ from research_engine.pipeline.outcome import (
     to_json,
 )
 from research_engine.pipeline.plan import plan
-from research_engine.pipeline.repository import Repository
+from research_engine.pipeline.repository import Repository, Scope
 from research_engine.pipeline.retain import retain
 from research_engine.pipeline.stage import Stage
 from research_engine.pipeline.verify import verify
@@ -70,18 +70,26 @@ class Deps:
     prompts: Mapping[Role, str] = field(default_factory=load_prompts)
 
 
-async def run(brief: Brief, deps: Deps, *, run_id: uuid.UUID | None = None) -> RunOutcome:
+async def run(
+    brief: Brief,
+    deps: Deps,
+    *,
+    run_id: uuid.UUID | None = None,
+    scope: Scope | None = None,
+) -> RunOutcome:
     """Run or resume one factual investigation.
 
     - ``run_id=None`` starts a new run from the project's admissible knowledge.
     - An existing ``run_id`` resumes it; the brief fingerprint (including the mode)
       must match, otherwise ``ConfigError``. A finished run returns its stored
       outcome without any dispatch.
+    - A ``scope`` runs one attempt of a strategic task inside the strategic run; the
+      same scope resumes it (``Repository`` explains where its state is kept).
     - The research outcome is persisted before the writer runs; the report is written
       from the reloaded corpus. Only an integrity failure sets a review reason.
     """
     repo = Repository(deps.db)
-    state = await repo.open(brief, run_id)
+    state = await repo.open(brief, run_id, scope=scope)
     if state.outcome is not None:
         return from_json(state.outcome)
     ledger = Ledger(brief.limits, totals=state.totals, active_seconds=state.active_seconds)

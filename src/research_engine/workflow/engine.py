@@ -48,6 +48,8 @@ from research_engine.db.models import (
     UsageRecord,
 )
 from research_engine.db.session import Database
+from research_engine.pipeline.errors import ConfigError
+from research_engine.pipeline.repository import Scope
 from research_engine.project_config import ProjectResearchConfig
 from research_engine.providers.base import AgentProvider, T
 from research_engine.providers.diagnostics import (
@@ -88,6 +90,15 @@ from research_engine.services.retrieval import SafeRetriever, extract_text
 from research_engine.services.runtime import ActiveRunClock, active_elapsed, assert_runtime_ready
 from research_engine.services.strategy import apply_plan
 from research_engine.services.tasks import TaskRepository, transition, valid_actions
+from research_engine.workflow.investigation import (
+    Investigations,
+    PortFactory,
+    TaskOutcome,
+    brief_record,
+    live_ports,
+    settle_investigation,
+    task_brief,
+)
 
 logger = structlog.get_logger()
 
@@ -118,6 +129,9 @@ class Engine:
             DocumentStore(settings.artifact_dir),
         )
         self.reports = DocumentationService(database, settings.artifact_dir, config.documentation)
+        self.investigations = Investigations(database, self.documents, self.artifacts)
+        # Model, search and fetch boundaries for task investigations; tests replace it.
+        self.investigation_ports: PortFactory = live_ports(config)
         self.clocks: dict[uuid.UUID, ActiveRunClock] = {}
         from research_engine.services.search import TavilySearchClient
 
@@ -2973,32 +2987,34 @@ class Engine:
         return {"route": "gate"}
 
     async def _task(self, project_id: uuid.UUID, run_id: uuid.UUID, task_id: uuid.UUID) -> None:
-        from research_engine.services.acquisition import EvidenceAcquisition
-
+        """Run one task attempt as a pipeline investigation (``workflow.investigation``)."""
         async with self.db.transaction() as session:
             task = await TaskRepository(session, project_id).get(task_id)
             if task.status != "running":
                 return
-            project = await session.get(ResearchProject, project_id)
             run = await session.get(ResearchRun, run_id)
-            assert project and run
+            assert run
             pc = ProjectResearchConfig.model_validate(run.provenance.get("project_config", {}))
-            brief = {
-                "question": task.text,
-                "completion_criteria": task.completion_criteria,
-                "evidence_requirements": task.provenance.get("evidence_requirements", []),
-                "methodology": pc.methodology.model_dump(),
-                "evidence_policy": pc.evidence_policy.model_dump(),
-                "agent_instructions": pc.agent_instructions.get("researcher", ""),
-                "background_status": "Imported documents are unverified background",
-                "expected_contribution": task.provenance.get("expected_contribution", ""),
-            }
-            documents = project.settings.get("document_ids", [])
-            task.provenance = {**task.provenance, "effective_research_brief": brief}
+            reservation = Decimal(str(task.provenance.get("reservation", task.estimated_cost)))
             attempt = task.attempt_count
+            failure: ConfigError | None = None
+            try:
+                brief, profiles = task_brief(self.config, pc, task, reservation)
+                task.provenance = {
+                    **task.provenance,
+                    "effective_research_brief": brief_record(brief),
+                }
+            except ConfigError as error:
+                failure = error
         try:
-            outcome = await EvidenceAcquisition(self, project_id, run_id, task_id).run(
-                brief, documents, pc
+            if failure is not None:
+                raise failure
+            outcome = await self.investigations.run(
+                brief,
+                profiles,
+                self.investigation_ports(brief, profiles),
+                Scope(run_id, task_id, attempt),
+                self.config.accounting.search_usd_per_credit,
             )
             await self._research_result(project_id, run_id, task_id, attempt, outcome)
         except Exception as exc:
@@ -3017,8 +3033,7 @@ class Engine:
                         "message": str(exc),
                     },
                 }
-                if not isinstance(exc, UncertainOperation):
-                    await self._settle(session, project_id, run_id, task, attempt)
+                await settle_investigation(session, project_id, run_id, task, attempt)
                 await self._request_review(
                     session,
                     project_id,
@@ -3048,7 +3063,7 @@ class Engine:
         run_id: uuid.UUID,
         task_id: uuid.UUID,
         attempt: int,
-        outcome: Any,
+        outcome: TaskOutcome,
     ) -> None:
         async with self.db.transaction() as session:
             repo = TaskRepository(session, project_id)
@@ -3061,7 +3076,7 @@ class Engine:
                     .where(Claim.task_id == task_id, Claim.project_id == project_id)
                 )
             )
-            critique = outcome.result.diagnostics.get("factual_critique") or {}
+            critique: dict[str, Any] = {}  # The pipeline has no separate critique stage.
             # A contradiction exists only where originals verify both stances.
             for claim_id in {e.claim_id for e in evidence}:
                 related = [
@@ -3114,7 +3129,7 @@ class Engine:
                 if outcome.complete
                 else "Research partial: " + "; ".join(outcome.coverage.get("gaps", []))[:1500]
             )
-            await self._settle(session, project_id, run_id, task, attempt, outcome.result)
+            await settle_investigation(session, project_id, run_id, task, attempt)
             await enqueue_documentation(
                 session,
                 project_id,
