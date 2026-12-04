@@ -93,3 +93,46 @@ Operational:
 | Alignment requirements and limitations | Mostly met: 2018 territorial change, units, PAI reference period |
 | Coherent, traceable report with no causal claims | Partial: no causal claims, but internal labels leak and one overlap figure is inconsistent |
 
+### Financing (run `1d29522a`, $0.734984)
+
+Report: `reports/financing-report.md`. Dossier with reconciliation, coverage, execution history and evidence inventory: `reports/financing-dossier.md`.
+
+**Substantive: not met** (largely permission-blocked, plus one matching defect)
+
+| Item | Score | Basis |
+|---|---|---|
+| Multiple providers and named products | Partial / permission-blocked | MFB Agrár Forgóeszköz Hitelprogram 2025, MFB Élelmiszeripari Forgóeszköz Hitelprogram 2025, Agrár Széchenyi Kártya measures (named in legislation). MFB, KAVOSZ, AVHGA, OTP, MBH, Raiffeisen, Erste and UniCredit pages were all refused |
+| Distinguish banks, public institutions, operators, guarantors, subsidy administrators | Partial | Interest subsidy, grant, state guarantee and tied aid distinguished; institutions' roles not classified |
+| Working capital and seasonal products | Partial | MFB working-capital programmes and their interest support; drought and frost loan subsidies listed |
+| Machinery, equipment and leasing | Partial | Leasing-fee support under 114/2008. (IX. 5.) FVM rendelet listed; no product terms |
+| Land acquisition and investment | Partial / permission-blocked | Investment support (up to HUF 250 million) and the historical 2001 scheme; no land-purchase product (MFB NHP Földhitel and MBH termőföldvásárlási hitel refused) |
+| Amounts, rates, fees, maturities | Partial | Subsidy percentages, HUF 1 million per animal, HUF 250 million cap, 20-year term; no interest rates or fees |
+| Collateral, guarantees, repayment | Partial | 2020 crisis guarantee (up to 90%, six years); no-fee state guarantee under the 2001 decree; no collateral terms |
+| Eligibility, restrictions, application requirements | Partial | Dairy-animal basis, TEÁOR’25 10.51, 25% own funds, loan-commitment certificate (historical) |
+| Commercial vs subsidised vs guarantee | Partial | Distinguished as mechanisms; no commercial product established |
+| Publication, effective dates, current availability | Partial | Decree identifiers and dates; current availability not established |
+| Advertised terms vs actual approvals and disbursements | Missing | Not addressed except the historical disbursement condition |
+
+**Reporting: partial**
+
+| Item | Score | Basis |
+|---|---|---|
+| Product-by-product comparison | Missing | A list of findings, not a comparison |
+| Hungarian names and original links | Partial | Hungarian names appear in the criteria; findings translate them; sources are issue-level Magyar Közlöny links with weak titles |
+| Statements supported by verified evidence | Satisfied | Every finding cited; 0 statements rejected |
+| Current, historical and unconfirmed distinguished | Partial | The 2001 scheme is marked historical; the 2020 guarantee is not; current status of the 2025 programmes is unestablished but not flagged per product |
+| Missing information and permission limits explicit | Partial | Missing terms stated; permission limits appear only in "Sources not used", with the same reason for every refusal |
+| No duplicates, inconsistencies or label leakage | Partial | No duplicates. Criterion 6 leaks the labels ("the supplied references identify only evidence labels"). The criteria cite Eximbank tied aid, 50% concessionality and a 20-year term that the findings omit |
+| No feasibility or recommendations | Satisfied | None |
+
+**Operational: met, with one weakness**
+
+| Item | Score | Basis |
+|---|---|---|
+| No manual intervention | Satisfied | One unattended run |
+| Discovery in Hungarian and English | Satisfied | 15 Hungarian and 9 English searches |
+| Respects permissions and limits | Satisfied | $0.73 of $2, 4 rounds, 24 searches; no refused page fetched. Over-restrictive because of the `www.` defect |
+| Outcome persisted, useful report | Satisfied | Partial narrative persisted and delivered |
+| Dispatches and expenditure reconciled | Satisfied | 80 dispatches, 80 settled; ledger $0.734984 equals usage rows; $0 unknown |
+| Accurate, actionable stop reason | Partial | `max_rounds` is accurate, but the report does not say that most candidate sources were refused by policy, which was the binding limit |
+

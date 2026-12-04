@@ -434,4 +434,15 @@ Before each run, the reviewer writes a short rubric of the facts a competent ans
 - **Process correction (the reviewer's direction):**
   - Fixing and restarting between attempts repeated the old pattern. From here on: one live attempt at a time, no code change while it runs, fixes made offline with tests, and approval before the next paid run.
   - After attempt 4, the stopping rule was made action-driven (§5.3). The "zero results" scenario now expects one assessment and a stop only when no new search remains. A new scenario covers adapting discovery before any evidence exists.
+- **Financing run** (run `1d29522a`, one unattended run, $0.734984 of $2):
+  - Stopped at max rounds after 24 searches (15 Hungarian, 9 English), 18 documents and 132 verified links. All 80 dispatches settled and reconciled.
+  - **Operational:** met. **Reporting:** partial. **Substantive:** not met.
+  - The engine found the MFB 2025 working-capital programmes, Agrár Széchenyi Kártya measures and guarantee schemes through Magyar Közlöny and Commission sources. It found no commercial product: the provider sites (MFB, KAVOSZ, AVHGA, the banks) are outside the reviewed permissions.
+  - Item-by-item scores are in `docs/acceptance/phase5-rubrics.md`.
+- **Defects found in the finished runs** (not fixed; awaiting approval):
+  1. **`www.` rule mismatch:** the policy strips `www.` from the URL host but not from rule domains, so the reviewed `www.mnb.hu` rule never matches. This made at least one MNB press release, under a permitted path, wrongly refused.
+  2. **One refusal reason for everything:** a path outside a reviewed rule and an unreviewed host both read "outside the source policy", so the report cannot state its permission limits accurately.
+  3. **Internal labels leak:** the assessor's criterion answers repeat internal evidence labels ("E21/E31") or talk about "labels". Those answers go into the report verbatim.
+  4. **Criteria and findings disagree:** the criteria answers come from the assessor and the findings from the writer, so they can disagree (M3's overlap years; financing's Eximbank and 20-year-term details).
+  5. **Stop reason not actionable:** when most candidates are refused by policy, the report does not say that policy, not rounds, was the binding limit.
 
