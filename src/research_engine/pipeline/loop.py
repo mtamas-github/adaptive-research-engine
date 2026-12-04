@@ -1,4 +1,4 @@
-"""The research loop (plan §3.2). Stub until phase 3."""
+"""The research loop (plan §4.4). Stub until phase 3."""
 
 from __future__ import annotations
 
@@ -26,8 +26,14 @@ class Deps:
 
 
 async def run(brief: Brief, deps: Deps, *, run_id: uuid.UUID | None = None) -> RunOutcome:
-    """Run or resume one factual investigation. Passing an existing ``run_id`` resumes it.
+    """Run or resume one factual investigation.
 
-    ``brief.limits.max_rounds == 0`` writes a report from retained knowledge only.
+    - ``run_id=None`` starts a new run from the project's admissible knowledge.
+    - An existing ``run_id`` resumes it; the brief fingerprint (including the mode)
+      must match, otherwise ``ConfigError``. A finished run returns its stored
+      outcome without any dispatch.
+    - ``brief.mode`` decides which actions are permitted (``Mode.permits``).
+    - The outcome is persisted before the writer runs; the report is written from
+      the reloaded corpus. Only ``IntegrityViolation`` opens a review.
     """
     raise NotImplementedError("Pipeline loop is implemented in phase 3")

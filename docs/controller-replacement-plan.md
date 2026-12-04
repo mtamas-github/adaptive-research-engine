@@ -1,302 +1,333 @@
 # Controller replacement plan
 
-**Status:** Draft for decision | **Date:** 4 December 2026 | **Baseline:** `dd573eb`
-**Scope:** Factual research mode (spec F01, F03–F08, F10). Strategic planning (F02 broad mode, F09 strategic) is deferred and untouched.
-
-This plan replaces the parts of the engine where failures start: the research loop, the shared operation wrapper and coverage assessment. It keeps the parts that have worked in live runs. It is a plan only. No code has been changed.
+**Status:** Revised for review before phase 1 | **Date:** 4 December 2026 | **Baseline:** tag `pre-replacement` (`dd573eb`)
+**Scope:** Factual research only. Strategic planning stays frozen. The existing engine, schema and historical records stay untouched until the replacement passes acceptance.
 
 ---
 
-## 1. Why replace instead of patch
+## 1. The goal
 
-Evidence from the review of `dd573eb`:
+Turn a research question and its criteria into a **useful, evidence-backed report**, unattended, within a known budget.
 
-| Problem | Where | Consequence |
-|---|---|---|
-| Almost every exception subclasses `ValueError` (budget, provenance, provider, context, URL safety, validation), plus 333 bare `raise ValueError` | `services/budgets.py`, `providers/diagnostics.py`, `providers/openai.py`, `services/document_text.py`, `services/retrieval.py` | A handler for one error catches the others: E14, R01, M09. `engine.py:1166` still turns *any* `ValueError` raised in a validator into a paid correction call |
-| One 896-line method does caching, recovery, reference packing, budget admission, deadline and writer/coverage reserves, and role-specific correction trimming | `Engine.operation`, `workflow/engine.py:602` | A fix for one stage changes the path used by every other stage |
-| A ~770-line loop driven by a 16-key untyped `state` dict and ~20 stop-reason strings that overwrite each other | `EvidenceAcquisition.run`, `services/acquisition.py:1385` | Paths nobody has traced. R09 is one of them |
-| Budget guards are raised inside provider adapters through a callback | `persist_dispatch`, `engine.py:961` | Every adapter has to know every guard type |
-| Every outcome ends in `review / human_review_required` | `_research_result`, `_task` | Success, partial and crash look the same from outside |
-| Tests replace the functions whose interaction fails (84 monkeypatches; `assess_questions`, `extract` and `verify` each replaced in 7+ tests) | `tests/` | Green suite, failing live runs |
+Everything in this plan serves that sentence. A component that does not help find evidence, check it, decide what to do next or write the report does not belong in the factual path.
 
-**R09, diagnosed.** The financing run made 6 coverage calls, 0 searches and 0 fetches. The initial assessment was capped at one request (`max_requests=1`), so it assessed only `req-1`. That call returned no follow-up queries. The loop only searches on model-proposed queries, so it exited with `no_new_question_directed_work`. The closing reassessment of `req-2` to `req-6` then produced 4 valid hu/en queries, but the loop had already ended and nothing used them.
+### What success means
 
-Each past fix was locally correct. The structure is what keeps producing new failures.
+A run is judged on three separate dimensions (§9):
 
----
+| Dimension | Question |
+|---|---|
+| Operational | Did it stop correctly, account for every dispatch and deliver a report without manual help? |
+| Substantive | Did it establish useful, relevant facts that materially answer the question? |
+| Reporting | Does the report state those facts accurately and coherently, with traceable evidence, qualifications and genuine gaps? |
 
-## 2. Design principles (hard rules, checked in review and CI)
-
-1. **One loop, typed state.** The controller holds a frozen dataclass state, not `dict[str, Any]`. Stop reasons are one `Enum`.
-2. **Searching never depends on the model volunteering queries.** Required languages and unresolved criteria always produce queries deterministically.
-3. **The call wrapper knows nothing about roles.** No `if role == ...` in it.
-4. **Typed error hierarchy outside `ValueError`.** `except Exception` appears only at the single top-level run boundary. `except ValueError` is banned in the pipeline package.
-5. **Validators return results, they don't raise for bad items.** `validate(output) -> (accepted, rejected)`. Raising is reserved for integrity violations.
-6. **Admission happens before dispatch, outside adapters.** Adapters make one physical call and return or raise `ProviderError`.
-7. **A report is always attempted once research stops**, unless an integrity violation affects the corpus.
-8. **Human review only with an explicit reason** (an integrity violation or a configured approval gate), never by default.
-9. **Size limits.** No function over 80 lines; the new package stays at or under 3,500 lines.
-10. **Tests fake only the external boundary** (model, search, HTTP fetch). Monkeypatching anything in the pipeline package fails CI.
+An honest no-evidence report shows graceful failure. It never passes substantive acceptance. Structural validation alone never establishes research quality.
 
 ---
 
-## 3. Target architecture
+## 2. Why replace
 
-New package `src/research_engine/pipeline/`. The existing package stays in place until live acceptance (phase 5).
+The individual parts mostly work (retrieval, permissions, passage storage, extraction, verification, statement validation). Live runs failed because of how they were wired together:
+
+| Cause | Consequence |
+|---|---|
+| Nearly every error type subclasses `ValueError` | Handlers catch the wrong failures (E14, R01, M09) |
+| `Engine.operation` is 896 lines with stage-specific branches | A fix for one stage breaks another |
+| `EvidenceAcquisition.run` is ~770 lines over a 16-key dict and ~20 stop strings | Untraceable paths, such as R09 |
+| Budget guards raised inside provider adapters | Each adapter must know every guard type |
+| Every outcome ends in `review / human_review_required` | Success, partial and crash look identical |
+| Tests patch the functions whose interaction fails | Green suite, failing live runs |
+
+**R09 diagnosed:** the financing run assessed one of six criteria first, that call proposed no queries, and the loop stopped before any search. The other five criteria were assessed afterwards and produced four good queries that were thrown away.
+
+---
+
+## 3. Simplifying rules
+
+1. **The database is the work queue.** Pending work (unprocessed passages, unverified links) is read from persisted rows, not tracked in loop state. Loop state is only: round number, carried queries, latest assessment.
+2. **One loop, fixed action order.** No action planner, no frontiers, no priority queues.
+3. **Searching never depends on the model offering queries.** Required languages always produce queries.
+4. **Persist, then reload, then report.** The report is written from the database, never from an in-memory corpus.
+5. **The caller knows nothing about stages.** No `if role == ...`, no trimming, no deadlines inside it.
+6. **Typed errors outside `ValueError`.** `except Exception` only at the top-level boundary.
+7. **Global ceilings, no per-stage budgets.** A protected report reserve is the only partition.
+8. **Tests fake only model, search and fetch.** Patching pipeline internals fails CI.
+9. **Size targets:** about 3,500 lines for the pipeline, about 12,000 for the application after removal, functions around 80 lines. They are targets for simplicity, not reasons to add abstractions.
+
+---
+
+## 4. The workflow
+
+### 4.1 Execution modes
+
+The mode is part of the brief and its fingerprint, so a resume cannot change it.
+
+| Action | Full research | Retained-only | Synthesis-only |
+|---|---|---|---|
+| Plan discovery | ✓ | | |
+| Search | ✓ | | |
+| Fetch | ✓ | | |
+| Extract | ✓ | ✓ | |
+| Verify | ✓ | ✓ | |
+| Assess | ✓ | ✓ | |
+| Write | ✓ | ✓ | ✓ |
+
+Lifecycle is separate from mode. A run is **new** (no `run_id`) or **resumed** (existing `run_id`, same fingerprint). A new run in a project that already has knowledge starts from that knowledge and does not repeat its earlier queries. Resuming a finished run returns its stored outcome with no dispatch.
+
+Synthesis-only never reassesses. If the latest assessment does not match the current corpus, the affected criteria are reported as stale.
+
+### 4.2 One round
 
 ```text
-pipeline/
-  errors.py      typed hierarchy (~60 lines)
-  outcome.py     RunOutcome, StopReason (~80)
-  ledger.py      USD + active-time admission, report reserve, dispatch receipts (~250)
-  caller.py      generic model call: admit → dispatch → receipt → parse → validate → ≤1 correction (~250)
-  policy.py      source permission checks, moved from EvidenceAcquisition.source_policy/_domain_can_process (~250)
-  repository.py  typed reads/writes on the existing tables (~400)
-  stages/
-    plan.py      criteria → queries, with deterministic guarantee (~200)
-    search.py    run queries, record receipts, balanced result selection (~200)
-    fetch.py     SafeRetriever + policy + save_document (~200)
-    extract.py   passage groups → claims, request-local refs (~350)
-    verify.py    grouped link verdicts (~250)
-    assess.py    ONE call per round for all criteria (~300)
-    write.py     narrative by criterion/subject, statement validation, fallback (~450)
-  loop.py        the controller (~200)
+1. Process retained work   extract unprocessed passages relevant to unresolved criteria;
+                           verify every pending link
+2. Acquire (full only)     queries = carried queries + required-language queries, minus already run;
+                           search → fetch permitted results → record denials → process as in step 1
+3. Assess                  only if step 1 or 2 added knowledge
+4. Save round              round number, assessment, next queries
 ```
 
-### 3.1 Error hierarchy
+Re-reading passages that were already processed is never an action.
+
+### 4.3 When to stop
+
+| Stop reason | Condition |
+|---|---|
+| `ANSWERED` | Every criterion answered and methodology obligations met |
+| `NO_USEFUL_ACTION` | A round did nothing: no pending work, no new query to run |
+| `MAX_ROUNDS` | Round ceiling reached |
+| `RESOURCE_LIMIT` | Admission refused (USD, time or a count ceiling) |
+| `PROVIDER_UNAVAILABLE` | Model or search still failing after transport retries |
+| `INTEGRITY_FAILURE` | Hash, provenance or permission breach; affected material quarantined |
+| `REPORT_ONLY` | Synthesis-only mode |
+
+A round that ran searches but found nothing new skips assessment. The next round has no new queries left, so the run stops with `NO_USEFUL_ACTION`. That keeps fruitless rounds bounded without a separate progress tracker.
+
+### 4.4 Controller
 
 ```python
-class EngineError(Exception): ...
-class ResourceLimit(EngineError): ...            # stop research, still write the report
-class BudgetLimit(ResourceLimit): ...
-class TimeLimit(ResourceLimit): ...
-class ProviderUnavailable(EngineError): ...      # transport retries done; stage degrades
-class ModelOutputInvalid(EngineError): ...       # whole response unusable after correction
-class IntegrityViolation(EngineError): ...       # provenance/hash/permission breach: fail closed for affected material
-class ConfigError(EngineError): ...              # before any dispatch
-```
+async def run(brief: Brief, deps: Deps, *, run_id: UUID | None = None) -> RunOutcome:
+    run = await repo.open(brief, run_id)          # resume needs the same fingerprint, else ConfigError
+    if run.finished:
+        return run.outcome                        # idempotent, no dispatch
+    caller = Caller(deps.model, Ledger.restore(brief.limits, run), repo, run)
 
-Source-level permission denials and unsafe URLs are **recorded outcomes** (`FetchResult.denied`), not exceptions.
+    stop = await research(brief, run, caller, deps)
 
-### 3.2 The loop
+    assessment = await repo.latest_assessment(run)   # last trustworthy, possibly stale-marked
+    await repo.save_outcome(run, stop, assessment)   # persisted before the writer runs
+    corpus = await repo.load_admissible(brief)       # reloaded, never in-memory
+    report = await write(brief, corpus, assessment, caller)
+    return await repo.finish(run, report)
 
-```python
-async def run(brief: Brief, deps: Deps) -> RunOutcome:
-    corpus = await deps.repo.load_admissible(brief)        # reuse earlier knowledge
-    queries = await plan(brief, corpus, deps)              # always ≥1 per required language × unresolved criterion group
-    assessment = Assessment.empty(brief)
-    stop = StopReason.MAX_ROUNDS
+
+async def research(brief, run, caller, deps) -> StopReason:
+    if brief.mode is Mode.SYNTHESIS_ONLY:
+        return StopReason.REPORT_ONLY
     try:
-        for round_no in range(1, brief.limits.max_rounds + 1):
-            queries = dedupe(queries, corpus.attempted_queries)
-            if not queries:
-                stop = StopReason.NO_USEFUL_ACTION
-                break
-            results = await search(queries, deps)
-            docs = await fetch(select_balanced(results, brief), deps)
-            claims = await extract(corpus.unprocessed(docs), brief, deps)
-            await verify(claims, deps)
-            corpus = await deps.repo.load_admissible(brief)
-            assessment = await assess(brief, corpus, deps)  # one call, all criteria
-            await deps.repo.save_round(round_no, queries, assessment)
-            if assessment.all_answered:
-                stop = StopReason.ANSWERED
-                break
-            queries = assessment.next_queries + required_language_gaps(brief, corpus)
-    except ResourceLimit as limit:
-        stop = StopReason.RESOURCE_LIMIT
+        queries = run.carried_queries
+        if brief.mode is Mode.FULL and run.round == 0:
+            queries = await plan(brief, caller)                      # inside the failure boundary
+        for round_no in range(run.round + 1, brief.limits.max_rounds + 1):
+            acted, learned = await process_retained(brief, caller)
+            if brief.mode is Mode.FULL:
+                queries = await repo.unattempted(brief, queries + required_language_queries(brief))
+                if queries:
+                    await acquire(queries, brief, deps, caller.ledger)
+                    _, more = await process_retained(brief, caller)
+                    acted, learned = True, learned or more
+            if not acted:
+                return StopReason.NO_USEFUL_ACTION
+            if learned:
+                assessment = await assess(brief, caller)
+                queries = assessment.next_queries if brief.mode is Mode.FULL else []
+                await repo.save_round(run, round_no, assessment, queries)
+                if assessment.complete:
+                    return StopReason.ANSWERED
+            else:
+                queries = []
+                await repo.save_round(run, round_no, None, queries)
+        return StopReason.MAX_ROUNDS
+    except ResourceLimit:
+        return StopReason.RESOURCE_LIMIT
     except ProviderUnavailable:
-        stop = StopReason.PROVIDER_UNAVAILABLE
-    report = await write(brief, corpus, assessment, deps)    # uses the protected report reserve
-    return await deps.repo.finish(brief, stop, assessment, report)
+        return StopReason.PROVIDER_UNAVAILABLE
+    except IntegrityViolation as breach:
+        await repo.quarantine(breach.affected)
+        return StopReason.INTEGRITY_FAILURE
 ```
 
-`IntegrityViolation` is not caught here. It propagates to the run boundary, which records it, isolates the affected material and opens a review with that reason.
+`write` never raises an engine error. It degrades in this order: narrative, partial narrative, cited fallback, no-evidence report. A no-evidence report needs no model call. Only `INTEGRITY_FAILURE` opens a human review.
 
-A retained-only continuation and a synthesis-only run are **the same function** with `max_rounds=0`. No separate recovery path.
+---
 
-### 3.3 Caller (replaces `Engine.operation`)
+## 5. Component contracts
 
-```text
-call(role, request, schema, validate):
-  key = hash(role, model, request)
-  if completed receipt for key: return stored result        # idempotent resume
-  ledger.admit(packed request, profile)                      # raises BudgetLimit/TimeLimit before dispatch
-  for transport attempt in 1..profile.retries+1:
-      receipt = append dispatch row (started)
-      raw = adapter.call(...)  # one physical call; ProviderError on failure
-      receipt.settle(usage)    # unknown usage → conservative exposure, never zero
-      break on success; retry only 408/429/5xx/timeout
-  parsed = schema.parse(raw)   # parse failure → one correction call with the error message
-  accepted, rejected = validate(parsed)
-  if nothing accepted and rejected: one correction call listing only the rejected items
-  store result + rejected items; return CallResult(accepted, rejected, receipts)
-```
-
-Reference packing (request-local `E1`/`P1` labels) is done by each **stage** before calling. The caller doesn't know about it. Request-local labels apply to every stage, including the writer and verifier.
-
-### 3.4 Ledger (replaces stage budgets + exposure/contingency machinery)
-
-- Two hard limits per run: **USD** and **active seconds**, plus `max_rounds`.
-- A fixed **report reserve**, taken from both limits at start (default 25% of USD and the writer timeout × expected writer calls). Research admission can't spend it.
-- One append-only `dispatches` history (keep the existing `AgentExecution` + `UsageRecord` tables): started, settled, unknown.
-- Optional per-stage caps are dropped from the default profile. Per-stage spending is *reported*, not gated.
-
-### 3.5 Assessment (replaces the coverage subsystem)
-
-- One model call per round covering all criteria. The input is compact verified evidence grouped by criterion, with request-local refs.
-- Output per criterion: `answered | partial | unanswered`, answer text, evidence refs, material gaps, up to 3 next queries.
-- Deterministic checks after the call: refs exist, `disconfirmation_examined` is forced false when no original text was supplied, and combined completion is derived from the components.
-- No initial/progress/final phases, no reuse signatures, no correction reserves. With 4 rounds this is ≤4 calls, against 48 in both M3 runs.
-
-### 3.6 Writer
-
-- Input: the whole admissible corpus, grouped **by criterion, then subject**, not by acquisition batch. If it's too large, split by criterion. Each group sees the claims already stated in earlier groups, so it doesn't repeat them.
-- Keep the existing `validate_statement` / `bind_narrative` rules: invalid statements are dropped individually and recorded.
-- Admission sizes the output allowance to fit the report reserve automatically (no per-run token proposal).
-- Fallback: a deterministic cited rendering of verified claims per criterion, labelled as fallback.
-- Zero evidence: an honest "no admissible evidence" report listing queries tried, denials and next prerequisites.
-
-### 3.7 Outcome
+### 5.1 Caller (replaces `Engine.operation`)
 
 ```python
-@dataclass(frozen=True)
-class RunOutcome:
-    stop: StopReason                  # ANSWERED | NO_USEFUL_ACTION | MAX_ROUNDS | RESOURCE_LIMIT | PROVIDER_UNAVAILABLE | INTEGRITY_FAILURE
-    criteria: dict[str, CriterionState]
-    report: ReportKind                # NARRATIVE | PARTIAL_NARRATIVE | FALLBACK | NO_EVIDENCE | NONE
-    searches: int; fetches: int; documents: int; verified_links: int
-    spend_usd: Decimal; unknown_exposure: Decimal
-    review_reason: str | None         # only for integrity/approval gates
+async def call(role: Role, request: Request, schema: type[S], validate: Validator[S]) -> CallResult[S]
 ```
 
-The CLI prints it as one block: what stopped, why, what was found, what it cost, where the report is.
+- **Identity:** project-scoped hash of role, effective model settings (model, temperature, reasoning effort, max output tokens), prompt hash, schema hash, source-policy hash and the canonical request including its reference bindings. A completed identity returns its stored result with no dispatch, in any run of the project.
+- **Every physical attempt is admitted first:** the first try, each transport retry and the correction.
+- **Retries:** only `ProviderError.retryable` (429, 503, timeouts), up to `profile.retries`, each a separate dispatch row. Then `ProviderUnavailable`.
+- **One correction** when the output does not parse, or parses with zero accepted and some rejected items. Partial acceptance is kept without correction. Still unusable: `ModelOutputInvalid`.
+- **Interrupted dispatch** (started, no receipt): charged at its admission bound, never free. It is dispatched again only if that charge plus the new bound pass admission; otherwise `RESOURCE_LIMIT`.
+- **Not in the caller:** role branches, context trimming, deadline reserves, reference packing (stages pack and pass bindings), catching `ValueError`.
+- A request over the profile's context size is a stage bug: `ConfigError`.
+
+### 5.2 Ledger (replaces stage budgets, reservations, exposure and contingency layers)
+
+- **Global ceilings:** USD, active seconds, model dispatches, searches, fetches. Rounds are counted by the loop. Context and document sizes are input validation in profiles and retrieval, not ledger state.
+- **Report reserve:** a fraction of USD and time plus a number of model dispatches. Research admission cannot use it; report admission can use the whole ceiling.
+- **Admission:** `spent + charged exposure + bound ≤ allowance` for each ceiling. Bound = conservative input estimate from UTF-8 bytes plus `max_output_tokens`, at profile prices.
+- **Settlement:** append-only dispatch rows, idempotent by dispatch ID. Unknown usage is charged at the bound.
+- **Active time:** measured only while the run executes, so time between crash and resume is not counted.
+
+### 5.3 Assessment
+
+- **One logical assessment per round** covering all criteria. It may use several dispatches.
+- **Evidence selection is one pure function:** per criterion, all opposing evidence, then supporting evidence spread across distinct documents up to a cap, plus open gaps and qualifications.
+- **Too large:** split criteria into groups, one dispatch each. A criterion that cannot fit alone is not sent; it keeps its previous state marked stale and the packing failure is recorded.
+- **Missing criteria in a response:** one correction naming them; still missing, they keep their previous state marked stale. Criteria are never dropped.
+- **Deterministic after the call:** references exist; `disconfirmation_examined` is false when no original text was supplied; methodology obligations (required languages searched) and combined completion are derived in code.
+- **Progress** is a status change or new verified evidence from a new document. Extra citations or new wording are not progress.
+
+### 5.4 Writer
+
+- Writes from the reloaded corpus, grouped by criterion, then subject. Each group sees what earlier groups already stated, to avoid repetition.
+- Statements are validated individually; invalid ones are dropped and counted.
+- Opposing-only evidence can never support an affirmative statement.
+- A criterion group that cannot fit, or a writer that fails, falls back to the cited deterministic rendering for that material.
+
+### 5.5 Errors and outcome
+
+```text
+EngineError
+├── ConfigError            invalid brief, mode change on resume, oversized request
+├── ResourceLimit          BudgetLimit, TimeLimit, CountLimit
+├── ProviderError          one failed physical call (adapters raise it)
+├── ProviderUnavailable    retries exhausted
+├── ModelOutputInvalid     unusable after the correction
+└── IntegrityViolation     fail closed for affected material
+```
+
+`RunOutcome` carries: mode, stop reason, per-criterion state (with stale flag), report kind and text, counts (rounds, searches, fetches, documents, verified links, dispatches, rejected statements), pending work left (unprocessed passages, unverified links), spend, charged exposure, and a review reason only for integrity failures. The CLI prints it as one block.
 
 ---
 
-## 4. Keep / adapt / drop
+## 6. What is removed and what is kept
 
-| Component | Decision | Notes |
-|---|---|---|
-| `services/retrieval.py` (`SafeRetriever`, `canonical_url`) | Keep | URL/DNS/redirect safety; change `UnsafeURL` to a recorded outcome |
-| `services/acquisition_store.py` (`document_text`, `segments`, `save_document`) | Keep | |
-| Redirect-chain receipt validation (R04 fix) | Keep | Move into `policy.py` |
-| `services/search.py` `TavilySearchClient` | Adapt | Remove the broad `except (…ValueError…)`; raise `ProviderUnavailable` |
-| `providers/openai.py` `StructuredProvider`, `providers/usage.py` | Keep | One physical attempt; error type → `ProviderUnavailable` |
-| `agents/evidence.py`, `agents/answers.py` schemas, `pack_references`, `resolve_references` | Keep | Apply to all stages |
-| Extraction/verification rules in `services/evidence.py` | Adapt | Logic kept; glue rewritten. It currently reaches into the controller through `c: Any` (116 `c.*` uses) |
-| `validate_statement`, `bind_narrative` (`services/answers.py`) | Keep | Wrap as a validator returning accepted/rejected |
-| DB schema (`db/models.py`), migrations | Keep | No schema change needed for phase 1–4 |
-| Project config, source rules, fixtures | Keep | |
-| `Engine.operation`, `_operation_preflight`, observer callback | Drop | Replaced by `caller.py` + `ledger.py` |
-| `EvidenceAcquisition.run` / `restore`, `assess_questions` phases | Drop | Replaced by `loop.py`, `assess.py` |
-| `create_continuation`, `synthesize_only` | Drop | `max_rounds=0` run |
-| Stage budgets, exposure bounds, contingency, reconciliation layers | Drop from default path | Keep the read side for exporting old runs |
-| LangGraph for factual runs | Drop | Resume = per-round checkpoint row + idempotent call receipts. Keep LangGraph only if strategic mode is revived |
-| `strategy.py`, documentation services, `_strategic_*` | Freeze | Not imported by the new path |
-| `legacy/` | Remove from `main` | Kept under a tag |
-| Incident/benchmark execution profiles | Remove from `config/` | Kept as test fixtures where used |
-
----
-
-## 5. How each recorded defect is handled
-
-| Defect | Handling in the new design |
+| Removed from the factual path | Replaced by |
 |---|---|
-| E14, R01, M09 (wrong exception caught) | Structural: typed hierarchy, no `ValueError` catching (§3.1) |
-| R09 (no search on cold start; closing queries discarded) | Structural: deterministic query guarantee (§3.2); no separate closing assessment |
-| M04, M10, coverage at 48 calls | Structural: one assessment call per round (§3.5) |
-| M11, E15 (receipt loss, double counting) | Structural: append-only dispatch rows, idempotent keys (§3.3–3.4) |
-| R03, R05 (reserves consumed, writer over stage cap) | Structural: report reserve taken at start; writer sized to it (§3.4, §3.6) |
-| R08, M13 (report blocked by lifecycle/flags) | Structural: report always attempted; no lifecycle prerequisite (§3.2) |
-| M12, M07 (ID transcription) | Kept fix, extended to all stages |
-| E03, E04, R06 (exact quotes, sibling salvage) | Kept: passage-ID selection, accepted/rejected validators |
-| R04 (redirect identity) | Kept fix |
-| B02, B03 (verification semantics, combined criterion) | Kept: deterministic combined completion in `assess.py` |
-| M03, E13 (source balance, usable-source counting) | Kept rule in `select_balanced`; scenario test |
-| M08, R07 (repetitive cross-batch report) | Writer groups by criterion and passes forward already-stated claims; scenario test checks there are no duplicate statements |
-| R02 (false original-examination claims) | Kept deterministic override |
-| Permission scope (financing) | Not a code defect. The no-evidence/partial report states denials explicitly |
+| `Engine.operation`, `_operation_preflight`, observer callback | Caller + Ledger |
+| `EvidenceAcquisition.run` / `restore` and its dict state | One loop; database as queue |
+| Coverage phases, reuse signatures, correction reserves | One logical assessment per round |
+| `create_continuation`, `synthesize_only`, reviewed manifests, "settled at rest" prerequisite | Execution modes |
+| Stage budgets, reservations, exposure bounds, contingency | Global ceilings + report reserve |
+| LangGraph checkpoints and interrupts | Round rows + idempotent call identities |
+| Default human review after every run | Review only on integrity failure |
+| Incident and benchmark execution profiles | Test fixtures where needed |
+
+**Kept:** SafeRetriever and URL safety, source permission rules (moved behind `SourcePolicy`), redirect-chain validation (R04), document text and passage storage, request-local references, extraction and verification schemas and rules, statement validation, provider adapters (one physical call each), the database schema.
 
 ---
 
-## 6. Test strategy
+## 7. Defect coverage
 
-**Fakes only at the boundary.** `FakeModel` answers by role from a scripted list, `FakeSearch` returns fixture results, `FakeFetcher` serves local HTML/PDF fixtures. Tests run against a disposable Postgres (`ARE_TEST_DATABASE_URL`). A CI check fails on `monkeypatch.setattr` targeting `research_engine.pipeline`.
-
-**Scenario suite** (each one runs `loop.run` end to end and asserts the full `RunOutcome` plus report existence):
-
-1. Cold start, no evidence, model proposes no queries → searches still run in every required language (R09).
-2. Happy path, 2 criteria, answered in round 1 → narrative report.
-3. All search results denied by policy → `NO_USEFUL_ACTION` + no-evidence report listing the denials.
-4. Budget hits the limit during extraction → `RESOURCE_LIMIT`, report written from the reserve.
-5. Writer returns invalid JSON twice → fallback report.
-6. Writer returns 10 statements, 2 invalid → 8 kept, 2 recorded.
-7. Provider 429 then success → one retry, two dispatch rows, correct spend.
-8. Process killed after each stage, then resumed → no repeated completed dispatch, same final outcome.
-9. Search returns zero results every round → `NO_USEFUL_ACTION` after deduplication, honest report.
-10. Retained-only run (`max_rounds=0`) over an existing corpus → report, zero search/extract/verify calls.
-11. Integrity violation (passage hash mismatch) → affected material excluded, review opened with that reason.
-12. Opposing-only claim → never used as affirmative support (M09).
-
-**Replay fixtures.** Build offline cases from saved artifacts: the financing run (with the recorded empty-query `req-1` response) and the remediated M3 corpus for writer-only runs.
-
----
-
-## 7. Phases and gates
-
-| Phase | Work | Gate to proceed |
+| Defect | How the design handles it | Scenario |
 |---|---|---|
-| 0. Prep | Tag `pre-replacement`; remove `legacy/` from `main`; switch to small commits; write the scenario tests (failing) and the fakes | Scenarios written and reviewed against the spec |
-| 1. Foundations | `errors.py`, `outcome.py`, `ledger.py`, `caller.py`, `repository.py` | Unit tests for admission, idempotent resume, retry, correction, receipts |
-| 2. Stages | `policy`, `search`, `fetch`, `extract`, `verify` adapted from kept code | Stage tests with boundary fakes; no `c: Any` |
-| 3. Loop + assessment + writer | `plan`, `assess`, `write`, `loop`; new CLI command `research-engine research run` beside the old one | All 12 scenarios pass; financing replay searches hu+en |
-| 4. Offline acceptance | Replay M3 corpus through the writer; check accounting reconciles | Writer report has no duplicate statements; spend matches receipts |
-| 5. Live acceptance | Financing question and a fresh M3, **unattended**, $2 cap each | Criteria in §8 met on both |
-| 6. Removal | Delete old controller, operation wrapper, coverage subsystem and their tests | Suite green; production code under ~12k lines |
-
-Phases 1 and 2 can run in parallel once `errors.py` and the `caller` interface are fixed.
-
----
-
-## 8. Live acceptance criteria
-
-Both live runs must meet all of these without manual repair:
-
-- Search runs in every required language, starting from a cold start.
-- Coverage/assessment uses ≤ `max_rounds` calls.
-- A report is saved: a narrative where evidence exists, otherwise the honest no-evidence report.
-- `RunOutcome` states the stop reason, findings counts, spend and report location in the CLI output.
-- No review is opened unless an integrity or approval gate fired.
-- All dispatches are reconciled once, with no unexplained exposure.
-- Research quality judged first: report claims trace to retained passages, and genuine gaps are stated.
+| R09 | Required-language queries; one assessment covers all criteria | Cold start |
+| E14, R01, M09 | Typed errors; packing failures degrade per criterion | Packing failure; opposing-only |
+| M04, M10 (48 coverage calls) | One logical assessment per round; assess only if learned | Happy path; zero results |
+| M11, E15 | Append-only dispatches; every attempt admitted; idempotent settlement | Retry refused; interrupted dispatch |
+| R03, R05, R08 | Report reserve in USD, time and dispatches; writer degrades | Budget limit; retry refused |
+| M13, B07 | Modes instead of lifecycle prerequisites | Retained-only; synthesis-only |
+| M03, E13 | Balanced selection per criterion | Source balance |
+| M12, M07 | Request-local references in every stage | Covered by every scenario |
+| R04 | Redirect chain validated against policy | Redirect to denied host |
+| M08, R07 | Writer groups by criterion and sees prior statements | Live reporting acceptance |
+| R02, B02, B03 | Deterministic post-assessment rules | Unit tests in phase 3 |
 
 ---
 
-## 9. Risks
+## 8. Scenario tests
 
-| Risk | Mitigation |
+All scenarios run the production loop against the disposable `research_test` database with fakes only at model, search and fetch. They are strict xfail until phase 3.
+
+| File | Scenarios |
 |---|---|
-| Losing edge-case handling learned in the old code | §5 maps every defect to a structural fix or a scenario test; the old code stays in place until phase 5 |
-| A rewrite turns into another expanding infrastructure project | Line budget (≤3,500 new), function size rule, frozen scope (factual only), phase gates |
-| Model quality limits remain (weak queries, verbose writer) | Not solved by architecture; measured in live acceptance and tuned through prompts and config |
-| Financing permissions keep evidence thin | Expected; the report must say so. Widening permissions is a policy decision, not code |
+| `test_research_workflow.py` | Cold start without model queries · answered in one round · retained work continues with no new queries · zero results stop without repeats · source balance across criteria · opposing-only evidence |
+| `test_execution_modes.py` | Retained-only: no acquisition · synthesis-only: writer only · resume after a crash in each stage · resume with a changed brief is refused · resuming a finished run dispatches nothing |
+| `test_failure_reporting.py` | Budget limit keeps report · limit during verification keeps persisted verdicts · report uses persisted knowledge after provider failure · writer failure keeps the research outcome · writer invalid twice → fallback · invalid statements dropped individually · assessment split when too large · packing failure marks criterion stale and still reports · missing criterion stays stale · search unavailable · time limit before any dispatch |
+| `test_accounting_and_safety.py` | Rate limit retried as a separate dispatch · retry refused by admission · correction refused by admission · interrupted dispatch charged and settled once · denied host never fetched · redirect to denied host not retained · tampered material fails closed · project isolation |
+
+Plus `test_pipeline_fakes.py` (the fakes and contract types, no database) and `test_no_internal_patching.py` (the patching guard).
 
 ---
 
-## 10. Decisions (approved 4 December 2026)
+## 9. Live acceptance
 
-1. **LangGraph is dropped from the factual path.** Resume uses per-round checkpoint rows and idempotent call receipts.
-2. **Default limits are USD + active time + rounds only.** Stage caps are removed; per-stage spend is reported.
-3. **Strategic mode stays frozen** until factual live acceptance passes.
+Two unattended live runs, each with a USD ceiling of $2:
 
-## 11. Phase 0 (complete, 4 December 2026)
+1. **A question permitted sources can answer** (fresh M3: Hungarian crop yields and drought). Must pass all three dimensions.
+2. **The financing question.** Must pass operational and reporting acceptance. Substantive acceptance is judged honestly: the current source rules exclude OTP, MFB, AVHGA, Garantiqa and KAVOSZ, so a thin answer may be a policy limit, not a code failure. Widening permissions is a policy decision outside this plan.
 
-- Branch `controller-replacement`; baseline tagged `pre-replacement` (`dd573eb`).
-- `legacy/` removed from the branch (available at the tag). Its one test dependency, the M2 audit helper, moved to `tests/fixtures/m2-synthesis-rejection/reference_binding.py`.
-- Boundary fakes: `tests/pipeline/pipeline_fakes.py`. Scenario suite: `tests/pipeline/test_scenarios.py` (expected to fail until phase 3).
-- CI guard against patching pipeline internals: `tests/pipeline/test_no_internal_patching.py`.
-- Contract modules (no behaviour yet): `pipeline/errors.py`, `outcome.py`, `brief.py`, `boundary.py`, `schemas.py`; `loop.run` raises `NotImplementedError`.
-- Disposable test database `research_test` in the existing container: `make test-db` creates and migrates it; `make check` now runs the full suite against it. Previously about half the suite was silently skipped without a database.
-- Result: 302 passed, 9 skipped (paid test, offline M3 clone), 16 scenario tests xfailed with `NotImplementedError` as intended. The production `research` database was not touched (row counts and latest audit event compared before and after).
+Before each run, the reviewer writes a short rubric of the facts a competent answer must establish from permitted sources. The system never sees it.
+
+| Dimension | Pass when |
+|---|---|
+| Operational | Correct stop reason; every dispatch reconciled; no unexplained exposure; report delivered; no manual step; searches ran in every required language |
+| Substantive | The rubric's material facts are established from retained, verified originals |
+| Reporting | Statements trace to passages; qualifications and genuine gaps preserved; no contradictory or repeated sections |
+
+---
+
+## 10. Phases
+
+| Phase | Work | Gate |
+|---|---|---|
+| 0 ✓ | Branch, tag, legacy removal, test database, contracts, scenarios | Done (§12) |
+| 0b | This revision: modes, ceilings, persistence order, assessment rules, scenarios | Reviewed and approved |
+| 1 | `errors`, `outcome`, `ledger`, `caller`, `repository` | Unit tests for admission, retries, correction, identity, settlement |
+| 2 | `policy`, `search`, `fetch`, `extract`, `verify` adapted from kept code | Stage tests with boundary fakes |
+| 3 | `plan`, `assess`, `write`, `loop`; CLI command beside the old one | All scenarios pass |
+| 4 | Offline: replay the M3 corpus through the writer; check accounting | Reconciled spend; no repeated statements |
+| 5 | Live acceptance (§9) | Both runs meet their criteria |
+| 6 | Remove the old controller, operation wrapper and coverage subsystem | Suite green; application near 12,000 lines |
+
+---
+
+## 11. Decisions (approved 4 December 2026)
+
+1. LangGraph is dropped from the factual path.
+2. Per-stage budgets are removed; global ceilings plus a report reserve remain.
+3. Strategic mode stays frozen until factual acceptance passes.
+4. An interrupted dispatch is charged at its bound and dispatched again only if admission still passes.
+5. Execution modes are explicit and frozen in the brief.
+
+### Compliance with the eight architectural corrections
+
+| # | Correction | Where | Interfaces | Scenarios |
+|---|---|---|---|---|
+| 1 | Action-driven loop | §4.2–4.4 | `loop.research`, `repo` pending-work reads | Retained work with no queries; cold start; zero results |
+| 2 | Explicit modes | §4.1 | `Brief.mode`, `Mode.permits` | Retained-only; synthesis-only; changed brief |
+| 3 | Persist and reload before reporting | §4.4 | `repo.save_outcome`, `repo.load_admissible` | Limit during verification; persisted knowledge after provider failure; writer failure |
+| 4 | Admission and accounting per dispatch | §5.1–5.2 | `Caller.call`, `Ledger` | Retry refused; correction refused; interrupted dispatch; rate limit |
+| 5 | Global ceilings | §5.2 | `Limits` | Budget limit; time limit; retry refused (dispatch ceiling) |
+| 6 | Bounded assessment | §5.3 | `assess`, evidence selection | Assessment split; packing failure; missing criterion |
+| 7 | Three-part acceptance | §1, §9 | — | Live acceptance only |
+| 8 | Production-path scenarios | §8 | Boundary fakes, patching guard | All of §8 |
+
+**Not yet addressed:** the evidence-selection caps (how many supporting items per criterion) and the report reserve size are configuration values to be set in phase 3 from the M3 corpus. Deterministic rules R02, B02 and B03 get unit tests in phase 3, not scenarios.
+
+---
+
+## 12. Phase 0 record (complete, 4 December 2026)
+
+- Branch `controller-replacement`; baseline tag `pre-replacement`.
+- `legacy/` removed from the branch (kept at the tag); the M2 audit helper moved to `tests/m2_reference_binding.py`.
+- Disposable `research_test` database: `make test-db` creates and migrates it and positively identifies it (name ends in `_test`, both URLs name it, database marker set only by `make test-db`). The test fixture fails on any unmarked database.
+- Contract modules in `src/research_engine/pipeline/`; `loop.run` raises `NotImplementedError`.
+- The production `research` database was not touched.

@@ -1,4 +1,4 @@
-"""Typed pipeline errors. None of these derive from ValueError (plan §3.1).
+"""Typed pipeline errors. None of these derive from ValueError (plan §5.5).
 
 Rules:
 - Only the single top-level run boundary may catch ``Exception``.
@@ -14,19 +14,24 @@ class EngineError(Exception):
 
 
 class ConfigError(EngineError):
-    """Invalid brief, limits or profiles. Raised before any dispatch."""
+    """Invalid brief or limits, a mode/brief change on resume, or a request a stage
+    failed to fit within the profile's context size. Raised before any dispatch."""
 
 
 class ResourceLimit(EngineError):
-    """Research must stop; the report is still written from the reserve."""
+    """Admission refused. Research stops; the report is still written from the reserve."""
 
 
 class BudgetLimit(ResourceLimit):
-    """The next call does not fit the remaining research allowance."""
+    """The next dispatch does not fit the remaining USD allowance."""
 
 
 class TimeLimit(ResourceLimit):
-    """The next call does not fit the remaining active time."""
+    """The next dispatch does not fit the remaining active time."""
+
+
+class CountLimit(ResourceLimit):
+    """A model-dispatch, search or fetch ceiling is reached."""
 
 
 class ProviderError(EngineError):

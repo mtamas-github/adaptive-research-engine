@@ -96,11 +96,13 @@ class Page:
 
 @dataclass
 class FakeWeb:
-    """A tiny web: pages by URL and search results by language."""
+    """A tiny web: pages by URL; search results by query term, else by language."""
 
     pages: dict[str, Page] = field(default_factory=dict)
     results_by_language: dict[str, list[str]] = field(default_factory=dict)
-    search_errors: list[ProviderError] = field(default_factory=list)
+    results_by_term: dict[str, list[str]] = field(default_factory=dict)
+    search_errors: list[ProviderError] = field(default_factory=list)  # consumed in order
+    search_always_fails: ProviderError | None = None
     searches: list[tuple[str, str]] = field(default_factory=list)
     fetches: list[str] = field(default_factory=list)
 
@@ -109,11 +111,20 @@ class FakeWeb:
 
     async def search(self, query: str, *, language: str, jurisdiction: str | None) -> SearchPage:
         self.searches.append((query, language))
+        if self.search_always_fails:
+            raise self.search_always_fails
         if self.search_errors:
             raise self.search_errors.pop(0)
+        by_term = [
+            url
+            for term, urls in self.results_by_term.items()
+            if term.lower() in query.lower()
+            for url in urls
+        ]
+        urls = by_term or self.results_by_language.get(language, [])
         hits = tuple(
             SearchHit(url=url, title=f"Result {i}", snippet=self.pages[url].body[:120])
-            for i, url in enumerate(self.results_by_language.get(language, []))
+            for i, url in enumerate(urls)
             if url in self.pages
         )
         return SearchPage(hits=hits, credits=1.0)
@@ -238,13 +249,21 @@ def verify_all(supported: bool = True) -> Handler:
     return handler
 
 
-def assess_from_evidence(next_queries: Iterable[tuple[str, str]] = ()) -> Handler:
-    """Answered where supporting evidence exists for the criterion, else unanswered."""
+def assess_from_evidence(
+    next_queries: Iterable[tuple[str, str]] = (), omit: Iterable[str] = ()
+) -> Handler:
+    """Answered where supporting evidence exists for the criterion, else unanswered.
+
+    ``omit`` leaves those criteria out of every response (a model ignoring them).
+    """
     planned = list(next_queries)
+    omitted = set(omit)
 
     def handler(request: Request) -> BaseModel:
         rows = []
         for criterion_id in _criteria(request):
+            if criterion_id in omitted:
+                continue
             refs = [
                 e["ref"]
                 for e in request.get("evidence", [])

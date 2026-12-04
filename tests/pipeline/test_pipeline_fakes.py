@@ -21,7 +21,7 @@ from pipeline_fakes import (
 )
 
 from research_engine.pipeline import errors
-from research_engine.pipeline.brief import Brief, Criterion, Limits, SourcePolicy
+from research_engine.pipeline.brief import Action, Brief, Criterion, Limits, Mode, SourcePolicy
 from research_engine.pipeline.schemas import (
     ExtractionChoices,
     QueryPlan,
@@ -64,6 +64,41 @@ def test_brief_rejects_invalid_limits_and_criteria():
             source_policy=SourcePolicy(permitted_hosts=frozenset()),
             limits=Limits(max_usd=Decimal("1"), max_active_seconds=10, max_rounds=1),
         )
+
+
+def test_modes_permit_only_their_actions():
+    assert all(Mode.FULL.permits(action) for action in Action)
+    assert {a for a in Action if Mode.RETAINED_ONLY.permits(a)} == {
+        Action.EXTRACT,
+        Action.VERIFY,
+        Action.ASSESS,
+        Action.WRITE,
+    }
+    assert {a for a in Action if Mode.SYNTHESIS_ONLY.permits(a)} == {Action.WRITE}
+
+
+def test_report_reserve_must_leave_room_for_research():
+    with pytest.raises(errors.ConfigError):
+        Limits(max_usd=Decimal("1"), max_active_seconds=10, report_dispatches=60)
+    with pytest.raises(errors.ConfigError):
+        Limits(max_usd=Decimal("1"), max_active_seconds=10, report_reserve_fraction=Decimal("1"))
+
+
+def test_brief_fingerprint_changes_with_mode_and_ignores_set_order():
+    def brief(mode: Mode, hosts: tuple[str, ...]) -> Brief:
+        return Brief(
+            project_id=uuid.UUID(int=1),
+            question="q",
+            criteria=(Criterion("c1", "a"),),
+            required_languages=("en",),
+            jurisdiction=None,
+            source_policy=SourcePolicy(permitted_hosts=frozenset(hosts)),
+            limits=Limits(max_usd=Decimal("1"), max_active_seconds=10),
+            mode=mode,
+        )
+
+    assert brief(Mode.FULL, ("a", "b")).fingerprint() == brief(Mode.FULL, ("b", "a")).fingerprint()
+    assert brief(Mode.FULL, ("a",)).fingerprint() != brief(Mode.RETAINED_ONLY, ("a",)).fingerprint()
 
 
 async def test_reply_builders_produce_valid_schema_json():

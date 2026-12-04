@@ -1,4 +1,4 @@
-"""External boundary ports. Tests fake these and nothing else (plan §2 rule 10).
+"""External boundary ports. Tests fake these and nothing else (plan §3 rule 8).
 
 Each port performs exactly one physical call. Ports raise ``ProviderError`` on
 failure; retries, admission, receipts and validation belong to the caller.

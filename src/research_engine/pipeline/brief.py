@@ -1,12 +1,43 @@
-"""Frozen research brief: question, criteria, source policy and limits."""
+"""Frozen research brief: question, criteria, mode, source policy and limits (plan §4.1, §5.2)."""
 
 from __future__ import annotations
 
+import hashlib
+import json
 import uuid
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from decimal import Decimal
+from enum import StrEnum
 
 from research_engine.pipeline.errors import ConfigError
+
+
+class Action(StrEnum):
+    PLAN = "plan"
+    SEARCH = "search"
+    FETCH = "fetch"
+    EXTRACT = "extract"
+    VERIFY = "verify"
+    ASSESS = "assess"
+    WRITE = "write"
+
+
+class Mode(StrEnum):
+    """What a run may do. Frozen in the brief fingerprint, so a resume cannot change it."""
+
+    FULL = "full"
+    RETAINED_ONLY = "retained_only"
+    SYNTHESIS_ONLY = "synthesis_only"
+
+    def permits(self, action: Action) -> bool:
+        return action in _PERMITTED[self]
+
+
+_PERMITTED: dict[Mode, frozenset[Action]] = {
+    Mode.FULL: frozenset(Action),
+    Mode.RETAINED_ONLY: frozenset({Action.EXTRACT, Action.VERIFY, Action.ASSESS, Action.WRITE}),
+    Mode.SYNTHESIS_ONLY: frozenset({Action.WRITE}),
+}
 
 
 @dataclass(frozen=True)
@@ -35,22 +66,35 @@ class SourcePolicy:
 
 @dataclass(frozen=True)
 class Limits:
-    """Approved default: USD, active time and rounds only (plan §3.4, §10)."""
+    """Global ceilings only; no per-stage budgets (plan §5.2).
+
+    The report reserve is the only partition: research admission may use
+    ``1 - report_reserve_fraction`` of USD and time and all but
+    ``report_dispatches`` model dispatches; report admission may use everything.
+    Context and document sizes are validated by profiles and retrieval.
+    """
 
     max_usd: Decimal
     max_active_seconds: float
-    max_rounds: int
+    max_rounds: int = 4
+    max_model_dispatches: int = 60
+    max_searches: int = 24
+    max_fetches: int = 48
     report_reserve_fraction: Decimal = Decimal("0.25")
+    report_dispatches: int = 8
     queries_per_round: int = 6
     documents_per_round: int = 6
 
     def __post_init__(self) -> None:
         if self.max_usd <= 0 or self.max_active_seconds <= 0:
-            raise ConfigError("Run limits must be positive")
-        if self.max_rounds < 0:
-            raise ConfigError("max_rounds cannot be negative")
+            raise ConfigError("USD and time ceilings must be positive")
+        counts = (self.max_rounds, self.max_model_dispatches, self.max_searches, self.max_fetches)
+        if min(counts) < 1 or self.queries_per_round < 1 or self.documents_per_round < 1:
+            raise ConfigError("Round, dispatch, search, fetch and per-round limits must be ≥ 1")
         if not Decimal(0) < self.report_reserve_fraction < Decimal(1):
             raise ConfigError("report_reserve_fraction must be between 0 and 1")
+        if not 0 < self.report_dispatches < self.max_model_dispatches:
+            raise ConfigError("report_dispatches must be positive and below max_model_dispatches")
 
 
 @dataclass(frozen=True)
@@ -62,6 +106,7 @@ class Brief:
     jurisdiction: str | None
     source_policy: SourcePolicy
     limits: Limits
+    mode: Mode = Mode.FULL
     known_urls: tuple[str, ...] = field(default_factory=tuple)
 
     def __post_init__(self) -> None:
@@ -70,3 +115,14 @@ class Brief:
         ids = [c.criterion_id for c in self.criteria]
         if len(set(ids)) != len(ids):
             raise ConfigError("Criterion IDs must be unique")
+
+    def fingerprint(self) -> str:
+        """Stable identity of everything a resume must not change, including the mode."""
+        payload = json.dumps(asdict(self), sort_keys=True, default=_json_default)
+        return hashlib.sha256(payload.encode()).hexdigest()
+
+
+def _json_default(value: object) -> object:
+    if isinstance(value, frozenset):
+        return sorted(value)
+    return str(value)
