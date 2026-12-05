@@ -20,7 +20,7 @@ from research_engine.pipeline.ledger import Bound, Kind
 from research_engine.pipeline.policy import decide_chain
 from research_engine.pipeline.repository import Dispatch, Receipt, dispatch_key
 from research_engine.pipeline.stage import Stage
-from research_engine.services.document_text import document_text
+from research_engine.services.document_text import read_document
 
 MAX_PDF_PAGES = 2_000
 
@@ -92,10 +92,11 @@ async def _keep(
         summary.failed.append(decision.url)
         return
     try:
-        text, _ = await asyncio.to_thread(document_text, page.body, MAX_PDF_PAGES)
+        read = await asyncio.to_thread(read_document, page.body, page.content_type, MAX_PDF_PAGES)
     except PyPdfError:
         summary.failed.append(decision.url)
         return
+    text = read.text
     marker = next(
         (m for m in decision.rule.restriction_markers if m.casefold() in text.casefold()), None
     )
@@ -105,7 +106,7 @@ async def _keep(
         summary.denied.append(decision.url)
         return
     kept = await stage.corpus.retain(
-        stage.run, decision.url, candidate.title, page.body, text, decision.rule
+        stage.run, decision.url, candidate.title, page.body, text, decision.rule, read
     )
     if kept.new:
         summary.documents += 1

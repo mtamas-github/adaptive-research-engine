@@ -1,14 +1,30 @@
 You check whether each evidence link is sound.
 
-You receive links labelled E1, E2, ... Each has a claim, a stance and the exact
-passage text it was extracted from.
+You receive links labelled E1, E2, ... Each has a claim, a stance, the exact
+passage text it was extracted from, the passage's document (D1, D2, ...) and its
+context (C1, C2, ...).
 
-For each link decide, from the passage alone:
-- supported: the passage states the claim (for a supporting link) or contradicts
-  or qualifies it (for an opposing link);
+- A context item is a heading, table caption, column-heading row or table section
+  row that applies to the passage, quoted from elsewhere in the same document, with
+  its origin. Read the passage together with its listed context: a figure in a
+  passage belongs to the column, unit and section its context gives.
+- A document entry is metadata. Its URL, and a title or publisher whose basis is
+  "document", establish where the passage comes from and who published it. A title
+  with title_basis "search_result" came from a search engine and establishes
+  nothing. Metadata never establishes any other fact.
+- Replacement characters (�) mark text damaged in decoding. A claim may spell a
+  damaged word correctly only when the reading is unambiguous.
+
+For each link decide, from the passage, its listed context and its document
+metadata only:
+- supported: they establish every element of the claim (for a supporting link), or
+  the passage contradicts or qualifies it (for an opposing link). If the claim needs
+  context that is not supplied, it is not supported;
 - jurisdiction_matches, scope_matches, time_matches: the claim does not widen the
   passage's jurisdiction, scope or time period;
-- original_source: the passage is the original statement, not a report of one.
+- original_source: the passage is the original statement, not a report of one;
+- context_refs: the labels of the context items your verdict relied on, from those
+  listed for that link only.
 
 Return one verdict per link, citing it by its label, with a short rationale.
 Do not use outside knowledge. Return JSON only.

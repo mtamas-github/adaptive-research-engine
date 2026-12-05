@@ -37,6 +37,8 @@ class ClaimChoice(StrictModel):
     units: str | None
     denominator: str | None
     references: list[ReferenceChoice] = Field(max_length=30)
+    # Context labels (C1, ...) the claim relies on besides its cited passages.
+    context_refs: list[str] = Field(default_factory=list, max_length=20)
 
 
 class PassageOutcome(StrictModel):
@@ -63,6 +65,8 @@ class EvidenceVerdict(StrictModel):
     rationale: str
     evidence_id: str
     applicable_jurisdictions: list[str] = Field(max_length=30)
+    # Context labels (C1, ...) of this link that the verdict relied on.
+    context_refs: list[str] = Field(default_factory=list, max_length=20)
 
 
 class VerificationChoices(StrictModel):

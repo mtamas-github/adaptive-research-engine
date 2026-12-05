@@ -1,8 +1,13 @@
 """Extract claims from retained passages (plan §4.2 step 1).
 
 Passages are sent with request-local labels (P1, P2, …) and bound back in code.
-Each claim is validated on its own: unknown labels, unknown criteria or no
-references reject that claim only. A batch the model cannot answer even after
+Each passage names its document (D1, …: metadata, never evidence) and the
+structural context that applies to it (C1, …: quoted from elsewhere in the same
+document version; see ``pipeline.context``). A claim cites passages and may name
+the context it relies on; that context is recorded with each evidence link.
+Each claim is validated on its own: unknown labels, unknown criteria, no
+references, or context from a document none of its passages belongs to reject
+that claim only. A batch the model cannot answer even after
 the correction is marked skipped, so it never stays pending forever.
 """
 
@@ -14,6 +19,7 @@ from typing import Any
 
 from research_engine.agents.evidence import ClaimChoice, ExtractionChoices
 from research_engine.pipeline.caller import Validation
+from research_engine.pipeline.context import Labelled, source_context
 from research_engine.pipeline.corpus import ClaimDraft, PassageRow
 from research_engine.pipeline.errors import ModelOutputInvalid
 from research_engine.pipeline.packing import batches
@@ -41,18 +47,34 @@ async def extract(stage: Stage) -> ExtractSummary:
     brief, summary = stage.brief, ExtractSummary()
     pending = await stage.corpus.unextracted(brief)
     criteria = [{"id": c.criterion_id, "text": c.text} for c in brief.criteria]
+    sources = await source_context(
+        stage.corpus.db, brief.project_id, [p.passage_id for p in pending]
+    )
 
     def build(group: list[PassageRow]) -> dict[str, Any]:
         labels = [f"P{i}" for i in range(1, len(group) + 1)]
+        wire = sources.wire([p.passage_id for p in group])
+        passages = []
+        for label, p in zip(labels, group, strict=True):
+            document, context = wire.passage_refs.get(p.passage_id, (None, []))
+            passages.append(
+                {
+                    "ref": label,
+                    "document": document,
+                    "locator": p.locator,
+                    "context": context,
+                    "text": p.text,
+                }
+            )
         return {
             "question": brief.question,
             "jurisdiction": brief.jurisdiction,
             "reference_date": reference_date(stage),
             "criteria": criteria,
-            "passages": [
-                {"ref": label, "text": p.text} for label, p in zip(labels, group, strict=True)
-            ],
-            "refs": dict.fromkeys(labels, "passage"),
+            "documents": wire.blocks,
+            "context": wire.context,
+            "passages": passages,
+            "refs": {**dict.fromkeys(labels, "passage"), **wire.refs()},
         }
 
     profile = stage.caller.profiles["extractor"]
@@ -66,7 +88,8 @@ async def extract(stage: Stage) -> ExtractSummary:
     known = {c.criterion_id for c in brief.criteria}
     for group in groups:
         labels = {f"P{i}": p for i, p in enumerate(group, 1)}
-        validate = _validator(labels, known)
+        wire = sources.wire([p.passage_id for p in group])
+        validate = _validator(labels, known, wire)
         try:
             result = await stage.caller.call("extractor", build(group), ExtractionChoices, validate)
         except ModelOutputInvalid:
@@ -75,9 +98,9 @@ async def extract(stage: Stage) -> ExtractSummary:
             summary.skipped += len(group)
             continue
         drafts = [
-            _draft(claim, labels)
+            _draft(claim, labels, wire)
             for claim in result.value.claims
-            if not _problem(claim, labels, known)
+            if not _problem(claim, labels, known, wire)
         ]
         summary.links += await stage.corpus.save_extraction(
             brief, group, drafts, task_id=stage.run.task_id
@@ -89,17 +112,19 @@ async def extract(stage: Stage) -> ExtractSummary:
 
 
 def _validator(
-    labels: dict[str, PassageRow], known: set[str]
+    labels: dict[str, PassageRow], known: set[str], wire: Labelled
 ) -> Callable[[ExtractionChoices], Validation]:
     def validate(value: ExtractionChoices) -> Validation:
-        problems = [_problem(c, labels, known) for c in value.claims]
+        problems = [_problem(c, labels, known, wire) for c in value.claims]
         rejected = tuple(p for p in problems if p)
         return Validation(accepted=len(problems) - len(rejected), rejected=rejected)
 
     return validate
 
 
-def _problem(claim: ClaimChoice, labels: dict[str, PassageRow], known: set[str]) -> str | None:
+def _problem(
+    claim: ClaimChoice, labels: dict[str, PassageRow], known: set[str], wire: Labelled
+) -> str | None:
     if not claim.references:
         return f"claim without references: {claim.text[:80]}"
     unknown = [r.passage_id for r in claim.references if r.passage_id not in labels]
@@ -108,11 +133,23 @@ def _problem(claim: ClaimChoice, labels: dict[str, PassageRow], known: set[str])
     criteria = [i for i in claim.requirement_ids if i not in known]
     if criteria:
         return f"unknown criterion ids {criteria}"
+    unknown = [c for c in claim.context_refs if c not in wire.by_ref]
+    if unknown:
+        return f"unknown context labels {unknown}"
+    cited = {labels[r.passage_id].document_id for r in claim.references}
+    foreign = [c for c in claim.context_refs if wire.by_ref[c].document_id not in cited]
+    if foreign:
+        return f"context {foreign} is not from the document of a cited passage"
     return None
 
 
-def _draft(claim: ClaimChoice, labels: dict[str, PassageRow]) -> ClaimDraft:
+def _draft(claim: ClaimChoice, labels: dict[str, PassageRow], wire: Labelled) -> ClaimDraft:
     references = {(labels[r.passage_id].passage_id, r.stance) for r in claim.references}
+    items = [wire.by_ref[c] for c in dict.fromkeys(claim.context_refs)]
+    context = {
+        passage.passage_id: tuple(i.record() for i in items if i.document_id == passage.document_id)
+        for passage in (labels[r.passage_id] for r in claim.references)
+    }
     return ClaimDraft(
         text=claim.text,
         kind=claim.kind,
@@ -121,4 +158,5 @@ def _draft(claim: ClaimChoice, labels: dict[str, PassageRow]) -> ClaimDraft:
         time_period=claim.time_period,
         units=claim.units,
         references=tuple(sorted(references, key=str)),
+        context={k: v for k, v in context.items() if v},
     )

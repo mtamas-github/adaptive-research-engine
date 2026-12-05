@@ -4,6 +4,24 @@ You receive the research question, its jurisdiction, the reference date (the day
 the research is done), the criteria, and passages labelled P1, P2, ... Extract the
 claims in the passages that are material to a criterion.
 
+Each passage names its document (D1, D2, ...) and may list context (C1, C2, ...).
+- A document entry is metadata: URL, title, publisher, version and text quality.
+  It tells you where a passage comes from, so a claim may attribute what the
+  passage states to that document or publisher. It is not evidence of anything
+  else. A title with title_basis "search_result" came from a search engine, not
+  from the document: never use it to establish a fact such as a table's subject,
+  unit or period.
+- A context item is a heading, table caption, column-heading row or table section
+  row that applies to the passage, quoted from elsewhere in the same document, with
+  its origin. Use it to read the passage: which column a figure is in, which unit
+  or measure applies, which section it belongs to. When a claim depends on a
+  context item, list its label in context_refs. Context is not part of the passage:
+  never present a passage and its context as one continuous quotation.
+- If the passage and its context together do not establish a unit, column, measure
+  or period, do not state it.
+- Replacement characters (�) mark text damaged when it was decoded. Spell a damaged
+  word correctly only when the reading is unambiguous.
+
 What is material:
 - A claim is material when it helps answer a criterion for this question in this
   jurisdiction. Mentioning the jurisdiction or the topic is not enough: a claim

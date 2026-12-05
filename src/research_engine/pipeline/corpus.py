@@ -18,7 +18,7 @@ import hashlib
 import os
 import tempfile
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -40,7 +40,7 @@ from research_engine.db.session import Database
 from research_engine.pipeline.brief import Brief, Criterion, SourceRule
 from research_engine.pipeline.errors import IntegrityViolation
 from research_engine.pipeline.repository import RunState
-from research_engine.services.document_text import TEXT_TRANSFORM, normalize_text
+from research_engine.services.document_text import TEXT_TRANSFORM, SourceText, normalize_text
 
 PASSAGE_CHARS = 2_400
 
@@ -68,6 +68,8 @@ class LinkRow:
     claim: str
     stance: str
     passage: str
+    passage_id: uuid.UUID | None = None
+    locator: str = ""
 
 
 @dataclass(frozen=True)
@@ -79,6 +81,8 @@ class ClaimDraft:
     time_period: str | None
     units: str | None
     references: tuple[tuple[uuid.UUID, str], ...]  # (passage id, stance)
+    # Per cited passage: the structural context the claim relies on (ContextItem.record()).
+    context: dict[uuid.UUID, tuple[dict[str, Any], ...]] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -155,14 +159,31 @@ class Corpus:
     # ------------------------------------------------------------------ retention
 
     async def retain(
-        self, run: RunState, url: str, title: str, raw: bytes, text: str, rule: SourceRule
+        self,
+        run: RunState,
+        url: str,
+        title: str,
+        raw: bytes,
+        text: str,
+        rule: SourceRule,
+        read: SourceText | None = None,
     ) -> Retained:
-        """Store one fetched version and its permitted passages. Idempotent per version."""
+        """Store one fetched version and its permitted passages. Idempotent per version.
+
+        ``title`` is the search result's title. The document's own title is preferred
+        when it was read without decoding damage. A newer text method (``read.extraction``)
+        makes the same bytes a new document version, so earlier versions, their
+        passages and their hashes are never touched.
+        """
         project_id = run.project_id
         text, normalization = normalize_text(text)
-        policy_hash = digest(f"{rule!r}|{PASSAGE_CHARS}|{TEXT_TRANSFORM}")
+        method = f"|{read.extraction}" if read and read.extraction else ""
+        policy_hash = digest(f"{rule!r}|{PASSAGE_CHARS}|{TEXT_TRANSFORM}{method}")
+        own_title = read.title if read and read.title and "\ufffd" not in read.title else None
         async with self.db.transaction() as session:
-            source = await self._source(session, project_id, url, title)
+            source = await self._source(
+                session, project_id, url, own_title or title, "document" if own_title else "search"
+            )
             existing = await session.scalar(
                 select(AcquisitionDocument).where(
                     AcquisitionDocument.project_id == project_id,
@@ -186,6 +207,7 @@ class Corpus:
                     "rule": rule.domain,
                     **run.tags,
                     "text_normalization": normalization,
+                    **_reading(read, title, own_title),
                 },
             )
             session.add(document)
@@ -194,7 +216,7 @@ class Corpus:
             return Retained(document.id, kept, withheld, new=True)
 
     async def _source(
-        self, session: AsyncSession, project_id: uuid.UUID, url: str, title: str
+        self, session: AsyncSession, project_id: uuid.UUID, url: str, title: str, basis: str
     ) -> Source:
         source = await session.scalar(
             select(Source).where(Source.project_id == project_id, Source.canonical_url == url)
@@ -206,6 +228,7 @@ class Corpus:
                 canonical_url=url,
                 title=title,
                 retrieval_status="retrieved",
+                provenance={"title_basis": basis},
             )
             session.add(source)
             await session.flush()
@@ -382,7 +405,14 @@ class Corpus:
                             locator=passage.locator,
                             excerpt=passage.text,
                             stance=stance,
-                            provenance={"acquisition_document_id": str(passage.document_id)},
+                            provenance={
+                                "acquisition_document_id": str(passage.document_id),
+                                **(
+                                    {"context": list(draft.context[passage_id])}
+                                    if draft.context.get(passage_id)
+                                    else {}
+                                ),
+                            },
                         )
                     )
                     links += 1
@@ -416,7 +446,14 @@ class Corpus:
         async with self.db.transaction() as session:
             rows = (
                 await session.execute(
-                    select(Evidence.id, Claim.text, Evidence.stance, Evidence.excerpt)
+                    select(
+                        Evidence.id,
+                        Claim.text,
+                        Evidence.stance,
+                        Evidence.excerpt,
+                        Evidence.passage_id,
+                        Evidence.locator,
+                    )
                     .join(Claim, Claim.id == Evidence.claim_id)
                     .where(
                         Evidence.project_id == project_id,
@@ -445,6 +482,27 @@ class Corpus:
                 verified, detail = verdicts[row.id]
                 row.verification_status = "verified" if verified else status_if_rejected
                 row.provenance = {**row.provenance, "verdict": detail, **run.tags}
+
+
+def _reading(read: SourceText | None, search_title: str, own_title: str | None) -> dict[str, Any]:
+    """What reading the document established, kept on its version."""
+    if read is None:
+        return {}
+    value: dict[str, Any] = {
+        "document_metadata": {
+            "title": own_title,
+            "title_as_read": read.title,
+            "search_title": search_title,
+            "publisher": read.publisher,
+        }
+    }
+    if read.extraction:
+        value["text_method"] = read.extraction
+    if read.decoding is not None:
+        value["decoding"] = read.decoding
+    if read.structure is not None:
+        value["structure"] = read.structure
+    return value
 
 
 def _keys(brief: Brief, criterion_ids: tuple[str, ...]) -> list[str]:

@@ -6,10 +6,14 @@ failure; retries, admission, receipts and validation belong to the caller.
 Model request wire contract (what every stage sends as ``request``):
 
 - ``request["refs"]``: ``{label: kind}`` for every request-local label supplied,
-  kind in ``{"passage", "evidence", "criterion"}``. Labels look like ``P1``/``E1``.
+  kind in ``{"passage", "evidence", "criterion", "document", "context"}``. Labels look
+  like ``P1``/``E1``.
 - planner:   ``criteria`` [{id, text}], ``required_languages`` [str], ``jurisdiction``
-- extractor: ``criteria`` [{id, text}], ``passages`` [{ref, text}]
-- verifier:  ``links`` [{ref, claim, stance, passage}]
+- extractor: ``criteria`` [{id, text}], ``documents`` [{ref, url, title, title_basis,
+             publisher, ...}], ``context`` [{ref, document, kind, origin, text}],
+             ``passages`` [{ref, document, locator, context [C refs], text}]
+- verifier:  ``documents``, ``context`` as above,
+             ``links`` [{ref, claim, stance, document, locator, context, passage}]
 - assessor:  ``criteria`` [{id, text}], ``evidence`` [{ref, claim, stance, criterion_ids}]
 - writer:    ``criteria`` [{id, text}], ``evidence`` [{ref, claim, stance, criterion_ids}],
              ``already_stated`` [str]

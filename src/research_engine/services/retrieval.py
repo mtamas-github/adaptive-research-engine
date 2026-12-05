@@ -195,7 +195,9 @@ def _extract_text(content: bytes) -> str:
         return "\n".join(
             page.extract_text() or "" for page in PdfReader(io.BytesIO(content)).pages[:100]
         )
-    text = content.decode("utf-8", errors="replace")
+    from research_engine.services.html_document import decode
+
+    text, _ = decode(content)  # BOM and <meta> declarations; no header is available here
     if "<html" in text.lower() or "<!doctype" in text.lower():
         from bs4 import BeautifulSoup
 

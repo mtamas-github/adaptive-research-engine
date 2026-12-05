@@ -88,7 +88,10 @@ class Knowledge:
                         Claim.provenance,
                         AcquisitionDocument.id,
                         Source.canonical_url,
-                        Source.title,
+                        func.coalesce(
+                            AcquisitionDocument.provenance["document_metadata"]["title"].astext,
+                            Source.title,
+                        ),
                         Claim.time_period,
                         Claim.units,
                     )
