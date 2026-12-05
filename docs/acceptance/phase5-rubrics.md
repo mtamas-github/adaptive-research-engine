@@ -106,6 +106,26 @@ problems:
 | Alignment requirements and limitations | Mostly met: 2018 territorial change, units, PAI reference period |
 | Coherent, traceable report with no causal claims | Partial: no causal claims, but internal labels leak and one overlap figure is inconsistent |
 
+### M3 attempt 5 (run `81f50a7a`, $0.675971 of $2; preliminary, for the reviewer)
+
+Code `a4863d8`: research-quality corrections and Phase 6 cleanup. Fresh project `89ce902f`. Unchanged question, criteria, reviewed permissions, model profiles and execution limits.
+
+| Checklist item | Result |
+|---|---|
+| KSH wheat and maize datasets with identifiers and links | Mostly met: mez0018 (19.1.1.18, yields), mez0015 (production), mez0012 (harvested area) and mez0071 (19.1.2.4, wheat by county) retained and cited; mez0072 (19.1.2.5, maize by county) named but not retained |
+| Area, production and yield distinguished, with units | Partial: distinguished; tonnes for production; the yield unit is not established |
+| National coverage and latest observations | Not met: table fragments show 1990–1999 and rows to 2025, but the report could not bind them to a table |
+| County or regional datasets for both crops | Partial: 19.1.2.4 and 19.1.2.5 identified, with the 2018 classification and the 2020 land-use assignment change; coverage not established |
+| HungaroMet historical meteorological datasets | Partial: odp.met.hu observation directory reached (10-minute to monthly station data, national daily averages, station metadata); no homogenised series, periods or station coverage |
+| Copernicus drought indicators | Met: CDI definition and classes, ~5 km, 10-day updates, operational from 2012, version history, WCS access and its No-Data-as-zero warning |
+| Defensible historical overlap | Partial: from 2012, explicitly qualified as a proposed alignment pending crop-table years |
+| Alignment requirements and limitations | Met: territorial breaks, raster-to-territory aggregation, generic crop masks, CDI versions, table symbols |
+| Coherent, traceable report with no causal claims | Mostly met: organised by product, cited, qualified, no causal claims, no label leaks. Source titles from KSH pages lose their Hungarian accented letters ("szntfldi nvnyek") |
+
+Operational: stopped at `resource_limit` after 4 rounds. The binding limit was model dispatches (52 for research of 60; 40 were extraction), not USD. 101 dispatches settled and reconciled exactly. Left pending: 15 passages (14 from one KSH Statistical Review PDF) and 107 unverified links (90 from one JRC drought-situation page).
+
+Continuation (5 December 2026): assessed offline and not executed; no spend. The KSH table metadata is in the retained text, but it is split from the data across passages and judged without document identity. Retained-only mode cannot re-examine those settled passages, and its backlog is immaterial. See `reports/m3-attempt5-continuation-assessment.md` and `defects/ksh-character-encoding.md`.
+
 ### Financing (run `1d29522a`, $0.734984)
 
 Report: `reports/financing-report.md`. Dossier with reconciliation, coverage, execution history and evidence inventory: `reports/financing-dossier.md`.
