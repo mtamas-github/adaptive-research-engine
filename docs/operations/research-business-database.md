@@ -1,6 +1,6 @@
 # Business research database (proposal, not created)
 
-**Status:** proposed, 10 December 2026. Nothing below has been run.
+**Status:** set up 10 December 2026 as described below (approved). The role was created `NOSUPERUSER NOCREATEDB NOCREATEROLE`, and `CONNECT` on `research_business` was revoked from `PUBLIC`. Effective settings are checked by `scripts/check_business_env.py` before any migration or run; backups use `scripts/backup_business.sh` and are verified with `scripts/restore_test_business.sh`.
 
 ## Purpose
 
@@ -83,6 +83,8 @@ docker compose exec -T postgres psql -U research -d research -Atc "select versio
 This should still be `e01a48b7c531`.
 
 ## Backups
+
+`scripts/backup_business.sh` writes the database dump and a files archive under one timestamp with a checksum manifest, and prunes copies older than 14 days except the first of each month. `scripts/restore_test_business.sh` restores the newest backup into a scratch database and directory, compares every table's row count and every file's checksum, and removes the scratch copies. The individual commands are:
 
 **Database** (custom format, restorable selectively):
 
