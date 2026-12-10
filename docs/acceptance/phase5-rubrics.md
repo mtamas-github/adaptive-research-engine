@@ -152,6 +152,24 @@ Continuation (5 December 2026): assessed offline and not executed; no spend. The
 
 **Detail:** see `reports/m3-attempt5-consolidated-dossier.md` and `reports/m3-attempt5-consolidated-report.md`.
 
+### Isolated validation of the research-quality corrections (run `edeee43a`, $0.281979 of $0.50; preliminary, for the reviewer)
+
+Validation project `84227b9d` with 8 copied M3 source versions, retained-only; not a full M3 attempt. Details in `reports/m3-validation-dossier.md`; report in `reports/m3-validation-report.md`.
+
+| Item | Score | Notes |
+|---|---|---|
+| KSH datasets with identifiers and links | Mostly met | 19.1.1.12, .15, .18, 19.1.2.4 cited with links; 19.1.2.5 listed only; 4.1.21 verified but uncited |
+| Area, production, yield with units | Met | Thousand hectares, tonnes, kg/hectare nationally; hectares, tonnes, kg/hectare by county |
+| National coverage and latest observations | Partial | Yield and area to 2025; production rows only to 2017; geographical level not established |
+| County or regional data, both crops | Partial | Wheat established; maize listing only (needs link-following) |
+| HungaroMet datasets | Partial | Directory only (needs link-following) |
+| Copernicus drought indicators | Met | |
+| Defensible historical overlap | Mostly met | Candidate 2012–2025 with explicit conditions; maize qualified |
+| Alignment requirements and limitations | Met | |
+| Coherent, traceable report, no causal claims | Mostly met | Direct answer, comparison table, coherent sections, decoded titles |
+
+Capabilities: collective verification partly validated (one claim verified collectively; oversized sets untested live); assessment selection validated; single-call synthesis validated, multi-part consolidation untested live; source titles validated.
+
 ### Financing (run `1d29522a`, $0.734984)
 
 Report: `reports/financing-report.md`. Dossier with reconciliation, coverage, execution history and evidence inventory: `reports/financing-dossier.md`.
