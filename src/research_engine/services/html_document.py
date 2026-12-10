@@ -21,6 +21,12 @@ spans of headings, table captions, column-heading rows and in-table section rows
 are recorded, so the context of any later position can be quoted exactly from the
 same document version. Headings inside navigation, asides, headers and footers are
 not structure. Nested tables are flattened into their cell.
+
+Links: every ``<a href>`` is recorded with the span of its anchor text in the
+rebuilt text and whether it sits in navigation, an aside, a header or a footer
+(a ranking signal, never a reason to drop it). ``<base href>`` is kept for
+resolving relative links. Whether a link may be retained is decided later, against
+the passages the source permission keeps (``pipeline.links``).
 """
 
 from __future__ import annotations
@@ -42,7 +48,7 @@ from bs4.element import (
 
 # v2: label rows below headings are sections; v3: a top label row followed directly by
 # data (no column headings in that table) is a section, not a title.
-STRUCTURE_METHOD = "html-structure-v3"
+STRUCTURE_METHOD = "html-structure-v4"  # v4: links recorded
 
 # Labels whose WHATWG meaning differs from Python's codec of the same name.
 _ALIASES = {
@@ -116,12 +122,24 @@ class Span:
 
 
 @dataclass(frozen=True)
+class Anchor:
+    """A hyperlink: ``href`` as written; its anchor text is ``text[start:end]``."""
+
+    href: str
+    start: int
+    end: int
+    navigation: bool = False
+
+
+@dataclass(frozen=True)
 class HtmlDocument:
     text: str
     title: str | None
     publisher: str | None
     decoding: Decoding
     spans: tuple[Span, ...] = field(default_factory=tuple)
+    links: tuple[Anchor, ...] = field(default_factory=tuple)
+    base_href: str | None = None
 
     def structure(self) -> dict[str, Any]:
         return {"method": STRUCTURE_METHOD, "spans": [s.record() for s in self.spans]}
@@ -271,6 +289,7 @@ class _Builder:
     def __init__(self) -> None:
         self.out = _Text()
         self.spans: list[Span] = []
+        self.links: list[Anchor] = []
         self.tables = 0
 
     def walk(self, node: Tag, aside: bool) -> None:
@@ -291,6 +310,12 @@ class _Builder:
         inner = aside or name in _ASIDE or tag.get("role") == "navigation"
         if name == "br":
             self.out.newline()
+        elif name == "a" and _href(tag) is not None:
+            spaced = self.out.length > 0 and self.out.last not in " \n"
+            begin = self.out.length
+            self.walk(tag, inner)
+            start = min(begin + spaced, self.out.length) if self.out.length > begin else begin
+            self.links.append(Anchor(_href(tag) or "", start, self.out.length, inner))
         elif name in _HEADINGS:
             self.out.newline()
             start = self.out.length
@@ -344,19 +369,48 @@ class _Builder:
                 kinds[i] = "table_section"
             if kinds[i] in {"header", "data"}:
                 following = kinds[i]
-        for (_, _, texts), kind in zip(rows, kinds, strict=True):
+        for (_, cells, texts), kind in zip(rows, kinds, strict=True):
             label = kind in {"table_caption", "table_section"} and sum(map(bool, texts)) == 1
             self.out.newline()
             begin = self.out.length
             self.out.literal(next(t for t in texts if t) if label else " | ".join(texts))
             end = self.out.length
             self.out.newline()
+            self._cell_links(cells, texts, begin, label, aside)
             if kind != "data" and not aside:
                 name = "table_header" if kind == "header" else kind
                 self.spans.append(Span(name, begin, end, table=index))
         self.out.newline()
         if self.out.length > start and not aside:
             self.spans.append(Span("table", start, self.out.length, table=index))
+
+    def _cell_links(
+        self, cells: list[Tag], texts: list[str], begin: int, label: bool, aside: bool
+    ) -> None:
+        """Links inside table cells, located in the row as it was written."""
+        offset = begin
+        for cell, text in zip(cells, texts, strict=True):
+            if label and not text:
+                continue
+            cursor = 0
+            for anchor in cell.find_all("a"):
+                href = _href(anchor)
+                if href is None:
+                    continue
+                words = " ".join(anchor.get_text(" ", strip=True).split())
+                found = text.find(words, cursor) if words else -1
+                if found < 0:
+                    self.links.append(Anchor(href, offset, offset + len(text), aside))
+                    continue
+                cursor = found + len(words)
+                self.links.append(Anchor(href, offset + found, offset + cursor, aside))
+            offset += len(text) + (0 if label else len(" | "))
+
+
+def _href(tag: Tag) -> str | None:
+    value = tag.get("href")
+    href = " ".join(str(value).split()) if isinstance(value, str) else ""
+    return href or None
 
 
 def _row_kind(
@@ -409,4 +463,10 @@ def parse_html(raw: bytes, content_type: str | None = None) -> HtmlDocument:
     builder.walk(root, aside=False)
     body = builder.out.value()  # never starts with a newline, so offsets hold
     spans = tuple(sorted(builder.spans, key=lambda s: (s.start, -s.end)))
-    return HtmlDocument(body, title or None, _publisher(soup), decoding, spans)
+    links = tuple(
+        Anchor(a.href, min(a.start, len(body)), min(a.end, len(body)), a.navigation)
+        for a in builder.links
+    )
+    base = soup.find("base")
+    base_href = _href(base) if isinstance(base, Tag) else None
+    return HtmlDocument(body, title or None, _publisher(soup), decoding, spans, links, base_href)

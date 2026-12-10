@@ -103,6 +103,7 @@ class Limits:
     report_dispatches: int = 8
     queries_per_round: int = 6
     documents_per_round: int = 6
+    max_link_depth: int = 2  # links followed from a search hit or known URL
 
     def __post_init__(self) -> None:
         if self.max_usd <= 0 or self.max_active_seconds <= 0:
@@ -110,6 +111,8 @@ class Limits:
         counts = (self.max_rounds, self.max_model_dispatches, self.max_searches, self.max_fetches)
         if min(counts) < 1 or self.queries_per_round < 1 or self.documents_per_round < 1:
             raise ConfigError("Round, dispatch, search, fetch and per-round limits must be ≥ 1")
+        if self.max_link_depth < 0:
+            raise ConfigError("max_link_depth must be ≥ 0")
         if not Decimal(0) < self.report_reserve_fraction < Decimal(1):
             raise ConfigError("report_reserve_fraction must be between 0 and 1")
         if not 0 < self.report_dispatches < self.max_model_dispatches:

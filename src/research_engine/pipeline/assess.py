@@ -13,6 +13,11 @@
   that cites nothing is unanswered.
 - The request also carries a discovery summary (searches, retained documents,
   refused hosts, permitted publishers) for planning searches; it is never evidence.
+- In full mode it also carries unread links (``pipeline.follow``) for choosing
+  what to open next; they are never evidence. Evidence is filled first, under a
+  budget that keeps a small floor (``LINK_FLOOR`` of the context, at most what the
+  links need) for links; links then take whatever room is left, and the complete
+  serialized request is measured against the context limit.
 """
 
 from __future__ import annotations
@@ -27,6 +32,7 @@ from research_engine.pipeline.caller import Validation, canonical
 from research_engine.pipeline.discovery import Query
 from research_engine.pipeline.errors import ModelOutputInvalid
 from research_engine.pipeline.extract import reference_date
+from research_engine.pipeline.follow import SELECT_LIMIT, Offer, offers, record_choices
 from research_engine.pipeline.knowledge import Assessment, EvidenceItem, Knowledge, signature
 from research_engine.pipeline.outcome import NOT_ASSESSED, CriterionState, CriterionStatus
 from research_engine.pipeline.packing import batches
@@ -35,6 +41,7 @@ from research_engine.pipeline.schemas import CriterionAssessment, RoundAssessmen
 from research_engine.pipeline.stage import Stage
 
 SUPPORT_CAP = 12
+LINK_FLOOR = 10  # links are guaranteed at most 1/LINK_FLOOR of the assessor context
 
 
 @dataclass(frozen=True)
@@ -112,10 +119,16 @@ async def assess(
 ) -> AssessmentOutcome:
     evidence = await knowledge.evidence(stage.brief)
     discovery = await knowledge.discovery(stage.brief)
+    unread = await offers(stage)
     limit = stage.caller.profiles["assessor"].max_context_chars
     # Extra evidence leaves room for the discovery summary, which plans the next
-    # searches; criteria are still grouped by the full limit.
-    budget = limit - min(len(canonical({"discovery": discovery})), limit // 4)
+    # searches, and a small floor for unread links; criteria are still grouped by
+    # the full limit.
+    budget = (
+        limit
+        - min(len(canonical({"discovery": discovery})), limit // 4)
+        - min(len(canonical({"unread_links": link_wire(unread)})), limit // LINK_FLOOR)
+    )
     chosen: dict[tuple[str, ...], list[EvidenceItem]] = {}
 
     def minimum(group: list[Criterion]) -> list[EvidenceItem]:
@@ -143,19 +156,25 @@ async def assess(
     states = {c.criterion_id: stale_state(previous, c.criterion_id) for c in oversized}
     next_queries: list[Query] = []
     languages = set(stage.brief.required_languages)
+    shown: dict[str, Offer] = {}
+    link_choices: dict[str, list[str]] = {}
     for group in groups:
         labels = {f"E{i}": e for i, e in enumerate(items(group), 1)}
         ids = {c.criterion_id for c in group}
+        body, links = with_links(
+            _with(request(group, items(group)), discovery, limit), unread, limit
+        )
+        shown.update((o.url, o) for o in links.values())
         try:
             result = await stage.caller.call(
-                "assessor",
-                _with(request(group, items(group)), discovery, limit),
-                RoundAssessment,
-                _validator(ids, set(labels)),
+                "assessor", body, RoundAssessment, _validator(ids, set(labels), set(links))
             )
         except ModelOutputInvalid:
             states.update({i: stale_state(previous, i) for i in ids})
             continue
+        for choice in [c for c in result.value.follow_links if c.ref in links][:SELECT_LIMIT]:
+            picked = link_choices.setdefault(links[choice.ref].url, [])
+            picked.extend(i for i in choice.criterion_ids if i in ids)
         rows = {r.criterion_id: r for r in result.value.criteria if not _problem(r, ids, labels)}
         for criterion_id in ids:
             row = rows.get(criterion_id)
@@ -166,8 +185,41 @@ async def assess(
                 next_queries.extend(
                     to_query(q, ids) for q in row.next_queries if usable(q, ids, languages)
                 )
+    if shown:
+        await record_choices(stage, shown.values(), link_choices)
     ordered = {c.criterion_id: states[c.criterion_id] for c in stage.brief.criteria}
     return AssessmentOutcome(Assessment(ordered, signature(evidence)), next_queries)
+
+
+def link_wire(unread: list[Offer]) -> list[dict[str, Any]]:
+    return [o.wire(f"L{i}") for i, o in enumerate(unread, 1)]
+
+
+def with_links(
+    request: dict[str, Any], unread: list[Offer], limit: int
+) -> tuple[dict[str, Any], dict[str, Offer]]:
+    """Add as many unread links, in offer order, as keep the whole request within
+    ``limit`` characters; return the request and the links it carries by label."""
+    if not unread:
+        return request, {}
+    wire = link_wire(unread)
+    low, high = 0, len(unread)
+    while low < high:  # the largest prefix that fits
+        middle = (low + high + 1) // 2
+        if len(canonical(_linked(request, wire[:middle]))) <= limit:
+            low = middle
+        else:
+            high = middle - 1
+    if low == 0:
+        return request, {}
+    return _linked(request, wire[:low]), {
+        w["ref"]: o for w, o in zip(wire[:low], unread, strict=False)
+    }
+
+
+def _linked(request: dict[str, Any], links: list[dict[str, Any]]) -> dict[str, Any]:
+    refs = {**request["refs"], **{w["ref"]: "link" for w in links}}
+    return {**request, "unread_links": links, "refs": refs}
 
 
 def assessment_request(
@@ -248,11 +300,17 @@ def _problem(row: CriterionAssessment, ids: set[str], labels: dict[str, Any]) ->
     return f"{row.criterion_id}: unknown evidence {unknown}" if unknown else None
 
 
-def _validator(ids: set[str], labels: set[str]) -> Callable[[RoundAssessment], Validation]:
+def _validator(
+    ids: set[str], labels: set[str], links: set[str] | None = None
+) -> Callable[[RoundAssessment], Validation]:
     def validate(value: RoundAssessment) -> Validation:
         known = dict.fromkeys(labels)
         problems = [_problem(r, ids, known) for r in value.criteria]
+        accepted = len(problems) - sum(map(bool, problems))
+        problems += [
+            f"unknown link {c.ref}" for c in value.follow_links if c.ref not in (links or ())
+        ]
         rejected = tuple(p for p in problems if p)
-        return Validation(accepted=len(problems) - len(rejected), rejected=rejected)
+        return Validation(accepted=accepted, rejected=rejected)
 
     return validate

@@ -8,6 +8,8 @@
 - Criteria are ``tasks`` keyed by a hash of their text, so claims (which need a
   task) carry over between runs and briefs of the project.
 - Denials are ``audit_events`` (``source_denied``), reported, never fetched again.
+- Links found in a retained version are ``document_links`` (see ``pipeline.links``),
+  written once with the version; following them is ``link_states``.
 
 Every query filters by project.
 """
@@ -30,6 +32,7 @@ from research_engine.db.models import (
     AgentExecution,
     AuditEvent,
     Claim,
+    DocumentLink,
     Evidence,
     ResearchTask,
     Source,
@@ -39,6 +42,7 @@ from research_engine.db.models import (
 from research_engine.db.session import Database
 from research_engine.pipeline.brief import Brief, Criterion, SourceRule
 from research_engine.pipeline.errors import IntegrityViolation
+from research_engine.pipeline.links import drafts
 from research_engine.pipeline.repository import RunState
 from research_engine.services.document_text import TEXT_TRANSFORM, SourceText, normalize_text
 
@@ -170,13 +174,19 @@ class Corpus:
         text: str,
         rule: SourceRule,
         read: SourceText | None = None,
+        *,
+        depth: int = 0,
+        discovered: dict[str, Any] | None = None,
     ) -> Retained:
-        """Store one fetched version and its permitted passages. Idempotent per version.
+        """Store one fetched version, its permitted passages and its links. Idempotent
+        per version.
 
+        ``url`` is the canonical final URL, which relative links resolve against.
         ``title`` is the search result's title. The document's own title is preferred
         when it was read without decoding damage. A newer text method (``read.extraction``)
         makes the same bytes a new document version, so earlier versions, their
-        passages and their hashes are never touched.
+        passages and their hashes are never touched. ``depth`` and ``discovered`` say
+        how the URL was reached (0: search or a known URL; n: n links from one).
         """
         project_id = run.project_id
         text, normalization = normalize_text(text)
@@ -211,12 +221,39 @@ class Corpus:
                     **run.tags,
                     "text_normalization": normalization,
                     **_reading(read, title, own_title),
+                    **({"depth": depth} if depth else {}),
+                    **({"discovered_via": discovered} if discovered else {}),
                 },
             )
             session.add(document)
             await session.flush()
-            kept, withheld = self._passages(session, source, document, text, rule)
-            return Retained(document.id, kept, withheld, new=True)
+            spans = self._passages(session, source, document, text, rule)
+            await session.flush()
+            if read is not None and read.links:
+                found, counts = drafts(url, text, read, spans, depth)
+                for link in found:
+                    session.add(
+                        DocumentLink(
+                            project_id=project_id,
+                            source_id=source.id,
+                            acquisition_document_id=document.id,
+                            passage_id=link.passage_id,
+                            ordinal=link.ordinal,
+                            href=link.href,
+                            url=link.url,
+                            anchor_text=link.anchor_text,
+                            heading=link.heading,
+                            context=link.context,
+                            start_offset=link.start,
+                            end_offset=link.end,
+                            navigation=link.navigation,
+                            depth=link.depth,
+                            provenance=dict(run.tags),
+                        )
+                    )
+                document.provenance = {**document.provenance, "links": counts}
+            withheld = sum(1 for _ in segments(text)) - len(spans)
+            return Retained(document.id, len(spans), withheld, new=True)
 
     async def _source(
         self, session: AsyncSession, project_id: uuid.UUID, url: str, title: str, basis: str
@@ -264,15 +301,19 @@ class Corpus:
         document: AcquisitionDocument,
         text: str,
         rule: SourceRule,
-    ) -> tuple[int, int]:
+    ) -> list[tuple[int, int, uuid.UUID]]:
+        """Add the version's passages; return the spans and ids of those retained."""
         allowance = len(text) if rule.full_document else rule.max_passage_chars
-        kept = withheld = 0
+        kept: list[tuple[int, int, uuid.UUID]] = []
         for start, end, chunk in segments(text):
             retain = allowance >= len(chunk)
             allowance -= len(chunk) if retain else 0
-            kept, withheld = kept + retain, withheld + (not retain)
+            passage_id = uuid.uuid4()
+            if retain:
+                kept.append((start, end, passage_id))
             session.add(
                 SourcePassage(
+                    id=passage_id,
                     project_id=source.project_id,
                     source_id=source.id,
                     acquisition_document_id=document.id,
@@ -284,7 +325,7 @@ class Corpus:
                     provenance={"retention": "permitted" if retain else "withheld"},
                 )
             )
-        return kept, withheld
+        return kept
 
     def _store_bytes(self, project_id: uuid.UUID, content: bytes) -> tuple[str, str]:
         """Content-addressed, written once; an existing file must still match its hash."""

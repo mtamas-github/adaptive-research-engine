@@ -116,6 +116,7 @@ class Receipt:
     input_tokens: int | None = None
     output_tokens: int | None = None
     details: dict[str, Any] = field(default_factory=dict)
+    rejected: tuple[str, ...] = ()  # items of the reply the stage's validator refused, why
 
 
 def owned(column: Any, run: RunState) -> Any:
@@ -392,6 +393,8 @@ class Repository:
             ).one()
             row.status, row.error = receipt.status, receipt.error
             row.output = {**(row.output or {}), "text": receipt.text, "usable": receipt.usable}
+            if receipt.rejected:
+                row.output = {**row.output, "rejected": list(receipt.rejected)}
             session.add(
                 UsageRecord(
                     project_id=run.project_id,

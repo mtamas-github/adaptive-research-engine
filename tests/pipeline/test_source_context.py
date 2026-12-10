@@ -82,7 +82,7 @@ def extract_with_context(request: dict[str, Any]) -> ExtractionChoices:
         {
             "claims": [
                 {
-                    "text": f"Figures in {p['ref']}",
+                    "text": f"Figures at {p['locator']}",
                     "kind": "direct",
                     "requirement_ids": ids[:1],
                     "applicable_jurisdictions": [],

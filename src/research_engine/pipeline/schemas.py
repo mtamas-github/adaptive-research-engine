@@ -35,8 +35,17 @@ class CriterionAssessment(StrictModel):
     disconfirmation_examined: bool = False
 
 
+class LinkChoice(StrictModel):
+    """An unread link the assessor chooses to open next (its request-local label)."""
+
+    ref: str = Field(min_length=2, max_length=8)
+    criterion_ids: list[str] = Field(max_length=20)
+    reason: str = Field(max_length=400)
+
+
 class RoundAssessment(StrictModel):
     criteria: list[CriterionAssessment] = Field(min_length=1, max_length=40)
+    follow_links: list[LinkChoice] = Field(default_factory=list, max_length=6)
 
 
 Classification = Literal["verified_fact", "supported_inference", "provisional", "contradictory"]

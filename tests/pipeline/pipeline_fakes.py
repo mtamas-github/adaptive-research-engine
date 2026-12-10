@@ -204,7 +204,7 @@ def extract_each_passage(stance: str = "supporting") -> Handler:
             {
                 "claims": [
                     {
-                        "text": f"Claim from {p['ref']}: {p['text'][:200]}",
+                        "text": f"Claim: {p['text'][:200]}",
                         "kind": "direct",
                         "requirement_ids": criteria_by_marker(p["text"], ids),
                         "applicable_jurisdictions": [],

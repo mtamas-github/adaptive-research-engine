@@ -183,7 +183,7 @@ class Caller:
                 continue
             value, validation = _parse(reply.text, schema, validate)
             await self._settle_reply(
-                dispatch, profile, reply, value is not None and validation.usable
+                dispatch, profile, reply, value is not None and validation.usable, validation
             )
             return value, validation, used
         raise ProviderUnavailable(f"{role}: retries exhausted ({failure})") from failure
@@ -206,7 +206,12 @@ class Caller:
         )
 
     async def _settle_reply(
-        self, dispatch: Dispatch, profile: ModelProfile, reply: ModelReply, usable: bool
+        self,
+        dispatch: Dispatch,
+        profile: ModelProfile,
+        reply: ModelReply,
+        usable: bool,
+        validation: Validation | None = None,
     ) -> None:
         known = reply.usage_known
         price = (
@@ -226,6 +231,7 @@ class Caller:
                 usable=usable,
                 input_tokens=reply.input_tokens,
                 output_tokens=reply.output_tokens,
+                rejected=validation.rejected if validation else (),
             ),
         )
 

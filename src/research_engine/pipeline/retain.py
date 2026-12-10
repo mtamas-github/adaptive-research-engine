@@ -3,6 +3,10 @@
 Every fetch is admitted and recorded. A redirect chain is checked hop by hop
 after the fetch; a refused hop retains nothing and is recorded as a denial.
 Restriction markers in the text hold the document back the same way.
+
+Each candidate's outcome is reported by URL: ``retained``, ``unchanged`` (this
+version was already held), ``denied``, or ``failed`` with whether a later attempt
+could succeed (transport errors, timeouts, 408/425/429 and 5xx are recoverable).
 """
 
 from __future__ import annotations
@@ -25,6 +29,16 @@ from research_engine.services.document_text import read_document
 MAX_PDF_PAGES = 2_000
 
 
+RECOVERABLE_STATUS = frozenset({408, 425, 429, 500, 502, 503, 504})
+
+
+@dataclass(frozen=True)
+class Outcome:
+    status: str  # retained | unchanged | denied | failed
+    reason: str = ""
+    recoverable: bool = False
+
+
 @dataclass
 class RetainSummary:
     documents: int = 0
@@ -32,20 +46,23 @@ class RetainSummary:
     withheld: int = 0
     denied: list[str] = field(default_factory=list)
     failed: list[str] = field(default_factory=list)
+    outcomes: dict[str, Outcome] = field(default_factory=dict)  # by candidate URL
 
 
 async def retain(stage: Stage, candidates: list[Candidate]) -> RetainSummary:
     summary = RetainSummary()
     for candidate in candidates:
-        page = await _fetch(stage, candidate.url)
+        page, failure = await _fetch(stage, candidate.url)
         if page is None:
             summary.failed.append(candidate.url)
+            recoverable = failure is None or failure.retryable
+            summary.outcomes[candidate.url] = Outcome("failed", str(failure or ""), recoverable)
             continue
-        await _keep(stage, candidate, page, summary)
+        summary.outcomes[candidate.url] = await _keep(stage, candidate, page, summary)
     return summary
 
 
-async def _fetch(stage: Stage, url: str) -> FetchedPage | None:
+async def _fetch(stage: Stage, url: str) -> tuple[FetchedPage | None, ProviderError | None]:
     bound = Bound(usd=Decimal(0), seconds=stage.fetch_timeout)
     stage.ledger.admit(Kind.FETCH, bound)
     dispatch = Dispatch(
@@ -59,10 +76,11 @@ async def _fetch(stage: Stage, url: str) -> FetchedPage | None:
     await stage.repo.begin(stage.run, dispatch)
     page: FetchedPage | None = None
     error: str | None = None
+    failure: ProviderError | None = None
     try:
         page = await stage.fetch.fetch(url)
-    except ProviderError as failure:
-        error = str(failure)
+    except ProviderError as caught:
+        failure, error = caught, str(caught)
     stage.ledger.settle(bound, Decimal(0))
     await stage.repo.settle(
         stage.run,
@@ -76,26 +94,26 @@ async def _fetch(stage: Stage, url: str) -> FetchedPage | None:
             details={"status": page.status if page else None},
         ),
     )
-    return page
+    return page, failure
 
 
 async def _keep(
     stage: Stage, candidate: Candidate, page: FetchedPage, summary: RetainSummary
-) -> None:
+) -> Outcome:
     chain = page.redirect_chain or (page.requested_url, page.final_url)
     decision = decide_chain(stage.brief.source_policy, chain)
     if decision.rule is None:
         await stage.corpus.record_denial(stage.run, decision.url, decision.reason)
         summary.denied.append(decision.url)
-        return
+        return Outcome("denied", decision.reason)
     if page.status != 200:
         summary.failed.append(decision.url)
-        return
+        return Outcome("failed", f"HTTP {page.status}", page.status in RECOVERABLE_STATUS)
     try:
         read = await asyncio.to_thread(read_document, page.body, page.content_type, MAX_PDF_PAGES)
     except PyPdfError:
         summary.failed.append(decision.url)
-        return
+        return Outcome("failed", "unreadable PDF")
     text = read.text
     marker = next(
         (m for m in decision.rule.restriction_markers if m.casefold() in text.casefold()), None
@@ -104,11 +122,21 @@ async def _keep(
         reason = f"restriction marker {marker!r} found; held back"
         await stage.corpus.record_denial(stage.run, decision.url, reason)
         summary.denied.append(decision.url)
-        return
+        return Outcome("denied", reason)
     kept = await stage.corpus.retain(
-        stage.run, decision.url, candidate.title, page.body, text, decision.rule, read
+        stage.run,
+        decision.url,
+        candidate.title,
+        page.body,
+        text,
+        decision.rule,
+        read,
+        depth=candidate.depth,
+        discovered=dict(candidate.via) if candidate.via else None,
     )
-    if kept.new:
-        summary.documents += 1
-        summary.passages += kept.passages
-        summary.withheld += kept.withheld
+    if not kept.new:
+        return Outcome("unchanged")
+    summary.documents += 1
+    summary.passages += kept.passages
+    summary.withheld += kept.withheld
+    return Outcome("retained")

@@ -2,13 +2,15 @@
 
 ``run`` opens or resumes a run, researches within the brief's mode, saves how
 research ended, checks integrity, reloads the corpus and writes the report.
-Each round: process retained work, acquire (full mode only), assess when the
-verified evidence changed, save the round, stop when answered or nothing is left.
+Each round: process retained work, acquire (full mode only: known URLs, links the
+assessor selected, search), assess when the verified evidence changed, save the
+round, stop when answered or nothing is left. Selected links not yet fetched are
+work: a round that fetches any has done something, so the run does not stop while
+feasible link work remains (``pipeline.follow``).
 """
 
 from __future__ import annotations
 
-import json
 import uuid
 from collections.abc import Mapping
 from dataclasses import asdict, dataclass, field, replace
@@ -21,9 +23,10 @@ from research_engine.db.session import Database
 from research_engine.pipeline.assess import assess
 from research_engine.pipeline.boundary import FetchPort, ModelPort, Role, SearchPort
 from research_engine.pipeline.brief import Brief, Mode
-from research_engine.pipeline.caller import Caller, digest
+from research_engine.pipeline.caller import Caller
 from research_engine.pipeline.corpus import Corpus
 from research_engine.pipeline.discovery import (
+    Candidate,
     Query,
     known_candidates,
     required_language_queries,
@@ -32,6 +35,7 @@ from research_engine.pipeline.discovery import (
 )
 from research_engine.pipeline.errors import IntegrityViolation, ProviderUnavailable, ResourceLimit
 from research_engine.pipeline.extract import extract
+from research_engine.pipeline.follow import pending, pending_count, settle
 from research_engine.pipeline.knowledge import Assessment, EvidenceItem, Knowledge, signature
 from research_engine.pipeline.ledger import Ledger
 from research_engine.pipeline.outcome import (
@@ -44,6 +48,7 @@ from research_engine.pipeline.outcome import (
     to_json,
 )
 from research_engine.pipeline.plan import plan
+from research_engine.pipeline.policy import policy_digest
 from research_engine.pipeline.repository import Repository, Scope
 from research_engine.pipeline.retain import retain
 from research_engine.pipeline.stage import Stage
@@ -118,8 +123,7 @@ async def run(
 
 
 def policy_hash(brief: Brief) -> str:
-    policy = asdict(brief.source_policy)
-    return digest(json.dumps(policy, sort_keys=True, default=sorted))
+    return policy_digest(brief.source_policy)
 
 
 # --------------------------------------------------------------------------- research
@@ -164,8 +168,17 @@ async def _round(
             worked = True
         states = {cid: s.status for cid, s in previous.states.items()} if previous else {}
         todo = await unattempted(stage, queries + required_language_queries(brief), states)
+        slots, links = brief.limits.documents_per_round, await pending(stage)
+        # Scheduling, not a quota: with searches to run, selected links start with half
+        # the round's documents, and any slot search leaves unused goes back to links.
+        first = links[: slots // 2 if todo else slots]
+        followed = await _follow(stage, first)
         if todo:
-            await retain(stage, await search(stage, todo))
+            chosen = await search(stage, todo, slots - len(first))
+            await retain(stage, chosen)
+            spare = slots - len(first) - len(chosen)
+            followed += await _follow(stage, links[len(first) : len(first) + max(spare, 0)])
+        if followed or todo:
             await _process(stage)
             worked = True
     evidence = await knowledge.evidence(brief)
@@ -185,6 +198,15 @@ async def _round(
         stage.run, round_no, [asdict(q) for q in carried], stage.ledger.active_seconds
     )
     return (StopReason.ANSWERED if answered else None), carried
+
+
+async def _follow(stage: Stage, candidates: list[Candidate]) -> int:
+    """Fetch selected links through the ordinary retention path; record each outcome."""
+    if not candidates:
+        return 0
+    summary = await retain(stage, candidates)
+    await settle(stage, candidates, summary)
+    return len(candidates)
 
 
 async def _process(stage: Stage) -> bool:
@@ -233,6 +255,7 @@ async def report(stage: Stage, knowledge: Knowledge, ended: Mapping[str, Any]) -
         unverified_links=await knowledge.unverified_links(brief.project_id),
         review_reason=review,
         retained_documents=len(await stage.corpus.retained_urls(brief.project_id)),
+        pending_link_fetches=await pending_count(stage),
     )
     written = await write(stage, evidence, facts)
     counts = await knowledge.run_counts(state)

@@ -37,8 +37,21 @@ evidence: never cite it or answer from it. Use it only to plan next_queries:
   original and search it by name or site:, preferring permitted publishers that
   have yielded no documents yet over those already searched.
 
-Never mention the evidence labels (E1, E2, ...) in answers or gaps; they mean nothing
-outside this request. Write gaps as plain statements of what is missing.
+You may also receive "unread_links", labelled L1, L2, ...: links found in documents
+already retained, with their anchor text, the heading above them, a little
+surrounding text, the page they were found on, and whether they sit in the page's
+navigation. They have not been read and are not evidence: never cite them or
+answer from them. Return follow_links: at most six links to open next, each with
+its ref, the criterion ids it would help and a short reason. Choose a link only
+when its text, heading, context or address indicates an original product, table,
+dataset, metadata or methodology page, specification, price list, documentation or
+listing that would close a stated gap. A navigation link can be the right choice
+(pricing, products, customers, documentation). Prefer a link to an original over
+another search when it plainly addresses the gap. Return an empty list when none
+fits or no links were given.
+
+Never mention the evidence labels (E1, E2, ...) or link labels (L1, L2, ...) in
+answers or gaps; they mean nothing outside this request. Write gaps as plain statements of what is missing.
 
 Weigh opposing evidence. Never answer from outside knowledge. Return every
 criterion you were given. Return JSON only.

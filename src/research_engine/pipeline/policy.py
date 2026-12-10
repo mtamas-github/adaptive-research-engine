@@ -6,7 +6,9 @@ chain must pass, so a permitted page cannot launder a denied one.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+import hashlib
+import json
+from dataclasses import asdict, dataclass
 from urllib.parse import unquote, urlsplit
 
 from research_engine.acquisition_config import AcquisitionConfig
@@ -15,6 +17,12 @@ from research_engine.services.retrieval import UnsafeURL, canonical_url
 
 UNREVIEWED = "is not a reviewed publisher"
 PATH_NOT_GRANTED = "is reviewed, but this path is not among its permitted paths"
+
+
+def policy_digest(policy: SourcePolicy) -> str:
+    """Identity of a frozen source policy: decisions made under it apply only to it."""
+    encoded = json.dumps(asdict(policy), sort_keys=True, default=sorted)
+    return hashlib.sha256(encoded.encode()).hexdigest()
 
 
 @dataclass(frozen=True)

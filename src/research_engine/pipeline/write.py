@@ -68,6 +68,7 @@ class Facts:
     unverified_links: int
     review_reason: str | None = None
     retained_documents: int = 0
+    pending_link_fetches: int = 0
 
 
 @dataclass(frozen=True)
@@ -631,4 +632,6 @@ def _appendix(facts: Facts) -> list[str]:
         f"- Passages not yet extracted: {facts.unprocessed_passages}",
         f"- Evidence links not yet verified: {facts.unverified_links}",
     ]
+    if facts.pending_link_fetches:
+        out.append(f"- Selected links not yet fetched: {facts.pending_link_fetches}")
     return out

@@ -21,6 +21,7 @@ from collections import Counter
 from collections.abc import Mapping
 from dataclasses import dataclass
 from decimal import Decimal
+from typing import Any
 from urllib.parse import urlsplit
 
 from research_engine.pipeline.boundary import SearchHit
@@ -50,6 +51,8 @@ class Candidate:
     url: str
     title: str
     query: Query
+    depth: int = 0  # links followed from a search hit or known URL to reach it
+    via: Mapping[str, Any] | None = None  # how a followed link was found
 
 
 def query_identity(brief: Brief, query: Query) -> str:
@@ -146,10 +149,11 @@ async def known_candidates(stage: Stage) -> list[Candidate]:
     return chosen
 
 
-async def search(stage: Stage, queries: list[Query]) -> list[Candidate]:
-    """Run the queries and select this round's candidates."""
+async def search(stage: Stage, queries: list[Query], slots: int | None = None) -> list[Candidate]:
+    """Run the queries and select up to ``slots`` candidates (default: the round's)."""
     results = [(query, await _search_one(stage, query)) for query in queries]
-    return await _select(stage, results)
+    limit = stage.brief.limits.documents_per_round if slots is None else slots
+    return await _select(stage, results, limit)
 
 
 async def _search_one(stage: Stage, query: Query) -> tuple[SearchHit, ...]:
@@ -211,7 +215,7 @@ async def _settle(
 
 
 async def _select(
-    stage: Stage, results: list[tuple[Query, tuple[SearchHit, ...]]]
+    stage: Stage, results: list[tuple[Query, tuple[SearchHit, ...]]], slots: int
 ) -> list[Candidate]:
     project = stage.brief.project_id
     retained = await stage.corpus.retained_urls(project)
@@ -223,7 +227,7 @@ async def _select(
         row = [(query, hits[rank]) for query, hits in results if rank < len(hits)]
         row.sort(key=lambda pair: per_host[_host(pair[1].url)])  # stable: query order kept
         for query, hit in row:
-            if len(chosen) >= stage.brief.limits.documents_per_round:
+            if len(chosen) >= slots:
                 break
             decision = decide(stage.brief.source_policy, hit.url)
             if decision.url in seen:

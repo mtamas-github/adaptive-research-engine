@@ -70,6 +70,7 @@ class LimitsEntry(StrictModel):
     report_dispatches: int = 8
     queries_per_round: int = 6
     documents_per_round: int = 6
+    max_link_depth: int = 2  # links followed from a search hit or known URL
 
 
 class BriefFile(StrictModel):

@@ -6,13 +6,22 @@ structural context that applies to it (C1, …: quoted from elsewhere in the sam
 document version; see ``pipeline.context``). A claim cites passages and may name
 the context it relies on; that context is recorded with each evidence link.
 Each claim is validated on its own: unknown labels, unknown criteria, no
-references, or context from a document none of its passages belongs to reject
-that claim only. A batch the model cannot answer even after
+references, context from a document none of its passages belongs to, passages
+from more than one document version, or a request label leaked into the claim
+text reject that claim only; the reason is recorded with the dispatch and the
+other claims of the reply are kept. A batch the model cannot answer even after
 the correction is marked skipped, so it never stays pending forever.
+
+Label leakage is checked deterministically: a token such as ``P3``, ``D1`` or
+``C2`` counts only when that exact label was issued in this request and the
+same token does not occur in any text the claim may legitimately quote (its
+cited passages, their documents' metadata and the context items of those
+documents), so identifiers that appear in the source are never rejected.
 """
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
@@ -32,6 +41,7 @@ def reference_date(stage: Stage) -> str | None:
 
 
 CHARS_PER_OUTPUT_TOKEN = 4  # input characters per reply token, from live runs
+LABEL = re.compile(r"(?<![\w.\-/])[PDC][1-9][0-9]*(?![\w\-/])")
 
 
 @dataclass
@@ -137,10 +147,39 @@ def _problem(
     if unknown:
         return f"unknown context labels {unknown}"
     cited = {labels[r.passage_id].document_id for r in claim.references}
+    if len(cited) > 1:
+        return f"claim cites passages of {len(cited)} document versions: {claim.text[:80]}"
     foreign = [c for c in claim.context_refs if wire.by_ref[c].document_id not in cited]
     if foreign:
         return f"context {foreign} is not from the document of a cited passage"
+    leaked = leaked_labels(claim, labels, wire)
+    if leaked:
+        return f"request labels {leaked} in claim text: {claim.text[:80]}"
     return None
+
+
+def leaked_labels(claim: ClaimChoice, labels: dict[str, PassageRow], wire: Labelled) -> list[str]:
+    """Request-local labels written into the claim's own text (see the module notes)."""
+    issued = {*labels, *wire.documents.values(), *wire.by_ref}
+    found = [t for t in dict.fromkeys(LABEL.findall(claim.text)) if t in issued]
+    if not found:
+        return []
+    cited = [labels[r.passage_id] for r in claim.references]
+    documents = {p.document_id for p in cited}
+    quotable = [p.text or "" for p in cited]
+    quotable += [
+        " ".join(str(v) for k, v in block.items() if k != "ref")  # its own label is not text
+        for document_id, ref in wire.documents.items()
+        if document_id in documents
+        for block in wire.blocks
+        if block.get("ref") == ref
+    ]
+    quotable += [i.text for i in wire.by_ref.values() if i.document_id in documents]
+    return [t for t in found if not any(_mentions(t, q) for q in quotable)]
+
+
+def _mentions(token: str, text: str) -> bool:
+    return re.search(rf"(?<![\w.\-/]){re.escape(token)}(?![\w\-/])", text) is not None
 
 
 def _draft(claim: ClaimChoice, labels: dict[str, PassageRow], wire: Labelled) -> ClaimDraft:

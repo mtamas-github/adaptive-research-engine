@@ -4,8 +4,12 @@ from __future__ import annotations
 
 import hashlib
 import io
+import re
 from dataclasses import dataclass, field
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from research_engine.services.html_document import Anchor
 
 TEXT_TRANSFORM = "postgres-text-v1:nul-to-replacement-character"
 
@@ -78,6 +82,8 @@ class SourceText:
     decoding: dict[str, Any] | None = None
     structure: dict[str, Any] | None = None
     extraction: str | None = None
+    links: tuple[Anchor, ...] = ()
+    base_href: str | None = None
 
 
 def read_document(raw: bytes, content_type: str | None, max_pdf_pages: int) -> SourceText:
@@ -91,7 +97,7 @@ def read_document(raw: bytes, content_type: str | None, max_pdf_pages: int) -> S
 
     if raw.startswith(b"%PDF"):
         text, notes = document_text(raw, max_pdf_pages)
-        return SourceText(text, notes)
+        return SourceText(text, notes, links=text_links(text))
     if looks_like_html(raw, content_type):
         page = parse_html(raw, content_type)
         return SourceText(
@@ -101,6 +107,24 @@ def read_document(raw: bytes, content_type: str | None, max_pdf_pages: int) -> S
             decoding=page.decoding.record(),
             structure=page.structure(),
             extraction=STRUCTURE_METHOD,
+            links=page.links,
+            base_href=page.base_href,
         )
     text, decoding = decode(raw, content_type)
-    return SourceText(text, decoding=decoding.record(), extraction="decoded-text-v1")
+    return SourceText(
+        text, decoding=decoding.record(), extraction="decoded-text-v1", links=text_links(text)
+    )
+
+
+_URL = re.compile(r"https?://[^\s<>\"'()\[\]{}|\\^`]+")
+
+
+def text_links(text: str) -> tuple[Anchor, ...]:
+    """Absolute URLs written in plain text; the URL is its own anchor text."""
+    from research_engine.services.html_document import Anchor
+
+    found = []
+    for match in _URL.finditer(text):
+        url = match.group().rstrip(".,;:!?")
+        found.append(Anchor(url, match.start(), match.start() + len(url)))
+    return tuple(found)
