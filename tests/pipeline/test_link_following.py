@@ -46,6 +46,7 @@ from research_engine.pipeline.follow import (
     pending,
     record_choices,
     settle,
+    sorting_control,
 )
 from research_engine.pipeline.knowledge import Knowledge
 from research_engine.pipeline.links import ancestor, resolve, unreadable
@@ -233,6 +234,42 @@ def test_links_fill_only_the_room_left_in_the_request():
     assert list(carried) == [f"L{i}" for i in range(1, len(carried) + 1)]
     assert with_links(request, unread, len(canonical(request)))[1] == {}
     assert len(with_links(request, unread, 10**6)[1]) == 40
+
+
+def test_only_a_listings_own_sort_controls_are_recognised():
+    listing = f"{SITE}/data/"
+    for url in (f"{listing}?C=N%3BO%3DD", f"{listing}?C=M&O=A", f"{listing}?C=S"):
+        assert sorting_control(listing, url)
+    for url in (
+        f"{listing}?page=2",  # pagination of the same path
+        f"{listing}?C=N&page=2",  # sorting plus another parameter
+        f"{SITE}/other/?C=N%3BO%3DD",  # another path
+        f"{listing}?C=Z",  # not a server-index column
+        f"{SITE}/report?C=N",  # not the listing's path
+        listing,
+    ):
+        assert not sorting_control(listing, url), url
+
+
+async def test_offers_show_informative_records_and_skip_sort_controls(harness):
+    listing = f"{SITE}/data/"
+    page = Page(
+        "<html><head><title>Index of /data/</title></head><body><h1>Index of /data/</h1>"
+        "<table><tr><th><a href='?C=N;O=D'>Name</a></th><th><a href='?C=M;O=A'>Last modified</a>"
+        "</th></tr>"
+        "<tr><td><a href='daily/'><img src='/icons/folder.gif' alt=''></a></td>"
+        "<td><a href='daily/'>daily/</a></td><td>2026-12-04 10:00</td><td>-</td></tr>"
+        "<tr><td><a href='?page=2'>Next page</a></td><td>-</td></tr></table></body></html>"
+    )
+    s = await stage(harness, FakeWeb(pages={listing: page}))
+    await retain(s, [Candidate(listing, "", QUERY)])
+    recorded = await link_rows(harness)
+    daily = [r for r in recorded if r.url == f"{listing}daily/"]
+    assert len(daily) == 2 and {r.anchor_text for r in daily} == {"", "daily/"}  # both kept
+    shown = {o.url: o for o in await offers(s)}
+    assert shown[f"{listing}daily/"].text == "daily/"  # the named record, not the icon
+    assert f"{listing}?page=2" in shown  # a legitimate query URL is still offered
+    assert not any("C=" in url for url in shown)  # sort controls are not
 
 
 # --------------------------------------------------------------------------- recording

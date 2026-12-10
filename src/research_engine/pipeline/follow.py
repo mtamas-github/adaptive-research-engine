@@ -12,6 +12,12 @@ denial or failure under one policy never suppresses a link under another.
   readily as a page that yielded evidence; within a document, two body links then
   one navigation link, so navigation is a signal, not an exclusion; links offered
   before and not chosen go after those never offered, so offers rotate.
+- When several records name the same URL (a listing's icon link and name link,
+  or the same link on several pages), the offer shows the most informative one:
+  non-empty anchor text first, then the longer context. All records are kept.
+- A directory listing's own column-sorting controls (a link back to the listing's
+  path whose query only sets the sort column and order, ``?C=N;O=D``) are not
+  offered. Other query URLs, including pagination of the same path, are.
 - Selection: the assessor picks at most ``SELECT_LIMIT`` per dispatch, in the same
   call that proposes searches. A selected link stays actionable work until it is
   fetched, denied, or has failed permanently or ``MAX_ATTEMPTS`` times.
@@ -21,12 +27,13 @@ denial or failure under one policy never suppresses a link under another.
 
 from __future__ import annotations
 
+import re
 import uuid
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import parse_qsl, urlsplit
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -81,6 +88,7 @@ class _Row:
     retrieved_at: datetime
     title: str
     host: str
+    document_url: str = ""
 
 
 def _policy(stage: Stage) -> str:
@@ -98,7 +106,7 @@ async def _rows(session: AsyncSession, project_id: uuid.UUID) -> list[_Row]:
         )
     )
     return [
-        _Row(link, retrieved, title or "", urlsplit(url).hostname or "")
+        _Row(link, retrieved, title or "", urlsplit(url).hostname or "", url)
         for link, retrieved, title, url in result.all()
     ]
 
@@ -115,6 +123,32 @@ async def _states(
 def actionable(state: LinkState) -> bool:
     return state.status == "selected" or (
         state.status == "failed" and state.attempts < MAX_ATTEMPTS
+    )
+
+
+SORT_COLUMN = re.compile(r"[NMSD](;O=[AD])?")
+
+
+def sorting_control(document_url: str, url: str) -> bool:
+    """A listing's sort link: same path as the listing, query only C (column) and
+    O (order) with the server-index values, e.g. ``?C=N;O=D`` or ``?C=M&O=A``."""
+    doc, link = urlsplit(document_url), urlsplit(url)
+    if (doc.hostname, doc.path) != (link.hostname, link.path) or not link.query:
+        return False
+    pairs = parse_qsl(link.query, keep_blank_values=True)
+    values = dict(pairs)
+    if not pairs or set(values) - {"C", "O"} or len(values) != len(pairs) or "C" not in values:
+        return False
+    if "O" in values:
+        return bool(re.fullmatch(r"[NMSD]", values["C"]) and re.fullmatch(r"[AD]", values["O"]))
+    return bool(SORT_COLUMN.fullmatch(values["C"]))
+
+
+def informative(rows: list[_Row]) -> _Row:
+    """The record to show for one URL: non-empty anchor text, then longer context."""
+    return min(
+        rows,
+        key=lambda r: (not r.link.anchor_text.strip(), -len(r.link.context), r.link.depth),
     )
 
 
@@ -148,6 +182,8 @@ async def offers(stage: Stage, count: int = OFFER_COUNT) -> list[Offer]:
             continue
         if row.link.depth > brief.limits.max_link_depth or unreadable(url):
             continue
+        if sorting_control(row.document_url, url):
+            continue
         if not decide(brief.source_policy, url).permitted:
             continue
         usable.append(row)
@@ -164,8 +200,10 @@ async def offers(stage: Stage, count: int = OFFER_COUNT) -> list[Offer]:
         ordered = interleave(sorted((r.link for r in document_rows), key=lambda x: x.ordinal))
         queues.append([info[link.id] for link in ordered])
     referrers: dict[str, set[uuid.UUID]] = {}
+    records: dict[str, list[_Row]] = {}
     for row in usable:
         referrers.setdefault(row.link.url, set()).add(row.link.acquisition_document_id)
+        records.setdefault(row.link.url, []).append(row)
     sequence: list[_Row] = []
     taken: set[str] = set()
     for rank in range(max((len(q) for q in queues), default=0)):
@@ -174,6 +212,7 @@ async def offers(stage: Stage, count: int = OFFER_COUNT) -> list[Offer]:
                 taken.add(queue[rank].link.url)
                 sequence.append(queue[rank])
     sequence.sort(key=lambda r: states[r.link.url].offers if r.link.url in states else 0)
+    shown = [informative(records[row.link.url]) for row in sequence[:count]]
     return [
         Offer(
             url=row.link.url,
@@ -182,10 +221,10 @@ async def offers(stage: Stage, count: int = OFFER_COUNT) -> list[Offer]:
             context=row.link.context,
             linked_from=row.title or row.host,
             navigation=row.link.navigation,
-            depth=row.link.depth,
+            depth=min(r.link.depth for r in records[row.link.url]),
             referrers=len(referrers[row.link.url]),
         )
-        for row in sequence[:count]
+        for row in shown
     ]
 
 
