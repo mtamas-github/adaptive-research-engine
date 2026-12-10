@@ -20,7 +20,10 @@ claim and which links are needed. A link is verified when its passage establishe
 the claim alone, or when it is one of the needed links of a set that establishes it
 together; every passage keeps its own reference, document version and hash. Sets
 are bounded (``MAX_SET`` passages), never span documents or stances, and a set too
-large to send is verified link by link.
+large to send is verified link by link. When a claim's set cannot be judged whole
+(more passages than ``MAX_SET``, or too large to send), a link that does not stand
+alone is marked ``unverifiable`` with the reason, not rejected: the complete
+evidence was never evaluated. A contradiction is still a rejection.
 """
 
 from __future__ import annotations
@@ -79,6 +82,22 @@ def units(links: list[LinkRow]) -> list[Unit]:
         members = sorted(grouped[key], key=lambda link: link.start)
         out.extend(tuple(members[i : i + MAX_SET]) for i in range(0, len(members), MAX_SET))
     return out
+
+
+INCOMPLETE_SET = (
+    "evidence set not evaluated whole (more passages than the set limit, or too large "
+    "for the verifier context); not supported on the part seen, not a rejection"
+)
+
+
+def partial_views(links: list[LinkRow]) -> set[Any]:
+    """Evidence ids of links whose claim cites more than ``MAX_SET`` passages of one
+    version: each of its sets shows only part of the cited evidence."""
+    counts: dict[tuple[Any, Any], list[Any]] = {}
+    for link in links:
+        if link.stance == "supporting" and link.claim_id is not None and link.document_id:
+            counts.setdefault((link.claim_id, link.document_id), []).append(link.evidence_id)
+    return {e for ids in counts.values() if len(ids) > MAX_SET for e in ids}
 
 
 def _label(group: list[Unit]) -> _Labels:
@@ -148,11 +167,16 @@ async def verify(stage: Stage) -> VerifySummary:
         return request
 
     limit = stage.caller.profiles["verifier"].max_context_chars
+    # Links whose evidence set cannot be judged whole (more than MAX_SET passages, or
+    # too large for the verifier context): an unsupported outcome on a partial view
+    # is "unverifiable", never a factual rejection.
+    incomplete = partial_views(pending)
     queue: list[Unit] = []
     for unit in units(pending):
         # A set too large to send whole is verified link by link.
         if len(unit) > 1 and len(canonical(build([unit]))) > limit:
             queue.extend((link,) for link in unit)
+            incomplete.update(link.evidence_id for link in unit)
         else:
             queue.append(unit)
     groups, oversized = batches(queue, build, limit)
@@ -185,18 +209,29 @@ async def verify(stage: Stage) -> VerifySummary:
         }
         outcomes = _complete_sets(outcomes, sets)
         decided: dict[Any, tuple[bool, dict[str, Any]]] = {}
+        unjudged: dict[Any, tuple[bool, dict[str, Any]]] = {}
         for ref, (passed, how) in outcomes.items():
+            evidence_id = labels.links[ref].evidence_id
             set_verdict = sets.get(labels.set_of.get(ref, ""))
             detail = _detail(verdicts[ref], offered[ref], wire)
             detail["support_basis"] = how
             if set_verdict is not None:
                 detail["evidence_set"] = _set_record(set_verdict, labels)
-            decided[labels.links[ref].evidence_id] = (passed, detail)
+            if not passed and evidence_id in incomplete and how != "contradicts":
+                detail["unverifiable"] = INCOMPLETE_SET
+                unjudged[evidence_id] = (False, detail)
+                continue
+            decided[evidence_id] = (passed, detail)
             summary.collective += passed and how == "collective"
         await stage.corpus.save_verdicts(stage.brief.project_id, decided, run=stage.run)
+        if unjudged:
+            await stage.corpus.save_verdicts(
+                stage.brief.project_id, unjudged, run=stage.run, status_if_rejected="unverifiable"
+            )
         summary.verified += sum(passed for passed, _ in decided.values())
         summary.rejected += sum(not passed for passed, _ in decided.values())
-        summary.unanswered += len(labels.links) - len(decided)  # stay pending for the next round
+        summary.unverifiable += len(unjudged)
+        summary.unanswered += len(labels.links) - len(decided) - len(unjudged)
     return summary
 
 

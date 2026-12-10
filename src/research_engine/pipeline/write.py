@@ -6,8 +6,8 @@ Degrades in order: narrative, partial narrative, cited fallback, no-evidence rep
   stays in one part; each part is told it is partial and what was already stated.
   One more writer call then consolidates the parts' statements (by label) into one
   report: a direct answer, merged sections, comparison tables, and duplicates or
-  superseded conclusions dropped with the statements that replace them. Contradictory
-  statements are never dropped, and any statement the consolidation leaves out is
+  superseded conclusions dropped with the statements that replace them. Statements
+  recording conflicting sources are never dropped, and any statement the consolidation leaves out is
   reinstated, so no finding or qualification is lost. If consolidation fails, the
   parts are kept as written.
 - Statements are validated one by one: unknown references and affirmative statements
@@ -345,7 +345,9 @@ def bind_consolidation(value: ConsolidatedReport, by_ref: dict[str, _Statement])
       them, citing the union of their evidence and keeping their qualifications
       unless it states its own.
     - A drop is honoured only if the statements replacing it are kept and the
-      dropped statement is not contradictory (source conflict is never "superseded").
+      dropped statement does not record a source conflict (``source_conflict``):
+      conflicting sources are never "superseded", while a writer's own conclusion
+      drawn from incomplete or wrongly scoped evidence can be.
     - Every statement neither kept nor validly dropped is reinstated under its
       original section title.
     """
@@ -400,7 +402,7 @@ def bind_consolidation(value: ConsolidatedReport, by_ref: dict[str, _Statement])
         for d in value.dropped
         if d.statement_id in by_ref
         and d.statement_id not in used
-        and by_ref[d.statement_id].classification != "contradictory"
+        and not source_conflict(by_ref[d.statement_id])
         and d.by
         and all(b in used for b in d.by)
     }
@@ -415,6 +417,20 @@ def bind_consolidation(value: ConsolidatedReport, by_ref: dict[str, _Statement])
             by_title[statement.section] = target
         target.lines.append(statement.line)
     return Narrative(sections, answer, tables, rejected)
+
+
+def source_conflict(statement: _Statement) -> bool:
+    """A statement recording conflicting source evidence, which is never dropped.
+
+    Conflict comes from the sources: the statement is classified contradictory and
+    cites opposing evidence or evidence from more than one document version. A
+    "contradictory" label on a statement resting on one document's supporting
+    evidence is the writer's framing, and may be superseded like any conclusion.
+    """
+    cited = statement.line.cited
+    return statement.classification == "contradictory" and (
+        any(e.stance == "opposing" for e in cited) or len({e.document_id for e in cited}) > 1
+    )
 
 
 def _consolidation_validator(

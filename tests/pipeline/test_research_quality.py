@@ -38,12 +38,21 @@ from research_engine.pipeline.extract import extract
 from research_engine.pipeline.knowledge import EvidenceItem, Knowledge
 from research_engine.pipeline.retain import retain
 from research_engine.pipeline.schemas import ConsolidatedReport
-from research_engine.pipeline.verify import MAX_SET, _complete_sets, decide, units, verify
+from research_engine.pipeline.verify import (
+    INCOMPLETE_SET,
+    MAX_SET,
+    _complete_sets,
+    decide,
+    partial_views,
+    units,
+    verify,
+)
 from research_engine.pipeline.write import (
     Facts,
     Line,
     _Statement,
     bind_consolidation,
+    source_conflict,
     source_titles,
     write,
 )
@@ -53,11 +62,11 @@ QUERY = Query("budget", "en", ("c1",))
 YEAR_ROW = re.compile(r"^(\d{4}) \|", re.M)
 
 
-def budget_html(extra: str = "") -> str:
+def budget_html(extra: str = "", first: int = 1800) -> str:
     """A municipal budget table long enough to continue across several passages."""
     rows = "".join(
         f"<tr><th>{y}</th><td>{y % 97 * 11}</td><td>{y % 89 * 13}</td><td>{y % 83}</td></tr>"
-        for y in range(1800, 2026)
+        for y in range(first, 2026)
     )
     return (
         "<html><head><meta charset='utf-8'><title>Városi költségvetés</title></head><body>"
@@ -336,6 +345,32 @@ async def test_a_claim_beyond_what_its_passages_hold_is_rejected(harness):
         assert detail["evidence_set"]["supported"] is False
 
 
+def test_claims_beyond_the_set_limit_are_partial_views():
+    claim, version = uuid.uuid4(), uuid.uuid4()
+    big = [link(claim, version, start=i) for i in range(MAX_SET + 1)]
+    small = [link(uuid.uuid4(), version, start=i) for i in range(MAX_SET)]
+    assert partial_views([*big, *small]) == {lk.evidence_id for lk in big}
+
+
+@pytest.mark.integration
+async def test_an_evidence_set_beyond_the_limit_is_not_rejected_as_unsupported(harness):
+    """Seven passages: no set shows all of them, so the claim is not judged false."""
+    model = ScriptedModel({"extractor": whole_series(1000, 2025), "verifier": verify_series})
+    s = await stage(harness, budget_web(budget_html(first=1000)), model, max_output_tokens=16_000)
+    await retain(s, [Candidate(BUDGET, "Budget", QUERY)])
+    await extract(s)
+
+    summary = await verify(s)
+
+    rows = await links_of(harness)
+    assert len(rows) > MAX_SET
+    assert summary.rejected == 0 and summary.unverifiable == len(rows)
+    for evidence, _ in rows:
+        assert evidence.verification_status == "unverifiable"
+        assert evidence.provenance["verdict"]["unverifiable"] == INCOMPLETE_SET
+    assert await Knowledge(harness.database).evidence(s.brief) == []
+
+
 # --------------------------------------------------------------------------- assessment
 
 
@@ -376,11 +411,51 @@ def test_assessment_request_says_how_much_evidence_was_left_out():
 def statements(*specs: tuple[str, str, str]) -> dict[str, _Statement]:
     out = {}
     for n, (section, text, classification) in enumerate(specs, 1):
-        cited = [item(text)]
+        # A conflict statement cites two sources (two document versions).
+        cited = [item(text)] + (
+            [item(text + " (other source)")] if classification == "contradictory" else []
+        )
         out[f"S{n}"] = _Statement(
             f"S{n}", section, Line(text, cited, (f"limit of S{n}",), classification), classification
         )
     return out
+
+
+def test_only_conflicting_sources_are_protected_from_being_superseded():
+    one_document = uuid.uuid4()
+
+    def statement(cited: list[EvidenceItem], classification: str = "contradictory") -> _Statement:
+        return _Statement("S1", "Subject", Line("text", cited), classification)
+
+    framed = statement([item("a", one_document), item("b", one_document)])
+    opposing = statement([item("a", one_document), item("b", one_document, stance="opposing")])
+    two_sources = statement([item("a"), item("b")])
+    assert not source_conflict(framed)  # a writer's label on one source's evidence
+    assert source_conflict(opposing) and source_conflict(two_sources)
+    assert not source_conflict(statement([item("a"), item("b")], "verified_fact"))
+
+    by_ref = {
+        "S1": _Statement(
+            "S1", "A", Line("A conflict of sources.", two_sources.line.cited), "contradictory"
+        ),
+        "S2": _Statement(
+            "S2", "A", Line("Framed as conflict.", framed.line.cited), "contradictory"
+        ),
+        "S3": _Statement("S3", "A", Line("Replacement.", [item("c")]), "verified_fact"),
+    }
+    value = ConsolidatedReport.model_validate(
+        {
+            "answer": [],
+            "sections": [{"title": "A", "items": [{"statement_ids": ["S3"]}]}],
+            "tables": [],
+            "dropped": [
+                {"statement_id": "S1", "reason": "superseded", "by": ["S3"]},
+                {"statement_id": "S2", "reason": "superseded", "by": ["S3"]},
+            ],
+        }
+    )
+    texts = [line.text for s in bind_consolidation(value, by_ref).sections for line in s.lines]
+    assert "A conflict of sources." in texts and "Framed as conflict." not in texts
 
 
 def test_consolidation_merges_drops_superseded_and_reinstates_the_rest():
