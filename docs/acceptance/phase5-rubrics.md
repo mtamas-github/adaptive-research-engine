@@ -126,6 +126,32 @@ Operational: stopped at `resource_limit` after 4 rounds. The binding limit was m
 
 Continuation (5 December 2026): assessed offline and not executed; no spend. The KSH table metadata is in the retained text, but it is split from the data across passages and judged without document identity. Retained-only mode cannot re-examine those settled passages, and its backlog is immaterial. See `reports/m3-attempt5-continuation-assessment.md` and `defects/ksh-character-encoding.md`.
 
+### M3 attempt 5, consolidated (continuation run `b7431e72`, $0.355733; preliminary, for the reviewer)
+
+**Setup:**
+- Retained-only continuation on project `89ce902f` after the context, structure and encoding corrections (`583d891`, `b8b2655`).
+- The five KSH table pages were re-retrieved first, at $0.
+- Investigation total: $1.031704 of $2.
+
+| Checklist item | Result |
+|---|---|
+| KSH wheat and maize datasets with identifiers and links | Mostly met: 19.1.1.12, 19.1.1.15, 19.1.1.18, 19.1.2.4, 4.1.21 cited; 19.1.2.5 (maize by county) listed only |
+| Area, production and yield distinguished, with units | Mostly met: yield kg/hectare, production tonnes, county area hectares; national harvested-area unit not verified |
+| National coverage and latest observations | Partial: yield 1990–2026, production 2018–2026 displayed; geographical level not stated |
+| County or regional datasets for both crops | Partial: wheat by county established (measures, units, 2000–2026); maize listed only |
+| HungaroMet historical meteorological datasets | Partial: unchanged |
+| Copernicus drought indicators | Met |
+| Defensible historical overlap | Partial: county-year wheat against CDI from 2012, qualified; maize unverified |
+| Alignment requirements and limitations | Met |
+| Coherent, traceable report with no causal claims | Partial: accent-stripped source titles persist in the source list, one uncorrected contradiction, duplicated STADAT sections, stale criterion notes |
+
+**Operational:**
+- Stopped at `no_useful_action` after 1 round, with nothing left pending. This stop reason is accurate.
+- 24 dispatches, all reconciled.
+- Attempt 5 history unchanged. Production database unchanged.
+
+**Detail:** see `reports/m3-attempt5-consolidated-dossier.md` and `reports/m3-attempt5-consolidated-report.md`.
+
 ### Financing (run `1d29522a`, $0.734984)
 
 Report: `reports/financing-report.md`. Dossier with reconciliation, coverage, execution history and evidence inventory: `reports/financing-dossier.md`.
