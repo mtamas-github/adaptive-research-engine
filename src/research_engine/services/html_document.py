@@ -40,7 +40,9 @@ from bs4.element import (
     ProcessingInstruction,
 )
 
-STRUCTURE_METHOD = "html-structure-v1"
+# v2: label rows below headings are sections; v3: a top label row followed directly by
+# data (no column headings in that table) is a section, not a title.
+STRUCTURE_METHOD = "html-structure-v3"
 
 # Labels whose WHATWG meaning differs from Python's codec of the same name.
 _ALIASES = {
@@ -318,37 +320,64 @@ class _Builder:
             if self.out.length > begin and not aside:
                 self.spans.append(Span("table_caption", begin, self.out.length, table=index))
             self.out.newline()
-        seen_data = False
+        rows = []
         for row in table.find_all("tr"):
             if row.find_parent("table") is not table:
                 continue  # a nested table's row; flattened into its cell
             cells = [c for c in row.find_all(["td", "th"], recursive=False)]
             texts = [" ".join(c.get_text(" ", strip=True).split()) for c in cells]
-            if not any(texts):
-                continue
+            if any(texts):
+                rows.append((row, cells, texts))
+        width = max((sum(_colspan(c) for c in cells) for _, cells, _ in rows), default=0)
+        seen = {"header": False, "data": False}
+        kinds = []
+        for row, cells, texts in rows:
+            kind = _row_kind(row, cells, texts, width, seen)
+            if kind in seen:
+                seen[kind] = True
+            kinds.append(kind)
+        # A label above the first data row is a title only when column headings follow
+        # it; when data follows directly, it labels that block like any section row.
+        following = "data"
+        for i in range(len(kinds) - 1, -1, -1):
+            if kinds[i] == "table_caption" and following == "data":
+                kinds[i] = "table_section"
+            if kinds[i] in {"header", "data"}:
+                following = kinds[i]
+        for (_, _, texts), kind in zip(rows, kinds, strict=True):
+            label = kind in {"table_caption", "table_section"} and sum(map(bool, texts)) == 1
             self.out.newline()
             begin = self.out.length
-            self.out.literal(" | ".join(texts))
+            self.out.literal(next(t for t in texts if t) if label else " | ".join(texts))
             end = self.out.length
             self.out.newline()
-            kind = _row_kind(row, cells, texts, seen_data)
-            if kind == "data":
-                seen_data = True
-            elif not aside:
-                self.spans.append(Span(kind, begin, end, table=index))
+            if kind != "data" and not aside:
+                name = "table_header" if kind == "header" else kind
+                self.spans.append(Span(name, begin, end, table=index))
         self.out.newline()
         if self.out.length > start and not aside:
             self.spans.append(Span("table", start, self.out.length, table=index))
 
 
-def _row_kind(row: Tag, cells: list[Tag], texts: list[str], seen_data: bool) -> str:
+def _row_kind(
+    row: Tag, cells: list[Tag], texts: list[str], width: int, seen: dict[str, bool]
+) -> str:
+    """Classify a row: ``header`` (column headings), ``data``, or a label row.
+
+    A row with a single label across a wider table is a caption when it comes
+    before the column headings, and a section row (in force until the next one)
+    once headings or data have begun. Other all-heading rows are column headings
+    before the first data row and section rows after it.
+    """
     in_head = row.find_parent("thead") is not None
     all_th = all(c.name == "th" for c in cells)
     filled = [c for c, t in zip(cells, texts, strict=True) if t]
-    spanning = len(filled) == 1 and _colspan(filled[0]) > 1
-    if (in_head or all_th) and not seen_data:
-        return "table_header"
-    if all_th or spanning:
+    label = width > 1 and len(filled) == 1  # one label across a wider table
+    if label:
+        return "table_section" if seen["header"] or seen["data"] else "table_caption"
+    if (in_head or all_th) and not seen["data"]:
+        return "header"
+    if all_th:
         return "table_section"
     return "data"
 

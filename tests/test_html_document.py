@@ -219,3 +219,73 @@ def test_context_is_bounded():
     )
     assert sum(len(i.text) for i in items) <= MAX_CONTEXT_CHARS
     assert items[0].truncated
+
+
+def test_label_rows_below_headings_are_sections_and_above_them_captions():
+    """A block label under the column headings applies only until the next one."""
+    years = "".join(f"<th>{y}</th>" for y in range(2000, 2026))
+
+    def block(label: str, spanning: bool) -> str:
+        cell = (
+            f"<td colspan='27'>{label}</td>"
+            if spanning
+            else f"<th>{label}</th>" + "<td></td>" * 26  # one filled cell among empty ones
+        )
+        rows = "".join(
+            f"<tr><td>Egység {i}</td>"
+            + "".join(f"<td>{i * y % 9973}</td>" for y in range(26))
+            + "</tr>"
+            for i in range(1, 31)
+        )
+        return f"<tr>{cell}</tr>{rows}"
+
+    html = (
+        "<html><head><meta charset='utf-8'></head><body><h1>Termelés területenként</h1>"
+        "<table><thead><tr><th colspan='27'>Éves adatok [különböző mértékegységek]</th></tr>"
+        f"<tr><th>Területi egység</th>{years}</tr></thead><tbody>"
+        + block("Terület, hektár", spanning=True)
+        + block("Termés, tonna", spanning=False)
+        + "</tbody></table></body></html>"
+    )
+    parsed = parse_html(html.encode(), "text/html")
+    kinds = {parsed.text[s.start : s.end]: s.kind for s in parsed.spans if s.kind != "table"}
+    assert kinds["Éves adatok [különböző mértékegységek]"] == "table_caption"
+    assert kinds["Terület, hektár"] == "table_section"
+    assert kinds["Termés, tonna"] == "table_section"
+    assert kinds["Területi egység | " + " | ".join(map(str, range(2000, 2026)))] == "table_header"
+
+    spans = [s.record() for s in parsed.spans]
+    passages = passages_of(parsed.text)
+    second = parsed.text.index("Termés, tonna")
+    later = [p for p in passages if p.start > second]
+    assert later
+    for passage in later:
+        texts = [i.text for i in context_at(uuid.uuid4(), spans, passage.start, passages)]
+        assert "Termés, tonna" in texts and "Terület, hektár" not in texts
+        assert "Éves adatok [különböző mértékegységek]" in texts
+
+
+def test_a_top_label_with_data_directly_below_is_a_section():
+    """Column headings in a separate table: the data table starts with a block label."""
+    rows = "".join(
+        f"<tr><th>{y}</th><td>{y % 13}</td><td>{y % 7}</td></tr>" for y in range(1900, 2026)
+    )
+    html = (
+        "<html><head><meta charset='utf-8'></head><body><h1>Két mérés</h1>"
+        "<table><tr><th>Év</th><th>Alma</th><th>Körte</th></tr></table>"
+        "<table><tr><td colspan='3'>Terület, ezer hektár</td></tr>"
+        f"{rows}<tr><td colspan='3'>Hozam, kg/hektár</td></tr>{rows}</table></body></html>"
+    )
+    parsed = parse_html(html.encode(), "text/html")
+    kinds = {parsed.text[s.start : s.end]: s.kind for s in parsed.spans if s.kind != "table"}
+    assert kinds["Terület, ezer hektár"] == "table_section"
+    assert kinds["Hozam, kg/hektár"] == "table_section"
+    spans = [s.record() for s in parsed.spans]
+    passages = passages_of(parsed.text)
+    second = parsed.text.index("Hozam, kg/hektár")
+    later = [p for p in passages if p.start > second]
+    assert later
+    for passage in later:
+        texts = [i.text for i in context_at(uuid.uuid4(), spans, passage.start, passages)]
+        assert "Hozam, kg/hektár" in texts and "Terület, ezer hektár" not in texts
+        assert "Év | Alma | Körte" not in texts  # another table's headings are never used
