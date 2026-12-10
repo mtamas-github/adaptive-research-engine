@@ -7,7 +7,7 @@ chosen) and ``source_unreadable`` (a fetch that returned no readable text).
 Nothing here is evidence; it plans discovery and is reported.
 
 - Fetch attempts are classified: ``access`` (401/403/407/451), ``not_found``
-  (404/410), ``rate_limited`` (429), ``transient`` (408/425/5xx, transport),
+  (404/410, or a host DNS says does not exist), ``rate_limited`` (429), ``transient`` (408/425/5xx, transport),
   ``unreadable`` (no readable text), ``robots`` (refused by robots.txt), ``other``
   and ``ok``.
 - A document version is credited to the discovery action that fetched it. A later
@@ -45,6 +45,7 @@ from research_engine.db.models import (
 from research_engine.db.session import Database
 from research_engine.pipeline.brief import Brief
 from research_engine.pipeline.caller import canonical
+from research_engine.services.retrieval import HOST_NOT_FOUND
 
 ACCESS = frozenset({401, 403, 407, 451})
 NOT_FOUND = frozenset({404, 410})
@@ -79,6 +80,8 @@ def classify(status: int | None, error: str | None, blocked: str | None = None) 
         return "not_found"
     if status == 429:
         return "rate_limited"
+    if status is None and error and HOST_NOT_FOUND in error:
+        return "not_found"
     if status in TRANSIENT or (status is None and error):
         return "transient"
     return "other"

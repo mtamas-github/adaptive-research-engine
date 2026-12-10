@@ -22,6 +22,40 @@ class SourceTooLarge(ValueError):
     """The source exceeds the download limit."""
 
 
+HOST_NOT_FOUND = "host not found"
+# Resolver answers meaning the name has no address: not worth retrying soon. Any
+# other resolver failure (EAI_AGAIN, EAI_FAIL, system errors) may be temporary.
+NO_SUCH_HOST = frozenset(
+    code
+    for code in (
+        socket.EAI_NONAME,
+        getattr(socket, "EAI_NODATA", None),
+        getattr(socket, "EAI_ADDRFAMILY", None),
+    )
+    if code is not None
+)
+
+
+class HostNotFound(ValueError):
+    """DNS says the host does not exist (or has no address)."""
+
+
+async def resolve(resolver: Callable[..., Awaitable[Any]], host: str, port: int) -> list[Any]:
+    """Resolve ``host``: a nonexistent host raises ``HostNotFound``; a temporary
+    resolver failure raises ``httpx.ConnectError`` so the usual network-error
+    handling and retry policy apply."""
+    try:
+        return list(await resolver(host, port, type=socket.SOCK_STREAM))
+    except socket.gaierror as error:
+        if error.errno in NO_SUCH_HOST:
+            raise HostNotFound(f"{HOST_NOT_FOUND}: {host}") from error
+        raise httpx.ConnectError(f"DNS resolution failed for {host}: {error}") from error
+    except UnicodeError as error:  # a name that cannot be encoded cannot exist
+        raise HostNotFound(f"{HOST_NOT_FOUND}: {host}") from error
+    except OSError as error:
+        raise httpx.ConnectError(f"DNS resolution failed for {host}: {error}") from error
+
+
 def canonical_url(url: str) -> str:
     parsed = urlsplit(url)
     if (
@@ -127,10 +161,10 @@ class SafeRetriever:
                     host == d or host.endswith("." + d) for d in self.allowed_domains
                 ):
                     raise UnsafeURL("Source domain is not allowed")
-                addresses = await (self.resolver or asyncio.get_running_loop().getaddrinfo)(
+                addresses = await resolve(
+                    self.resolver or asyncio.get_running_loop().getaddrinfo,
                     host,
                     parsed.port or (443 if parsed.scheme == "https" else 80),
-                    type=socket.SOCK_STREAM,
                 )
                 ips = {address[4][0] for address in addresses}
                 if not ips or any(not ipaddress.ip_address(ip).is_global for ip in ips):

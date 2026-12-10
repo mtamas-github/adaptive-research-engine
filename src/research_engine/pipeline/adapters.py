@@ -25,7 +25,12 @@ from research_engine.pipeline.brief import SourcePolicy
 from research_engine.pipeline.errors import ConfigError, ProviderError
 from research_engine.pipeline.policy import decide
 from research_engine.providers.openai import strict_schema
-from research_engine.services.retrieval import SafeRetriever, SourceTooLarge, UnsafeURL
+from research_engine.services.retrieval import (
+    HostNotFound,
+    SafeRetriever,
+    SourceTooLarge,
+    UnsafeURL,
+)
 from research_engine.services.robots import MAX_ROBOTS_BYTES, USER_AGENT, RobotsRules, parse
 
 RETRYABLE = frozenset({408, 409, 429, 500, 502, 503, 504})
@@ -199,7 +204,9 @@ class SafeFetch:
     of this fetcher (one run). A missing robots.txt (4xx) allows everything; one that
     is unsafe, too large or refuses the path blocks the hop, which is recorded as a
     denial. An unreachable one (5xx, 429, network) is not cached, and the fetch fails
-    as a retryable error."""
+    as a retryable error. DNS is resolved before each hop is requested (address
+    checks unchanged): a host that does not exist fails the fetch as non-retryable,
+    a temporary resolver failure as retryable."""
 
     def __init__(
         self,
@@ -243,6 +250,8 @@ class SafeFetch:
             document = await retriever.retrieve_document(url)
         except RobotsBlocked as blocked:
             return replace(_empty(url, visited, 0), blocked=str(blocked), robots_requests=requests)
+        except HostNotFound as missing:  # on any hop, or for its robots.txt
+            raise ProviderError(str(missing), retryable=False) from missing
         except UnsafeURL:
             return replace(_empty(url, visited, 0), robots_requests=requests)
         except SourceTooLarge:
