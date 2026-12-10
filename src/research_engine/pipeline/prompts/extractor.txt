@@ -47,5 +47,11 @@ Rules:
 - Keep figures, units, dates, time periods and jurisdictions exactly as written.
 - Fill time_period whenever the passage dates the claim (a year, a validity
   period, a deadline, an effective date), and units whenever it gives figures.
+- The request may list "verified_claims" (K1, K2, ...): claims already verified
+  from these passages for other research. When one is material to a criterion
+  here, list it in reused_claims with those criterion ids instead of writing it
+  again; it is reused exactly as written. Judge materiality for these criteria
+  only; leave out the ones that are not material. Write new claims only for what
+  the verified claims do not already state.
 - Report an outcome for every passage you received, including passages with
   nothing material. Return JSON only.

@@ -313,6 +313,7 @@ async def pending(stage: Stage) -> list[Candidate]:
     retained = await stage.corpus.retained_urls(brief.project_id)
     denials: list[tuple[str, str]] = []
     result: list[Candidate] = []
+    reached: list[str] = []
     async with stage.corpus.db.transaction() as session:
         states = await _states(session, brief.project_id, policy)
         rows = await _rows(session, brief.project_id)
@@ -324,6 +325,7 @@ async def pending(stage: Stage) -> list[Candidate]:
                 continue
             if state.url in retained:
                 state.status = "fetched"
+                reached.append(state.url)
                 continue
             decision = decide(brief.source_policy, state.url)
             if not decision.permitted:
@@ -344,6 +346,8 @@ async def pending(stage: Stage) -> list[Candidate]:
             result.append(Candidate(state.url, first.link.anchor_text, query, depth, via))
     for url, reason in denials:
         await stage.corpus.record_denial(stage.run, url, reason, policy)
+    # A selected link to a stored document makes it eligible for a follow-up, unfetched.
+    await stage.corpus.make_eligible(stage.run, brief, reached, "link")
     cool = cooling(await load(stage.corpus.db, brief.project_id), stage.run.run_id)
     return sorted(result, key=lambda c: host_of(c.url) in cool)
 

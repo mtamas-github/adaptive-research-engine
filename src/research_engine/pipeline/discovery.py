@@ -207,6 +207,17 @@ async def known_candidates(stage: Stage) -> list[Candidate]:
         | failed_urls(history, stage.run.run_id)
     )
     chosen: list[Candidate] = []
+    stored = await stage.corpus.retained_urls(project)
+    await stage.corpus.make_eligible(
+        stage.run,
+        brief,
+        [
+            decide(brief.source_policy, u).url
+            for u in brief.known_urls
+            if decide(brief.source_policy, u).url in stored
+        ],
+        "known",
+    )
     for url in brief.known_urls:
         decision = decide(brief.source_policy, url)
         if decision.url in seen:
@@ -323,6 +334,8 @@ async def _select(
     for query, hit in late:
         if picker.taken[_host(hit.url)] < share:
             await picker.consider(query, hit)
+    # A follow-up's search reaching a stored document makes it eligible, unfetched.
+    await stage.corpus.make_eligible(stage.run, stage.brief, picker.reached & retained, "search")
     for query, _ in results:
         outcome = picker.tally.get(query, {"known": 0, "denied": 0, "selected": []})
         await stage.corpus.record_event(
@@ -346,6 +359,7 @@ class _Picker:
     per_host: Counter[str] = field(default_factory=Counter)
     taken: Counter[str] = field(default_factory=Counter)  # chosen in this selection
     tally: dict[Query, dict[str, Any]] = field(default_factory=dict)
+    reached: set[str] = field(default_factory=set)  # already-known URLs among the hits
 
     async def consider(self, query: Query, hit: SearchHit) -> None:
         stage = self.stage
@@ -353,6 +367,7 @@ class _Picker:
         decision = decide(stage.brief.source_policy, hit.url)
         if decision.url in self.known:
             counts["known"] += 1
+            self.reached.add(decision.url)
         if len(self.chosen) >= self.slots or decision.url in self.seen:
             return
         self.seen.add(decision.url)

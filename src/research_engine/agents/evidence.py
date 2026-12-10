@@ -49,11 +49,20 @@ class PassageOutcome(StrictModel):
     rationale: str
 
 
+class ReusedClaim(StrictModel):
+    """A claim already verified from these passages (label K1, ...) that is material
+    to the listed criteria: reused as it is, without writing or verifying it again."""
+
+    ref: str = Field(min_length=2, max_length=8)
+    requirement_ids: list[str] = Field(min_length=1, max_length=20)
+
+
 class ExtractionChoices(StrictModel):
     claims: list[ClaimChoice] = Field(max_length=100)
     passages: list[PassageOutcome] = Field(max_length=200)
     overflow: bool
     unresolved_questions: list[str] = Field(max_length=100)
+    reused_claims: list[ReusedClaim] = Field(default_factory=list, max_length=100)
 
 
 class EvidenceVerdict(StrictModel):

@@ -22,6 +22,7 @@ import hashlib
 import os
 import tempfile
 import uuid
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -92,6 +93,15 @@ class ClaimDraft:
     references: tuple[tuple[uuid.UUID, str], ...]  # (passage id, stance)
     # Per cited passage: the structural context the claim relies on (ContextItem.record()).
     context: dict[uuid.UUID, tuple[dict[str, Any], ...]] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class ReusableClaim:
+    claim_id: uuid.UUID
+    passage_id: uuid.UUID
+    text: str
+    time_period: str | None
+    units: str | None
 
 
 @dataclass(frozen=True)
@@ -414,8 +424,13 @@ class Corpus:
             return tasks
 
     async def unextracted(self, brief: Brief) -> list[PassageRow]:
-        """Permitted passages not yet extracted for every criterion of the brief."""
+        """Permitted passages not yet extracted for every criterion of the brief.
+
+        A follow-up (a brief with parent criteria) only takes passages of eligible
+        documents (``eligible_documents``); the others are not skipped, they simply
+        wait until the follow-up's own discovery reaches them."""
         keys = {criterion_key(c) for c in brief.criteria}
+        eligible = await self.eligible_documents(brief)
         async with self.db.transaction() as session:
             rows = (
                 await session.scalars(
@@ -436,6 +451,8 @@ class Corpus:
         for row in rows:
             if keys <= set(row.provenance.get("extracted_for", [])):
                 continue
+            if eligible is not None and row.acquisition_document_id not in eligible:
+                continue
             text = row.text or ""
             if digest(text) != row.content_hash:
                 raise IntegrityViolation(f"Passage {row.id} text no longer matches its hash")
@@ -444,6 +461,171 @@ class Corpus:
             )
         return pending
 
+    # ------------------------------------------------------------------ follow-ups
+
+    async def eligible_documents(self, brief: Brief) -> set[uuid.UUID] | None:
+        """Documents a follow-up extracts from: those that supplied verified evidence
+        for a parent criterion, and those its own discovery reached (search results,
+        selected links, known URLs or new retrievals: ``document_eligible`` events).
+        None when the brief is not a follow-up: every document is eligible."""
+        if not brief.parent_keys:
+            return None
+        keys = {criterion_key(c) for c in brief.criteria}
+        async with self.db.transaction() as session:
+            evidence = (
+                await session.execute(
+                    select(
+                        SourcePassage.acquisition_document_id, Claim.provenance["criterion_keys"]
+                    )
+                    .select_from(Evidence)
+                    .join(SourcePassage, SourcePassage.id == Evidence.passage_id)
+                    .join(Claim, Claim.id == Evidence.claim_id)
+                    .where(
+                        Evidence.project_id == brief.project_id,
+                        Evidence.verification_status == "verified",
+                    )
+                )
+            ).all()
+            events = (
+                await session.scalars(
+                    select(AuditEvent.details).where(
+                        AuditEvent.project_id == brief.project_id,
+                        AuditEvent.event == "document_eligible",
+                    )
+                )
+            ).all()
+        result = {d for d, k in evidence if set(k or ()) & brief.parent_keys}
+        result |= {
+            uuid.UUID(e["document_id"]) for e in events if set(e.get("criterion_keys", ())) & keys
+        }
+        return result
+
+    async def make_eligible(
+        self, run: RunState, brief: Brief, urls: Iterable[str], via: str
+    ) -> int:
+        """Follow-ups: the latest readable stored version at each URL becomes eligible
+        for the brief's criteria without another retrieval. Search and URL
+        deduplication still skip fetching it; this only opens it for extraction."""
+        wanted = set(urls)
+        eligible = await self.eligible_documents(brief)
+        if eligible is None or not wanted:
+            return 0
+        async with self.db.transaction() as session:
+            rows = (
+                await session.execute(
+                    select(AcquisitionDocument.id, Source.canonical_url)
+                    .join(Source, Source.id == AcquisitionDocument.source_id)
+                    .where(
+                        Source.project_id == brief.project_id,
+                        Source.canonical_url.in_(wanted),
+                        ~AcquisitionDocument.provenance.has_key("quarantined"),
+                        select(SourcePassage.id)
+                        .where(
+                            SourcePassage.acquisition_document_id == AcquisitionDocument.id,
+                            SourcePassage.text.is_not(None),
+                        )
+                        .exists(),
+                    )
+                    .order_by(AcquisitionDocument.created_at)
+                )
+            ).all()
+        latest = {url: document for document, url in rows}  # newest version wins
+        keys = sorted(criterion_key(c) for c in brief.criteria)
+        added = 0
+        for url, document in sorted(latest.items()):
+            if document in eligible:
+                continue
+            await self.record_event(
+                run,
+                "document_eligible",
+                {"document_id": str(document), "url": url, "criterion_keys": keys, "via": via},
+            )
+            added += 1
+        return added
+
+    async def verified_claims(
+        self, brief: Brief, passage_ids: list[uuid.UUID]
+    ) -> list[ReusableClaim]:
+        """Verified claims citing these passages that do not yet serve the brief's
+        criteria: candidates for reuse by a follow-up without re-verification."""
+        keys = {criterion_key(c) for c in brief.criteria}
+        async with self.db.transaction() as session:
+            rows = (
+                await session.execute(
+                    select(Claim, Evidence.passage_id)
+                    .join(Evidence, Evidence.claim_id == Claim.id)
+                    .where(
+                        Claim.project_id == brief.project_id,
+                        Evidence.passage_id.in_(passage_ids),
+                        Evidence.verification_status == "verified",
+                    )
+                    .order_by(Claim.created_at, Claim.id)
+                )
+            ).all()
+        seen: dict[uuid.UUID, ReusableClaim] = {}
+        for claim, passage_id in rows:
+            if set(claim.provenance.get("criterion_keys", ())) & keys or claim.id in seen:
+                continue
+            seen[claim.id] = ReusableClaim(
+                claim.id, passage_id, claim.text, claim.time_period, claim.units
+            )
+        return list(seen.values())
+
+    async def _reuse(
+        self,
+        session: AsyncSession,
+        brief: Brief,
+        picks: list[tuple[uuid.UUID, tuple[str, ...]]],
+        tasks: dict[str, uuid.UUID],
+    ) -> int:
+        """Copy each picked verified claim for the new criteria, with its verified
+        evidence links exactly as they are (passage, document version, excerpt,
+        stance, verdict, context): no new verification is needed or made."""
+        links = 0
+        done: set[uuid.UUID] = set()
+        for claim_id, criterion_ids in picks:
+            original = await session.get(Claim, claim_id)
+            if original is None or claim_id in done:
+                continue
+            done.add(claim_id)
+            skip = {"id", "task_id", "provenance", "created_at", "updated_at", "version"}
+            values = {
+                a.key: getattr(original, a.key)
+                for a in Claim.__mapper__.column_attrs
+                if a.key not in skip
+            }
+            claim = Claim(
+                **values,
+                task_id=tasks[criterion_ids[0]],
+                provenance={
+                    "criterion_keys": _keys(brief, criterion_ids),
+                    "reused_from": str(original.id),
+                },
+            )
+            session.add(claim)
+            await session.flush()
+            verified = await session.scalars(
+                select(Evidence).where(
+                    Evidence.claim_id == original.id, Evidence.verification_status == "verified"
+                )
+            )
+            skip = {"id", "claim_id", "provenance", "created_at", "updated_at", "version"}
+            for link in verified:
+                copied = {
+                    a.key: getattr(link, a.key)
+                    for a in Evidence.__mapper__.column_attrs
+                    if a.key not in skip
+                }
+                session.add(
+                    Evidence(
+                        **copied,
+                        claim_id=claim.id,
+                        provenance={**link.provenance, "reused_from": str(link.id)},
+                    )
+                )
+                links += 1
+        return links
+
     async def save_extraction(
         self,
         brief: Brief,
@@ -451,6 +633,7 @@ class Corpus:
         claims: list[ClaimDraft],
         *,
         task_id: uuid.UUID | None = None,
+        reused: list[tuple[uuid.UUID, tuple[str, ...]]] | None = None,
     ) -> int:
         """Persist accepted claims and their links, then mark the passages extracted.
         One transaction, so a crash leaves the passages pending and nothing half-saved."""
@@ -459,6 +642,8 @@ class Corpus:
         by_id = {p.passage_id: p for p in passages}
         links = 0
         async with self.db.transaction() as session:
+            if reused:
+                links += await self._reuse(session, brief, reused, tasks)
             for draft in claims:
                 claim = Claim(
                     project_id=brief.project_id,

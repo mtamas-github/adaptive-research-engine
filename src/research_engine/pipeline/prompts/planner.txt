@@ -31,4 +31,7 @@ outcome, and sites with their outcomes). When it is present:
   retained: find unknown opportunities, publishers, organisations and mechanisms
   with broad unrestricted searches that name what the gap needs, and use a site:
   or named search only for a specific known source.
-
+- "parent_findings", when present, is what a parent investigation established
+  for the criteria this follow-up builds on ("for" names the follow-up criterion).
+  It is background, not evidence: plan for what the follow-up criteria need beyond
+  it, and do not re-search what it already establishes.

@@ -44,6 +44,9 @@ _PERMITTED: dict[Mode, frozenset[Action]] = {
 class Criterion:
     criterion_id: str
     text: str
+    # Follow-up investigations: stable keys (``corpus.criterion_key``) of the parent
+    # investigation's criteria this one builds on.
+    parents: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -131,6 +134,15 @@ class Limits:
 
 
 @dataclass(frozen=True)
+class ParentRef:
+    """The investigation a follow-up builds on: its run id and the fingerprint of the
+    brief it ran with (checked against the run's record before the follow-up runs)."""
+
+    run_id: uuid.UUID
+    fingerprint: str
+
+
+@dataclass(frozen=True)
 class Brief:
     project_id: uuid.UUID
     question: str
@@ -141,6 +153,12 @@ class Brief:
     limits: Limits
     mode: Mode = Mode.FULL
     known_urls: tuple[str, ...] = field(default_factory=tuple)
+    # Follow-up investigations: the parent run and the brief fingerprint it ran with.
+    parent: ParentRef | None = None
+
+    @property
+    def parent_keys(self) -> frozenset[str]:
+        return frozenset(k for c in self.criteria for k in c.parents)
 
     def __post_init__(self) -> None:
         if not self.criteria:
@@ -153,6 +171,13 @@ class Brief:
         """Stable identity of everything a resume must not change, including the mode."""
         value = asdict(self)
         value["source_policy"] = self.source_policy.identity()
+        # Fields added for follow-ups are left out while unused, so briefs written
+        # before them keep their fingerprint (and their runs stay resumable).
+        if value["parent"] is None:
+            del value["parent"]
+        for criterion in value["criteria"]:
+            if not criterion["parents"]:
+                del criterion["parents"]
         payload = json.dumps(value, sort_keys=True, default=_json_default)
         return hashlib.sha256(payload.encode()).hexdigest()
 

@@ -79,16 +79,42 @@ CONTINUATION_CHARS = 14_000
 ANSWER_CHARS, GAP_CHARS, GAPS = 300, 200, 3
 
 
+async def _parent_findings(knowledge: Knowledge, stage: Stage) -> list[dict[str, Any]]:
+    """A follow-up's background: what its parent criteria established and left open.
+    Labelled as parent findings; never evidence for the follow-up's criteria."""
+    brief = stage.brief
+    if not brief.parent_keys:
+        return []
+    states = await knowledge.latest_states(brief.project_id, brief.parent_keys)
+    rows = []
+    for criterion in brief.criteria:
+        for key in criterion.parents:
+            state = states.get(key)
+            if state is None:
+                continue
+            rows.append(
+                {
+                    "for": criterion.criterion_id,
+                    "state": state.status.value,
+                    "established": state.answer[:ANSWER_CHARS],
+                    "gaps": [gap[:GAP_CHARS] for gap in state.gaps[:GAPS]],
+                }
+            )
+    return rows
+
+
 async def continuation(stage: Stage, limit: int = CONTINUATION_CHARS) -> dict[str, Any] | None:
     """What earlier runs of the project established and left open, within ``limit``
     characters, or None (no earlier assessment, or no room)."""
     brief = stage.brief
     knowledge = Knowledge(stage.corpus.db)
     latest = await knowledge.latest_assessment(brief)
-    if latest is None:
+    parent = await _parent_findings(knowledge, stage)
+    if latest is None and not parent:
         return None
     criteria = []
-    for criterion in brief.criteria:
+    for criterion in brief.criteria if latest else ():
+        assert latest is not None
         state = latest.states.get(criterion.criterion_id)
         if state is None:
             continue
@@ -102,12 +128,15 @@ async def continuation(stage: Stage, limit: int = CONTINUATION_CHARS) -> dict[st
         )
     value: dict[str, Any] = {
         "criteria": criteria,
+        **({"parent_findings": parent} if parent else {}),
         "pending": {
             "selected_links": await pending_count(stage),
             "passages_not_extracted": len(await stage.corpus.unextracted(brief)),
             "evidence_not_verified": await knowledge.unverified_links(brief.project_id),
         },
     }
+    while parent and len(canonical({"continuation": value})) > limit:
+        parent.pop()  # the parent background shrinks first
     room = limit - len(canonical({"continuation": value}))
     if room < 1_000:
         return None if len(canonical({"continuation": value})) > limit else value

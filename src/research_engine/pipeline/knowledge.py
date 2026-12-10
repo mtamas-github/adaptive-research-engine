@@ -176,6 +176,29 @@ class Knowledge:
                 )
             )
 
+    async def latest_states(
+        self, project_id: uuid.UUID, keys: frozenset[str]
+    ) -> dict[str, CriterionState]:
+        """The newest saved state of each criterion key, from any run of the project
+        (a follow-up's parent criteria)."""
+        async with self.db.transaction() as session:
+            rows = (
+                await session.scalars(
+                    select(AuditEvent.details)
+                    .where(
+                        AuditEvent.project_id == project_id,
+                        AuditEvent.event == "round_assessed",
+                    )
+                    .order_by(AuditEvent.created_at.desc())
+                )
+            ).all()
+        found: dict[str, CriterionState] = {}
+        for row in rows:
+            for key in keys - found.keys():
+                if key in row["criteria"]:
+                    found[key] = _state_from_json(key, row["criteria"][key])
+        return found
+
     async def latest_assessment(self, brief: Brief) -> Assessment | None:
         """The newest saved assessment of the brief's criteria, from any run of the project.
 

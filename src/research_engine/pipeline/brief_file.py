@@ -33,7 +33,8 @@ from research_engine.acquisition_config import SourcePermission
 from research_engine.config import Configuration, ModelProfile
 from research_engine.config_base import StrictModel
 from research_engine.pipeline.boundary import Role
-from research_engine.pipeline.brief import Brief, Criterion, Limits, Mode, SourcePolicy
+from research_engine.pipeline.brief import Brief, Criterion, Limits, Mode, ParentRef, SourcePolicy
+from research_engine.pipeline.corpus import criterion_key
 from research_engine.pipeline.errors import ConfigError
 from research_engine.pipeline.policy import policy_from_config
 
@@ -49,6 +50,17 @@ DEFAULT_MODELS: dict[Role, str] = {
 class CriterionEntry(StrictModel):
     id: str = Field(min_length=1, max_length=40)
     text: str = Field(min_length=1, max_length=4000)
+    # Follow-ups: ids of the parent brief's criteria this criterion builds on.
+    parents: list[str] = Field(default_factory=list, max_length=20)
+
+
+class ParentEntry(StrictModel):
+    """The investigation a follow-up builds on. ``run_id`` is the stable identity;
+    the parent brief file supplies its criterion texts, and its fingerprint must match
+    the fingerprint recorded with that run."""
+
+    run_id: uuid.UUID
+    brief_file: str = Field(min_length=1)
 
 
 class SourcesEntry(StrictModel):
@@ -86,6 +98,7 @@ class BriefFile(StrictModel):
     known_urls: list[str] = Field(default_factory=list, max_length=50)
     limits: LimitsEntry
     models: dict[str, str] = Field(default_factory=dict)
+    parent: ParentEntry | None = None
 
 
 @dataclass(frozen=True)
@@ -93,6 +106,27 @@ class LoadedBrief:
     brief: Brief
     profiles: dict[Role, ModelProfile]
     profile_names: dict[Role, str]
+
+
+def _parent(
+    entry: BriefFile, path: Path, config: Configuration
+) -> tuple[ParentRef | None, dict[str, str]]:
+    wanted = {p for c in entry.criteria for p in c.parents}
+    if entry.parent is None:
+        if wanted:
+            raise ConfigError("Criterion parents need a parent investigation")
+        return None, {}
+    file = Path(entry.parent.brief_file).expanduser()
+    if not file.is_absolute():
+        file = path.parent / file
+    parent = load_brief(file, config).brief
+    if parent.project_id != entry.project_id:
+        raise ConfigError("A follow-up must be in its parent investigation's project")
+    keys = {c.criterion_id: criterion_key(c) for c in parent.criteria}
+    unknown = wanted - set(keys)
+    if unknown:
+        raise ConfigError(f"Unknown parent criteria: {sorted(unknown)}")
+    return ParentRef(entry.parent.run_id, parent.fingerprint()), keys
 
 
 def load_brief(path: Path, config: Configuration) -> LoadedBrief:
@@ -116,10 +150,15 @@ def load_brief(path: Path, config: Configuration) -> LoadedBrief:
         rules=configured.rules,
         default=configured.default,
     )
+    parent, parent_keys = _parent(entry, path, config)
     brief = Brief(
         project_id=entry.project_id,
         question=entry.question,
-        criteria=tuple(Criterion(c.id, c.text) for c in entry.criteria),
+        criteria=tuple(
+            Criterion(c.id, c.text, tuple(parent_keys[p] for p in c.parents))
+            for c in entry.criteria
+        ),
+        parent=parent,
         required_languages=tuple(entry.required_languages),
         jurisdiction=entry.jurisdiction,
         source_policy=policy,

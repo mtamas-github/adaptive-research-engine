@@ -29,7 +29,7 @@ from typing import Any
 from research_engine.agents.evidence import ClaimChoice, ExtractionChoices
 from research_engine.pipeline.caller import Validation
 from research_engine.pipeline.context import Labelled, source_context
-from research_engine.pipeline.corpus import ClaimDraft, PassageRow
+from research_engine.pipeline.corpus import ClaimDraft, PassageRow, ReusableClaim
 from research_engine.pipeline.errors import ModelOutputInvalid
 from research_engine.pipeline.packing import batches
 from research_engine.pipeline.stage import Stage
@@ -46,6 +46,7 @@ LABEL = re.compile(r"(?<![\w.\-/])[PDC][1-9][0-9]*(?![\w\-/])")
 
 @dataclass
 class ExtractSummary:
+    reused: int = 0  # verified claims reused for the brief's criteria (follow-ups)
     passages: int = 0
     claims: int = 0
     links: int = 0
@@ -60,6 +61,17 @@ async def extract(stage: Stage) -> ExtractSummary:
     sources = await source_context(
         stage.corpus.db, brief.project_id, [p.passage_id for p in pending]
     )
+    # A follow-up sees claims already verified from these passages for other
+    # criteria and may reuse them as they are (no new verification).
+    reusable = (
+        await stage.corpus.verified_claims(brief, [p.passage_id for p in pending])
+        if brief.parent_keys
+        else []
+    )
+
+    def offered(group: list[PassageRow]) -> dict[str, ReusableClaim]:
+        ids = {p.passage_id for p in group}
+        return {f"K{i}": c for i, c in enumerate((c for c in reusable if c.passage_id in ids), 1)}
 
     def build(group: list[PassageRow]) -> dict[str, Any]:
         labels = [f"P{i}" for i in range(1, len(group) + 1)]
@@ -76,7 +88,9 @@ async def extract(stage: Stage) -> ExtractSummary:
                     "text": p.text,
                 }
             )
-        return {
+        by_passage = {p.passage_id: label for label, p in zip(labels, group, strict=True)}
+        claims = offered(group)
+        request = {
             "question": brief.question,
             "jurisdiction": brief.jurisdiction,
             "reference_date": reference_date(stage),
@@ -84,8 +98,24 @@ async def extract(stage: Stage) -> ExtractSummary:
             "documents": wire.blocks,
             "context": wire.context,
             "passages": passages,
-            "refs": {**dict.fromkeys(labels, "passage"), **wire.refs()},
+            "refs": {
+                **dict.fromkeys(labels, "passage"),
+                **wire.refs(),
+                **dict.fromkeys(claims, "verified_claim"),
+            },
         }
+        if claims:
+            request["verified_claims"] = [
+                {
+                    "ref": ref,
+                    "passage": by_passage[c.passage_id],
+                    "text": c.text,
+                    "time_period": c.time_period,
+                    "units": c.units,
+                }
+                for ref, c in claims.items()
+            ]
+        return request
 
     profile = stage.caller.profiles["extractor"]
     # Claims grow with the passages sent, so a batch is also bounded by the reply size;
@@ -112,9 +142,17 @@ async def extract(stage: Stage) -> ExtractSummary:
             for claim in result.value.claims
             if not _problem(claim, labels, known, wire)
         ]
+        claims = offered(group)
+        picks = [
+            (claims[r.ref].claim_id, ids)
+            for r in result.value.reused_claims
+            if r.ref in claims
+            and (ids := tuple(dict.fromkeys(i for i in r.requirement_ids if i in known)))
+        ]
         summary.links += await stage.corpus.save_extraction(
-            brief, group, drafts, task_id=stage.run.task_id
+            brief, group, drafts, task_id=stage.run.task_id, reused=picks
         )
+        summary.reused += len(picks)
         summary.passages += len(group)
         summary.claims += len(drafts)
         summary.rejected += len(result.validation.rejected)
