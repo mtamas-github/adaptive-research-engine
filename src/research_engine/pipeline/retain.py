@@ -91,7 +91,15 @@ async def _fetch(stage: Stage, url: str) -> tuple[FetchedPage | None, ProviderEr
             cost_known=True,
             active_seconds=stage.ledger.active_seconds,
             error=error,
-            details={"status": page.status if page else None},
+            details={
+                "status": page.status if page else None,
+                **(
+                    {"robots_requests": page.robots_requests}
+                    if page and page.robots_requests
+                    else {}
+                ),
+                **({"blocked": page.blocked} if page and page.blocked else {}),
+            },
         ),
     )
     return page, failure
@@ -100,6 +108,12 @@ async def _fetch(stage: Stage, url: str) -> tuple[FetchedPage | None, ProviderEr
 async def _keep(
     stage: Stage, candidate: Candidate, page: FetchedPage, summary: RetainSummary
 ) -> Outcome:
+    if page.blocked:
+        await stage.corpus.record_denial(
+            stage.run, page.final_url, page.blocked, policy_digest(stage.brief.source_policy)
+        )
+        summary.denied.append(page.final_url)
+        return Outcome("denied", page.blocked)
     chain = page.redirect_chain or (page.requested_url, page.final_url)
     decision = decide_chain(stage.brief.source_policy, chain)
     if decision.rule is None:

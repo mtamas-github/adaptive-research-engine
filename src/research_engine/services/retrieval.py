@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 import ipaddress
 import socket
 from collections.abc import Awaitable, Callable
@@ -77,11 +78,13 @@ class SafeRetriever:
         *,
         transport: httpx.AsyncBaseTransport | None = None,
         resolver: Callable[..., Awaitable[Any]] | None = None,
-        url_guard: Callable[[str], None] | None = None,
+        url_guard: Callable[[str], Any] | None = None,
+        user_agent: str | None = None,
     ) -> None:
         self.max_bytes, self.retries = max_bytes, retries
         self.allowed_domains = allowed_domains or []
         self.transport, self.resolver, self.url_guard = transport, resolver, url_guard
+        self.user_agent = user_agent
 
     async def retrieve(self, url: str) -> bytes:
         for attempt in range(self.retries + 1):
@@ -115,7 +118,9 @@ class SafeRetriever:
         async with httpx.AsyncClient(**options) as client:
             for _ in range(5):
                 if self.url_guard:
-                    self.url_guard(current)
+                    checked = self.url_guard(current)  # may be async (robots.txt)
+                    if inspect.isawaitable(checked):
+                        await checked
                 parsed = urlsplit(current)
                 host = parsed.hostname or ""
                 if self.allowed_domains and not any(
@@ -136,7 +141,11 @@ class SafeRetriever:
                 async with client.stream(
                     "GET",
                     target,
-                    headers={"Host": parsed.netloc, "Accept-Encoding": "identity"},
+                    headers={
+                        "Host": parsed.netloc,
+                        "Accept-Encoding": "identity",
+                        **({"User-Agent": self.user_agent} if self.user_agent else {}),
+                    },
                     extensions={"sni_hostname": host},
                 ) as response:
                     if response.status_code in {301, 302, 303, 307, 308}:

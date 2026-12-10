@@ -14,6 +14,7 @@ from test_stages import acquire, stage
 from research_engine.acquisition_config import AcquisitionConfig, SourcePermission
 from research_engine.config import Configuration
 from research_engine.db.models import AcquisitionDocument, AuditEvent, SourceDocument
+from research_engine.pipeline.boundary import FetchedPage
 from research_engine.pipeline.brief import SourcePolicy
 from research_engine.pipeline.brief_file import load_brief
 from research_engine.pipeline.discovery import Candidate, Query, known_candidates
@@ -244,3 +245,19 @@ async def test_denials_recorded_before_policy_scoping_do_not_suppress(harness):
     await s.corpus.record_denial(s.run, hit, "legacy denial")  # no policy recorded
     assert hit in await s.corpus.denials(harness.project.id)  # still reported
     assert await s.corpus.denials(harness.project.id, policy_digest(s.brief.source_policy)) == {}
+
+
+class RobotsRefused:
+    async def fetch(self, url: str) -> FetchedPage:
+        return FetchedPage(
+            url, url, (url,), 0, "", b"", blocked=f"robots.txt disallows {url}", robots_requests=1
+        )
+
+
+async def test_a_robots_refusal_is_recorded_as_a_denial(harness):
+    s = await stage(harness, FakeWeb(pages={}), brief=with_policy(harness, open_web()))
+    s = replace(s, fetch=RobotsRefused())
+    summary = await retain(s, [Candidate(f"{NEW}/pricing", "", QUERY)])
+    assert summary.outcomes[f"{NEW}/pricing"].status == "denied"
+    assert "robots.txt" in (await s.corpus.denials(harness.project.id))[f"{NEW}/pricing"]
+    assert await s.corpus.retained_urls(harness.project.id) == set()

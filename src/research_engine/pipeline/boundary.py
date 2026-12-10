@@ -71,6 +71,8 @@ class FetchedPage:
     status: int
     content_type: str
     body: bytes = field(repr=False)
+    blocked: str = ""  # why robots.txt refused a hop, when it did
+    robots_requests: int = 0  # robots.txt files requested for this fetch
 
 
 class ModelPort(Protocol):
