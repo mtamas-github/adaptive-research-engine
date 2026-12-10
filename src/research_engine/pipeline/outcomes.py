@@ -46,7 +46,7 @@ from research_engine.db.models import (
 from research_engine.db.session import Database
 from research_engine.pipeline.brief import Brief
 from research_engine.pipeline.caller import canonical
-from research_engine.services.retrieval import HOST_NOT_FOUND
+from research_engine.services.retrieval import HOST_NOT_FOUND, INVALID_REDIRECT
 
 ACCESS = frozenset({401, 403, 407, 451})
 NOT_FOUND = frozenset({404, 410})
@@ -83,6 +83,8 @@ def classify(status: int | None, error: str | None, blocked: str | None = None) 
         return "rate_limited"
     if status is None and error and HOST_NOT_FOUND in error:
         return "not_found"
+    if status is None and error and INVALID_REDIRECT in error:
+        return "unreadable"  # the source answers, but its redirect leads nowhere usable
     if status in TRANSIENT or (status is None and error):
         return "transient"
     return "other"

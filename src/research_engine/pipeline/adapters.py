@@ -27,6 +27,7 @@ from research_engine.pipeline.policy import decide
 from research_engine.providers.openai import strict_schema
 from research_engine.services.retrieval import (
     HostNotFound,
+    InvalidRedirect,
     SafeRetriever,
     SourceTooLarge,
     UnsafeURL,
@@ -252,6 +253,8 @@ class SafeFetch:
             return replace(_empty(url, visited, 0), blocked=str(blocked), robots_requests=requests)
         except HostNotFound as missing:  # on any hop, or for its robots.txt
             raise ProviderError(str(missing), retryable=False) from missing
+        except InvalidRedirect as broken:  # the source's own redirect is unusable
+            raise ProviderError(str(broken), retryable=False) from broken
         except UnsafeURL:
             return replace(_empty(url, visited, 0), robots_requests=requests)
         except SourceTooLarge:
