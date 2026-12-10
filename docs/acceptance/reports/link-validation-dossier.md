@@ -144,8 +144,22 @@ Unlike attempt 5, none of its gaps contradicts a verified finding.
 
 ## Outstanding
 
-1. **Queue order defect:** fetch selected links in the assessor's order (and arguably most recent priority first), not URL order. Not corrected.
-2. **Validation coverage:** a fair test of retrieval and depth 2 needs more link slots per round (`documents_per_round` at its default) or more rounds. That is a configuration choice within existing limits, but it needs your approval.
+1. **Queue order defect:** corrected offline after review (see "Review outcome and correction" below).
+2. **Validation coverage:** depth-2 retrieval remains untested live.
 3. **Search/link denial inconsistency:** still open (recorded earlier).
 4. **Multi-part consolidation:** still untested live.
 5. **Budget:** $0.444402 of the $2 M3 investigation budget remains.
+
+## Review outcome and correction
+
+**Independent review:** accepted link recording, offer construction, context packing, autonomous selection, and the demonstrated link retrieval and evidence-processing lifecycle. Depth-2 retrieval remains untested live. Full M3 substantive acceptance remains incomplete.
+
+**Contributing factor: restrictive configuration.** This validation used `documents_per_round: 2` to limit search spend, which left links one fetch slot per round while a search was pending. That limited retrieval to 3 of 21 selections, together with the queue-order defect. Future normal research should use the standard document allocation unless there is a specific reason to constrain it.
+
+**Queue-order correction (offline, `pipeline/follow.py`):**
+- Each selection records `[assessment, rank]` in the existing link state's provenance: the assessor's own order, within a count of the assessments that chose links. No migration.
+- Queued links are offered again first, marked `queued`. Choosing one again moves it into the newest assessment's order; queued links not chosen stay queued and are not counted as unchosen offers.
+- Pending links are fetched newest assessment first, then in the assessor's order. URL order is no longer used.
+- A queued link retained through another path (search, a known URL) is no longer offered or counted as work left, and is settled as fetched.
+- Provenance, permission decisions per frozen policy, retry attempts and every existing ceiling are unchanged.
+- **Tests:** 3 new; full suite 303 passed, 4 skipped; ruff and mypy clean.

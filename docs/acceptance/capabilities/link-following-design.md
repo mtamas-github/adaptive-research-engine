@@ -212,3 +212,7 @@ Either way it is followed by one capped run.
 - Sitemap or `robots.txt` discovery.
 - Following links on hosts outside the reviewed policy.
 - Any change to source permissions.
+
+### Correction after the live validation (10 December 2026)
+
+Pending links were fetched oldest batch first and by URL within a batch, which ignored the assessor's order. Selections now record the assessor's order per assessment in the link state's provenance; queued links are offered again (marked `queued`) so a later assessment can raise them; pending links are fetched newest assessment first, then in the assessor's order. Links retained through another path are not counted as work left. Normal research should use the standard `documents_per_round`; the validation's value of 2 was a deliberate constraint.
