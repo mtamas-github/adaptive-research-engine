@@ -95,6 +95,69 @@ The two skipped tests:
      - accented titles;
      - verdicts that rely on recorded context, with no claim resting on a `search_result` title.
 
+## Validation step 2: re-retrieval (10 December 2026)
+
+Run `90541fcd` (`retention_only`) used `scripts/reretain_known.py` under the unchanged reviewed permissions.
+- **Retrieval:** 5 fetches, 5 new document versions, 34 passages; nothing withheld, denied or failed.
+- **Spend:** $0. No model call or search.
+- **Bytes:** identical to attempt 5 (same raw hashes).
+
+| Page | Declared | Decoding | Title (from the document) | Unit recognised as structure | Column headings |
+|---|---|---|---|---|---|
+| mez0012 | header and meta `iso-8859-2` | clean | 19.1.1.12. Fontosabb szántóföldi növények betakarított területe | `h1` … `[ezer hektár]` | yes |
+| mez0015 | header and meta `iso-8859-2` | clean | 19.1.1.15. … termésmennyisége | `h1` … `[tonna]` | yes |
+| mez0018 | header and meta `iso-8859-2` | clean | 19.1.1.18. … termésátlaga | `h1` … `[kg/hektár]` | yes |
+| mez0071 | header and meta `iso-8859-2` | clean | 19.1.2.4. A búza termelése vármegye és régió szerint | block labels (`Betakarított terület, hektár`, `… termés, tonna`, `Termésátlag, kg/hektár`) | yes |
+| i_omn007a | header `UTF-8`, meta `iso-8859-2` (conflict recorded) | clean, UTF-8 | 4.1.21. … (1990–) | block labels `ezer hektár`, `ezer tonna`, `kg/hektár` | in a separate `<table>`; not carried |
+
+**The encoding defect is confirmed and corrected.** The pages declared ISO-8859-2 all along, and the earlier reading ignored the declaration.
+
+**Findings:**
+1. **A classification defect, corrected offline.** In mez0071, the first block label sits directly below the column headings and was classified as a column heading. Column headings are always carried, so passages in the production and yield blocks would have received the area label as well as their own.
+   - Corrected in `html-structure-v2`: a row with a single label in a wider table is a section row once headings or data have begun, and a caption before them. Label rows are written as the label alone.
+   - Regression test: `test_label_rows_below_headings_are_sections_and_above_them_captions`. `make check`: 267 passed, 2 skipped.
+   - The five versions retrieved in step 2 keep the v1 structure. Stored records are not rewritten.
+2. **Column headings in a separate table (i_omn007a).** The page puts its column headings in a separate `<table>` from the data. Under the rule that one table's headings are never used for another, its data passages receive the block labels and units but not the crop names. This is accepted as a limitation.
+3. **A related-content heading in the outline.** A "Kapcsolódó adatvizualizációk" (related data visualisations) `h2` precedes each table outside any navigation element, so it appears in the heading outline that is passed as context. It is left as found: telling such headings apart would need site-specific rules.
+
+**Unchanged:**
+- **History:** every passage, document, source, claim and evidence record of attempt 5 has the same hashes as before.
+- **Project usage:** 5 new usage rows at $0. Total spend is still $0.675971.
+- **Production database:** unchanged.
+
+### Step 2, second retrieval (10 December 2026)
+
+- **Quarantine:** the five v1 versions from run `90541fcd` were marked `quarantined` (superseded before processing; none had evidence). This excludes them from extraction and evidence. Nothing else was changed.
+- **Re-retrieval:** run `6fb4b8c7` (`retention_only`) re-fetched the five pages under `html-structure-v2`: 5 versions, 34 passages, $0, same bytes, clean decoding.
+- **mez0012, mez0015, mez0018:** unchanged and correct. The `h1` carries the title and unit, and the column headings are recognised.
+- **mez0071:** now correct. All three block labels are section rows, so a passage in the yield block receives only `Termésátlag, kg/hektár`, with the column headings and title.
+- **i_omn007a:** still wrong. Its data table has no column headings of its own, so v2 classified the table's first block label ("Betakarított terület, ezer hektár") as a caption, which is always carried. A passage in the yield block therefore received both the area label and `Termésátlag, kg/hektár`.
+  - Corrected offline in `html-structure-v3`: a top label row followed directly by data is a section row. It is a caption only when column headings follow it.
+  - Regression test: `test_a_top_label_with_data_directly_below_is_a_section`. `make check`: 268 passed, 2 skipped.
+  - v3 does not change the four mez versions: their label rows follow column headings, or they have none. Only the i_omn007a v2 version is affected.
+
+**State:**
+- 32 document versions, 5 of them quarantined.
+- 49 passages waiting for extraction: 34 new, and the 15 attempt 5 backlog passages.
+- Attempt 5 history hashes unchanged. Project spend still $0.675971. Production database unchanged.
+
+### Step 2, i_omn007a under v3 (10 December 2026)
+
+- **Quarantine:** the i_omn007a v2 version from run `6fb4b8c7` was quarantined (no evidence).
+- **Re-retrieval:** run `c9abc671` (`retention_only`) re-fetched the page under `html-structure-v3`: 1 version, 3 passages, $0, clean UTF-8.
+- **Result:** all three block labels are section rows. The area passage receives only `Betakarított terület, ezer hektár` and the yield passage only `Termésátlag, kg/hektár`, each with the table title. The column headings stay in their separate table and are not used.
+
+**Ready for step 3:**
+
+| Document | Version used |
+|---|---|
+| mez0012, mez0015, mez0018, mez0071 | v2, run `6fb4b8c7` (identical under v3) |
+| i_omn007a | v3, run `c9abc671` |
+
+- 6 versions quarantined.
+- 49 passages waiting for extraction: 34 new, and the 15 attempt 5 backlog passages.
+- Attempt 5 history hashes unchanged. Project spend $0.675971. Production database unchanged.
+
 ## Before and after: extractor passage inputs
 
 Generated by `scripts/context_preview.py`. No model call. Passage texts are cut at 260 characters for this record.
