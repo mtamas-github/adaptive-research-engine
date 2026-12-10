@@ -7,8 +7,10 @@ Restriction markers in the text hold the document back the same way.
 Each candidate's outcome is reported by URL: ``retained``, ``unchanged`` (this
 version was already held), ``denied``, or ``failed`` with whether a later attempt
 could succeed (transport errors, timeouts, 408/425/429 and 5xx are recoverable).
-A permitted page that yields no readable text at all fails without being retained
-and is recorded as ``source_unreadable``; short readable text is retained.
+A permitted page that yields no readable text at all, or that is only an access
+challenge (a short page carrying a specific bot-check phrase), fails without being
+retained and is recorded as ``source_unreadable``; other short readable text is
+retained. Challenges are never answered or bypassed.
 """
 
 from __future__ import annotations
@@ -49,6 +51,36 @@ class RetainSummary:
     denied: list[str] = field(default_factory=list)
     failed: list[str] = field(default_factory=list)
     outcomes: dict[str, Outcome] = field(default_factory=dict)  # by candidate URL
+
+
+# Phrases that only bot-check / access-challenge interstitials use. Generic words on
+# their own ("captcha", "just a moment") are deliberately absent: legitimate pages use
+# them too.
+CHALLENGE_PHRASES = (
+    "checking your browser before accessing",
+    "checking if the site connection is secure",
+    "please stand by, while we are checking your browser",
+    "verify you are human by completing the action below",
+    "verifying you are human",
+    "please verify you are a human",
+    "press & hold to confirm you are a human",
+    "press and hold to confirm you are a human",
+    "enable javascript and cookies to continue",
+    "please complete the security check to access",
+    "attention required! | cloudflare",
+    "ddos protection by cloudflare",
+    "access to this page has been denied because we believe you are using automation",
+    "your request has been blocked by our bot protection",
+)
+CHALLENGE_MAX_CHARS = 1500  # readable (non-whitespace) characters
+
+
+def challenge_phrase(text: str) -> str | None:
+    """The challenge phrase a short page carries, if it is an access challenge."""
+    if sum(not c.isspace() for c in text) > CHALLENGE_MAX_CHARS:
+        return None
+    folded = " ".join(text.casefold().split())
+    return next((p for p in CHALLENGE_PHRASES if p in folded), None)
 
 
 async def retain(stage: Stage, candidates: list[Candidate]) -> RetainSummary:
@@ -133,8 +165,13 @@ async def _keep(
         summary.failed.append(decision.url)
         return Outcome("failed", "unreadable PDF")
     text = read.text
-    if not any(not c.isspace() for c in text):
-        reason = f"no readable text ({len(page.body)} bytes, {page.content_type or 'unknown type'})"
+    challenge = challenge_phrase(text)
+    if challenge or not any(not c.isspace() for c in text):
+        reason = (
+            f"access challenge page ({challenge!r})"
+            if challenge
+            else f"no readable text ({len(page.body)} bytes, {page.content_type or 'unknown type'})"
+        )
         await stage.corpus.record_event(
             stage.run,
             "source_unreadable",

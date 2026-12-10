@@ -19,6 +19,8 @@ class PlannedQuery(StrictModel):
     text: str = Field(min_length=1, max_length=400)
     language: str = Field(min_length=2, max_length=8)
     criterion_ids: list[str] = Field(min_length=1, max_length=20)
+    # An existing intent id or label from the discovery summary, or a new short label.
+    intent: str | None = Field(default=None, max_length=80)
 
 
 class QueryPlan(StrictModel):
@@ -33,6 +35,9 @@ class CriterionAssessment(StrictModel):
     gaps: list[str] = Field(max_length=10)
     next_queries: list[PlannedQuery] = Field(max_length=3)
     disconfirmation_examined: bool = False
+    # Whether more searching is worth it, separate from coverage (``state``).
+    further_search_value: Literal["high", "low", "none"] = "high"
+    further_search_reason: str = Field(default="", max_length=400)
 
 
 class LinkChoice(StrictModel):

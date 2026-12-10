@@ -42,9 +42,11 @@ from research_engine.pipeline.boundary import SearchHit
 from research_engine.pipeline.brief import Brief
 from research_engine.pipeline.caller import digest
 from research_engine.pipeline.errors import ProviderError, ProviderUnavailable
+from research_engine.pipeline.intents import keys_of, resolve
+from research_engine.pipeline.intents import states as intent_states
 from research_engine.pipeline.ledger import Bound, Kind
 from research_engine.pipeline.outcome import CriterionStatus
-from research_engine.pipeline.outcomes import cooling, failed_urls, load, site_of
+from research_engine.pipeline.outcomes import cooling, failed_urls, load, site_of, unreachable
 from research_engine.pipeline.policy import UNREVIEWED, decide, policy_digest
 from research_engine.pipeline.repository import Dispatch, Receipt, dispatch_key
 from research_engine.pipeline.stage import Stage
@@ -59,6 +61,7 @@ class Query:
     text: str
     language: str
     criterion_ids: tuple[str, ...]
+    intent: str | None = None  # as proposed; resolved by ``intents``
 
 
 @dataclass(frozen=True)
@@ -91,32 +94,51 @@ async def unattempted(
     stage: Stage,
     queries: list[Query],
     states: Mapping[str, CriterionStatus] | None = None,
+    values: Mapping[str, str] | None = None,
 ) -> list[Query]:
     """Queries not yet sent in this project, without duplicates, ordered across
-    criteria (see the module notes) and capped per round."""
+    criteria (see the module notes) and capped per round. Queries of a cooling or
+    exhausted intent are held back, as are queries serving only criteria with no
+    further search value; at most one query per intent is chosen per round."""
     sent = await stage.corpus.attempted_queries(stage.brief.project_id)
     history = await load(stage.corpus.db, stage.brief.project_id)
     cool = cooling(history, stage.run.run_id)
+    intents = resolve(history, stage.brief)
+    intent_state = intent_states(history, intents, stage.run.run_id)
+    values = values or {}
     spent: Counter[str] = Counter(c for s in history.searches for c in s.criterion_ids)
     fresh: dict[str, Query] = {}
+    intent_of: dict[str, str] = {}
     for query in queries:
         identity = query_identity(stage.brief, query)
         site = site_of(query.text)
         if identity in sent or _unreviewed_site(stage.brief, query) or (site and site in cool):
             continue
+        if query.criterion_ids and all(values.get(c) == "none" for c in query.criterion_ids):
+            continue  # every criterion it serves has no further search value
+        keys = keys_of(stage.brief, query.criterion_ids)
+        found = intents.match(query.text, query.intent, keys, query.language)
+        if found is not None and intent_state.get(found) in {"cooling", "exhausted"}:
+            continue
+        found = found or intents.new_query_id(query.text, query.intent, query.language, keys)
+        intent_of[identity] = f"{found}:{query.language}"  # one per intent and language
         fresh.setdefault(identity, query)
-    ordered = order_queries(stage.brief, list(fresh.values()), states or {}, spent)
+    ordered = order_queries(stage.brief, list(fresh.values()), states or {}, spent, values)
     sites: set[str] = set()
+    taken: set[str] = set()
     chosen: list[Query] = []
-    for query in ordered:  # at most one site-restricted search per site in a round
+    for query in ordered:  # one site-restricted search per site, one search per intent
         site = site_of(query.text)
-        if site and site in sites:
+        intent = intent_of[query_identity(stage.brief, query)]
+        if (site and site in sites) or intent in taken:
             continue
         sites.add(site or "")
+        taken.add(intent)
         chosen.append(query)
     return chosen[: stage.brief.limits.queries_per_round]
 
 
+VALUE_RANK = {"high": 0, "low": 1, "none": 2}  # further search value, from the assessor
 PRIORITY = {CriterionStatus.UNANSWERED: 0, CriterionStatus.PARTIAL: 1, CriterionStatus.ANSWERED: 2}
 
 
@@ -125,6 +147,7 @@ def order_queries(
     queries: list[Query],
     states: Mapping[str, CriterionStatus],
     spent: Mapping[str, int] | None = None,
+    values: Mapping[str, str] | None = None,
 ) -> list[Query]:
     """One query at a time for the most open criterion: fewest picks so far in this
     ordering, then state, then searches spent in the project, then position. A pick
@@ -133,9 +156,10 @@ def order_queries(
     picked: Counter[str] = Counter()
     used_by: Counter[str] = Counter(spent or {})
 
-    def need(criterion_id: str) -> tuple[int, int, int, int]:
+    def need(criterion_id: str) -> tuple[int, int, int, int, int]:
         status = states.get(criterion_id, CriterionStatus.UNANSWERED)
         return (
+            VALUE_RANK.get((values or {}).get(criterion_id, "high"), 0),
             picked[criterion_id],
             PRIORITY.get(status, 0),
             used_by[criterion_id],
@@ -218,6 +242,8 @@ async def _search_one(stage: Stage, query: Query) -> tuple[SearchHit, ...]:
                 "query": query.text,
                 "language": query.language,
                 "criterion_ids": list(query.criterion_ids),
+                "criterion_keys": sorted(keys_of(stage.brief, query.criterion_ids)),
+                **({"intent": query.intent} if query.intent else {}),
             },
         )
         await stage.repo.begin(stage.run, dispatch)
@@ -272,7 +298,9 @@ async def _select(
     policy = policy_digest(stage.brief.source_policy)
     history = await load(stage.corpus.db, project)
     known = retained | set(await stage.corpus.denials(project, policy))
-    picker = _Picker(stage, known, known | failed_urls(history, stage.run.run_id), slots)
+    # Exact URLs whose last fetch failed permanently (any run) are not chosen again.
+    blocked = failed_urls(history, stage.run.run_id) | set(unreachable(history))
+    picker = _Picker(stage, known, known | blocked, slots)
     picker.per_host.update(_host(url) for url in retained)
     cool = cooling(history, stage.run.run_id)
     # Hits on cooling sites wait for slots the others leave. No site takes more than

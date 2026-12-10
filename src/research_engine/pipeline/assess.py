@@ -298,7 +298,18 @@ def _state(row: CriterionAssessment, labels: dict[str, EvidenceItem]) -> Criteri
         answer=row.answer,
         evidence_ids=tuple(e.evidence_id for e in cited),
         gaps=tuple(g for g in row.gaps if not _cites_label(g, labels)),
+        search_value=_search_value(row, status),
+        search_value_reason=row.further_search_reason.strip(),
     )
+
+
+def _search_value(row: CriterionAssessment, status: CriterionStatus) -> str:
+    """ "none" for an incomplete criterion needs a stated reason (diminishing returns,
+    not publicly documented, original unreachable); without one it counts as "low"."""
+    value, reason = row.further_search_value, row.further_search_reason.strip()
+    if value == "none" and status is not CriterionStatus.ANSWERED and not reason:
+        value = "low"
+    return value
 
 
 def _cites_label(text: str, labels: dict[str, EvidenceItem]) -> bool:

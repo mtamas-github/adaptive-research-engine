@@ -52,7 +52,8 @@ async def plan(stage: Stage) -> list[Query]:
 
 def to_query(planned: PlannedQuery, known: set[str]) -> Query:
     ids = tuple(dict.fromkeys(i for i in planned.criterion_ids if i in known))
-    return Query(planned.text.strip(), planned.language.strip().lower(), ids)
+    intent = (planned.intent or "").strip() or None
+    return Query(planned.text.strip(), planned.language.strip().lower(), ids, intent)
 
 
 def usable(planned: PlannedQuery, known: set[str], languages: set[str]) -> bool:

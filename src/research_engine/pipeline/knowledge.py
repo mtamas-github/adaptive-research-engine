@@ -342,6 +342,8 @@ def _state_json(state: CriterionState) -> dict[str, Any]:
         "evidence_ids": [str(i) for i in state.evidence_ids],
         "gaps": list(state.gaps),
         "stale": state.stale,
+        "search_value": state.search_value,
+        "search_value_reason": state.search_value_reason,
     }
 
 
@@ -353,4 +355,6 @@ def _state_from_json(criterion_id: str, value: dict[str, Any]) -> CriterionState
         evidence_ids=tuple(uuid.UUID(i) for i in value["evidence_ids"]),
         gaps=tuple(value["gaps"]),
         stale=value["stale"],
+        search_value=value.get("search_value", "high"),
+        search_value_reason=value.get("search_value_reason", ""),
     )

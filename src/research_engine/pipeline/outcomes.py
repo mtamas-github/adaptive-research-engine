@@ -37,6 +37,7 @@ from research_engine.db.models import (
     AcquisitionDocument,
     AgentExecution,
     AuditEvent,
+    Claim,
     Evidence,
     Source,
     SourcePassage,
@@ -106,6 +107,8 @@ class SearchRecord:
     run_id: uuid.UUID
     at: datetime
     outcome: dict[str, Any] | None  # the search_outcome event, when recorded
+    intent: str | None = None  # as declared by the proposer, when it gave one
+    criterion_keys: tuple[str, ...] = ()  # stable criterion keys, when recorded
 
     @property
     def site(self) -> str | None:
@@ -121,6 +124,10 @@ class DocumentRecord:
     withheld: int
     evidence: int  # verified evidence links
     found_by: str | None  # the search identity that fetched it
+    # Criterion keys of its verified evidence, one entry per link and key.
+    evidence_keys: tuple[str, ...] = ()
+    # Passages not yet extracted, or evidence not yet verified.
+    pending: bool = False
 
 
 @dataclass
@@ -215,17 +222,40 @@ async def load(db: Database, project_id: uuid.UUID) -> History:
         ).all()
         evidence_rows = (
             await session.execute(
-                select(SourcePassage.acquisition_document_id, func.count())
+                select(
+                    SourcePassage.acquisition_document_id,
+                    Evidence.verification_status,
+                    Claim.provenance["criterion_keys"],
+                )
                 .select_from(Evidence)
                 .join(SourcePassage, SourcePassage.id == Evidence.passage_id)
+                .join(Claim, Claim.id == Evidence.claim_id)
                 .where(
                     Evidence.project_id == project_id,
-                    Evidence.verification_status == "verified",
+                    Evidence.verification_status.in_(("verified", "unverified")),
                 )
-                .group_by(SourcePassage.acquisition_document_id)
             )
         ).all()
-        evidence: dict[Any, int] = {document: n for document, n in evidence_rows}
+        unextracted = set(
+            (
+                await session.scalars(
+                    select(SourcePassage.acquisition_document_id).where(
+                        SourcePassage.project_id == project_id,
+                        SourcePassage.text.is_not(None),
+                        ~SourcePassage.provenance.has_key("extracted_for"),
+                    )
+                )
+            ).all()
+        )
+        evidence: Counter[Any] = Counter()
+        evidence_keys: dict[Any, list[str]] = {}
+        pending: set[Any] = set(unextracted)
+        for document, status, keys in evidence_rows:
+            if status == "unverified":
+                pending.add(document)
+                continue
+            evidence[document] += 1
+            evidence_keys.setdefault(document, []).extend(k for k in keys or () if k)
     tags = _proposed_criteria(proposals)
     outcomes = {e[1].get("identity"): e[1] for e in events if e[0] == "search_outcome"}
     for output, run_id, at, key in searches:
@@ -243,6 +273,8 @@ async def load(db: Database, project_id: uuid.UUID) -> History:
                 run_id=run_id,
                 at=at,
                 outcome=outcomes.get(output.get("identity")),
+                intent=output.get("intent") or None,
+                criterion_keys=tuple(output.get("criterion_keys") or ()),
             )
         )
     unreadable = {(e[2], e[1].get("url")) for e in events if e[0] == "source_unreadable"}
@@ -266,6 +298,8 @@ async def load(db: Database, project_id: uuid.UUID) -> History:
                 withheld=int(withheld or 0),
                 evidence=int(evidence.get(document_id, 0)),
                 found_by=via.get("search") if via.get("kind") == "search" else None,
+                evidence_keys=tuple(evidence_keys.get(document_id, ())),
+                pending=document_id in pending,
             )
         )
     for event, _details, run_id, at in events:
@@ -363,6 +397,21 @@ def cooling(history: History, run_id: uuid.UUID) -> dict[str, str]:
     return result
 
 
+# Kinds that mean this exact URL will not yield a document if fetched again soon.
+UNREACHABLE = frozenset({"access", "robots", "unreadable", "not_found"})
+
+
+def unreachable(history: History) -> dict[str, Attempt]:
+    """Exact URLs whose latest fetch outcome is a permanent kind (access refusal,
+    robots.txt, unreadable content, missing page), with that attempt. Transient
+    failures and rate limits are not listed: they stay retryable. Exact URL identity
+    only; other pages of the same host stay discoverable."""
+    latest: dict[str, Attempt] = {}
+    for attempt in history.attempts:
+        latest[attempt.url] = attempt  # attempts are in time order
+    return {url: a for url, a in latest.items() if a.kind in UNREACHABLE}
+
+
 # --------------------------------------------------------------------------- summary
 
 
@@ -394,7 +443,30 @@ def summary(
         "denied_hosts": denied_hosts,
         "searches": [_search_entry(history, s, run_id) for s in history.searches],
         "sites": _sites(history, cool),
+        "intents": _intents(history, brief, run_id),
+        "unreachable": _unreachable_entries(history, run_id),
     }
+
+
+def _intents(history: History, brief: Brief, run_id: uuid.UUID | None) -> list[dict[str, Any]]:
+    from research_engine.pipeline.intents import intent_entries  # intents builds on History
+
+    return intent_entries(history, brief, run_id)
+
+
+def _unreachable_entries(history: History, run_id: uuid.UUID | None) -> list[dict[str, Any]]:
+    rows = sorted(unreachable(history).values(), key=lambda a: a.at, reverse=True)
+    return [
+        {
+            "url": a.url,
+            "outcome": a.kind,
+            **({"earlier_run": True} if run_id is not None and a.run_id != run_id else {}),
+        }
+        for a in rows[:UNREACHABLE_LISTED]
+    ]
+
+
+UNREACHABLE_LISTED = 30
 
 
 def _search_entry(
@@ -471,6 +543,9 @@ def fit(discovery: dict[str, Any], max_chars: int) -> dict[str, Any]:
     left out is counted."""
     value = {**discovery, "searches": list(discovery.get("searches", []))}
     value["sites"] = list(discovery.get("sites", []))
+    value["intents"] = list(discovery.get("intents", []))
+    value["unreachable"] = list(discovery.get("unreachable", []))
+    absent = [k for k in ("intents", "unreachable") if k not in discovery]
     omitted: Counter[str] = Counter()
 
     def size() -> int:
@@ -488,15 +563,36 @@ def fit(discovery: dict[str, Any], max_chars: int) -> dict[str, Any]:
         index = max(i for i, s in enumerate(sites) if "cooling" not in s or i >= 5)
         sites.pop(index)
         omitted["sites"] += 1
+    intents = value["intents"]  # cooling and exhausted intents come first and stay
+    while size() > max_chars and len(intents) > 10:
+        intents.pop()
+        omitted["intents"] += 1
+    gone = value["unreachable"]
+    while size() > max_chars and len(gone) > 10:
+        gone.pop()
+        omitted["unreachable"] += 1
     if size() > max_chars and value.get("reviewed_publishers"):
         omitted["reviewed_publishers"] = len(value["reviewed_publishers"])
         value["reviewed_publishers"] = []
+    if size() > max_chars and any("recent" in i for i in intents):
+        intents[:] = [{k: v for k, v in i.items() if k != "recent"} for i in intents]
+    while size() > max_chars and len(intents) > 5:
+        intents.pop()
+        omitted["intents"] += 1
     while size() > max_chars and searches:
         searches.pop(0)
         omitted["searches"] += 1
     while size() > max_chars and sites:
         sites.pop()
         omitted["sites"] += 1
+    while size() > max_chars and gone:
+        gone.pop()
+        omitted["unreachable"] += 1
+    while size() > max_chars and intents:
+        intents.pop()
+        omitted["intents"] += 1
     if omitted:
         value["omitted"] = dict(omitted)
+    for key in absent:
+        del value[key]
     return value

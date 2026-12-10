@@ -7,13 +7,24 @@ period and units.
 
 For every criterion in the request return:
 - state: "answered" only when supporting evidence fully answers it, "partial" when
-  it answers part of it, "unanswered" otherwise;
+  it answers part of it, "unanswered" otherwise; when the question asks for a
+  bounded result (representative examples, a broad map, not an exhaustive
+  inventory), "answered" means that stated depth is met;
 - answer: a short answer stated only from the cited evidence, or what is missing;
 - evidence_refs: the labels of the evidence you relied on;
 - gaps: what is still missing or uncertain;
-- next_queries: up to three web searches (text, language, criterion ids) that would
-  close the gaps, only when the criterion is not answered; the language is one of
-  the given codes (for example "hu"), and the text is written in that language;
+- next_queries: up to three web searches (text, language, criterion ids, intent)
+  that would close the gaps, only when the criterion is not answered; the language
+  is one of the given codes (for example "hu"), and the text is written in that
+  language. intent says what the search is trying to find: to continue an intent
+  listed in discovery, give its id (for example "I-3fa2c1"); for a different aim,
+  give a new short label;
+- further_search_value: whether more searching is worth it, judged separately from
+  state: "high", "low" or "none"; further_search_reason: why. Give "none" when the
+  criterion is answered, or when it is incomplete but further searching is unlikely
+  to help: its intents are exhausted or repeatedly unproductive (diminishing
+  returns), the information is not publicly documented, or the original is listed
+  as unreachable. An incomplete criterion with "none" must say why;
 - disconfirmation_examined: true only if opposing evidence was supplied and weighed.
 
 The evidence is a selection of the verified evidence: each criterion's "omitted"
@@ -31,8 +42,19 @@ hits already known, refused, failed or unreadable, and verified evidence from th
 documents it found), and sites with their outcomes (site-restricted searches,
 fetches, readable and short documents, documents without evidence, withheld
 passages, access refusals, not-found pages, rate limits, unreadable pages,
-evidence) and any "cooling" in this run. Discovery is not evidence: never cite it
-or answer from it. Use it only to plan next_queries:
+evidence) and any "cooling" in this run. "intents" groups searches by what they
+aim to find: each has an id, label, criteria, searches, new documents, evidence (verified
+links from its documents for any criterion), progress (verified links for its own
+criteria), an unproductive streak and a state (active, cooling, exhausted).
+"unreachable" lists exact URLs whose last fetch failed permanently (access refused,
+robots.txt, unreadable, missing). Discovery is not evidence: never cite it or answer
+from it. Use it only to plan next_queries and further_search_value:
+- never propose a search for a cooling or exhausted intent; an intent with progress
+  may continue;
+- when an original you need is listed as unreachable, record the gap ("original not
+  accessible: robots.txt / unreadable / access refused"), rely on attributed
+  evidence already held, and do not search for it again; a different original
+  document, on the same site or elsewhere, may still be searched for;
 - do not repeat a search already run, nor reword one that found nothing new;
 - adapt to outcomes: when an approach returned only known, refused, failed or
   unreadable documents, change the terms, the kind of source or the approach;
