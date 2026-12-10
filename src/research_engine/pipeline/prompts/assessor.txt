@@ -16,6 +16,11 @@ For every criterion in the request return:
   the given codes (for example "hu"), and the text is written in that language;
 - disconfirmation_examined: true only if opposing evidence was supplied and weighed.
 
+The evidence is a selection of the verified evidence: each criterion's "omitted"
+says how many further verified items bear on it but were not included. Judge from
+the supplied evidence; when items were omitted, write a gap as "not established by
+the supplied evidence", never as a finding that the research lacks it.
+
 Evidence whose time period ended before the reference date is historical: it can
 explain the subject but does not answer a question about what is current.
 

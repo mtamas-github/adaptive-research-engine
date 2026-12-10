@@ -70,6 +70,9 @@ class LinkRow:
     passage: str
     passage_id: uuid.UUID | None = None
     locator: str = ""
+    claim_id: uuid.UUID | None = None
+    document_id: uuid.UUID | None = None  # the passage's document version
+    start: int = 0  # the passage's offset in that version
 
 
 @dataclass(frozen=True)
@@ -453,16 +456,33 @@ class Corpus:
                         Evidence.excerpt,
                         Evidence.passage_id,
                         Evidence.locator,
+                        Evidence.claim_id,
+                        SourcePassage.acquisition_document_id,
+                        SourcePassage.start_offset,
                     )
                     .join(Claim, Claim.id == Evidence.claim_id)
+                    .outerjoin(SourcePassage, SourcePassage.id == Evidence.passage_id)
                     .where(
                         Evidence.project_id == project_id,
                         Evidence.verification_status == "unverified",
                     )
-                    .order_by(Evidence.created_at)
+                    .order_by(Evidence.created_at, Evidence.id)
                 )
             ).all()
-        return [LinkRow(*row) for row in rows]
+        return [
+            LinkRow(
+                evidence_id=r[0],
+                claim=r[1],
+                stance=r[2],
+                passage=r[3],
+                passage_id=r[4],
+                locator=r[5],
+                claim_id=r[6],
+                document_id=r[7],
+                start=r[8] or 0,
+            )
+            for r in rows
+        ]
 
     async def save_verdicts(
         self,

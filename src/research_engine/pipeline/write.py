@@ -1,8 +1,15 @@
 """The report, written from the reloaded corpus (plan §5.4). Never raises an engine error.
 
 Degrades in order: narrative, partial narrative, cited fallback, no-evidence report.
-- One writer call when everything fits; otherwise one per criterion, each told what
-  was already stated.
+- One writer call when everything fits; it also gives a direct answer and comparison
+  tables. Otherwise the evidence is split into parts ordered by source, so a subject
+  stays in one part; each part is told it is partial and what was already stated.
+  One more writer call then consolidates the parts' statements (by label) into one
+  report: a direct answer, merged sections, comparison tables, and duplicates or
+  superseded conclusions dropped with the statements that replace them. Contradictory
+  statements are never dropped, and any statement the consolidation leaves out is
+  reinstated, so no finding or qualification is lost. If consolidation fails, the
+  parts are kept as written.
 - Statements are validated one by one: unknown references and affirmative statements
   resting only on opposing evidence are dropped and counted.
 - A group that cannot be sent or written falls back to the cited rendering of its
@@ -12,12 +19,17 @@ Degrades in order: narrative, partial narrative, cited fallback, no-evidence rep
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
+from urllib.parse import urlsplit
 
 from pydantic import ValidationError
 
-from research_engine.agents.answers import NarrativeStatement, ResearchNarrative
+from research_engine.agents.answers import (
+    NarrativeStatement,
+    NarrativeTable,
+    ResearchNarrative,
+)
 from research_engine.pipeline.assess import claim_context
 from research_engine.pipeline.brief import Brief
 from research_engine.pipeline.caller import Validation, canonical
@@ -38,6 +50,7 @@ from research_engine.pipeline.outcome import (
 )
 from research_engine.pipeline.packing import batches
 from research_engine.pipeline.policy import PATH_NOT_GRANTED
+from research_engine.pipeline.schemas import ConsolidatedItem, ConsolidatedReport
 from research_engine.pipeline.stage import Stage
 
 MAX_ALREADY_STATED = 30
@@ -69,6 +82,7 @@ class Line:
     text: str
     cited: list[EvidenceItem]
     qualifications: tuple[str, ...] = ()
+    classification: str = "verified_fact"
 
 
 @dataclass(frozen=True)
@@ -76,6 +90,23 @@ class Section:
     title: str
     lines: list[Line]
     fallback: bool = False
+
+
+@dataclass(frozen=True)
+class Table:
+    title: str
+    columns: list[str]
+    rows: list[tuple[list[str], list[EvidenceItem]]]
+
+
+@dataclass
+class Narrative:
+    """What the writer produced: answer, sections and tables, all bound to evidence."""
+
+    sections: list[Section]
+    answer: list[Line] = field(default_factory=list)
+    tables: list[Table] = field(default_factory=list)
+    rejected: int = 0
 
 
 # One claim with one stance, and every verified link that carries it.
@@ -92,33 +123,38 @@ def entries(evidence: list[EvidenceItem]) -> list[Entry]:
 
 async def write(stage: Stage, evidence: list[EvidenceItem], facts: Facts) -> Report:
     if not evidence:
-        return Report(ReportKind.NO_EVIDENCE, render(stage.brief, [], facts), 0)
-    sections: list[Section] = []
-    rejected = 0
+        return Report(ReportKind.NO_EVIDENCE, render(stage.brief, Narrative([]), facts), 0)
+    groups = _groups(stage, entries(evidence))
+    parts: list[Narrative] = []
     stated: list[str] = []
-    for group in _groups(stage, entries(evidence)):
-        written, dropped = await _write_group(stage, group, stated)
-        rejected += dropped
-        sections.extend(written)
-        stated.extend(line.text for section in written for line in section.lines)
+    for number, group in enumerate(groups, 1):
+        part = (number, len(groups)) if len(groups) > 1 else None
+        written = await _write_group(stage, group, stated, part)
+        parts.append(written)
+        stated.extend(line.text for section in written.sections for line in section.lines)
+    narrative = parts[0] if len(parts) == 1 else await consolidate(stage, parts)
     answered = all(
         s.status is CriterionStatus.ANSWERED and not s.stale for s in facts.criteria.values()
     )
     kind = (
         ReportKind.FALLBACK
-        if any(s.fallback for s in sections)
+        if any(s.fallback for s in narrative.sections)
         else ReportKind.NARRATIVE
         if answered
         else ReportKind.PARTIAL_NARRATIVE
     )
-    return Report(kind, render(stage.brief, sections, facts), rejected)
+    return Report(kind, render(stage.brief, narrative, facts), narrative.rejected)
 
 
 def _request(
-    brief: Brief, group: list[Entry], stated: list[str], today: str | None = None
+    brief: Brief,
+    group: list[Entry],
+    stated: list[str],
+    today: str | None = None,
+    part: tuple[int, int] | None = None,
 ) -> dict[str, Any]:
     labels = [f"E{i}" for i in range(1, len(group) + 1)]
-    return {
+    request: dict[str, Any] = {
         "question": brief.question,
         "reference_date": today,
         "criteria": [{"id": c.criterion_id, "text": c.text} for c in brief.criteria],
@@ -135,47 +171,263 @@ def _request(
         "already_stated": stated[-MAX_ALREADY_STATED:],
         "refs": dict.fromkeys(labels, "evidence"),
     }
+    if part:
+        request["part"] = {"number": part[0], "of": part[1]}
+    return request
+
+
+def _source_order(entry: Entry) -> tuple[str, str, str]:
+    """Host, then path: pages of one publisher and product stay together."""
+    url = urlsplit(entry[0].url)
+    return (url.hostname or "", url.path, entry[0].url)
 
 
 def _groups(stage: Stage, evidence: list[Entry]) -> list[list[Entry]]:
-    """All evidence in one request if it fits; otherwise by criterion, then packed."""
+    """All evidence in one request if it fits; otherwise parts packed in source
+    order, so the evidence about one subject is written together."""
     limit = stage.caller.profiles["writer"].max_context_chars
     margin = MAX_ALREADY_STATED * 400  # room for what earlier groups stated
     today = reference_date(stage)
     if len(canonical(_request(stage.brief, evidence, [], today))) <= limit - margin:
         return [evidence]
-    groups: list[list[Entry]] = []
-    seen: set[Entry] = set()
-    for criterion in stage.brief.criteria:
-        items = [
-            entry
-            for entry in evidence
-            if any(criterion.criterion_id in e.criterion_ids for e in entry) and entry not in seen
-        ]
-        seen.update(items)
-        packed, oversized = batches(
-            items, lambda g: _request(stage.brief, g, [], today), max(limit - margin, 1)
-        )
-        groups.extend(packed + [[item] for item in oversized])
-    return groups
+    ordered = sorted(evidence, key=_source_order)
+    packed, oversized = batches(
+        ordered, lambda g: _request(stage.brief, g, [], today, (99, 99)), max(limit - margin, 1)
+    )
+    return packed + [[item] for item in oversized]
 
 
 async def _write_group(
-    stage: Stage, group: list[Entry], stated: list[str]
-) -> tuple[list[Section], int]:
+    stage: Stage, group: list[Entry], stated: list[str], part: tuple[int, int] | None
+) -> Narrative:
     labels = labelled(group)
     last_rejected: list[int] = [0]
     try:
         result = await stage.caller.call(
             "writer",
-            _request(stage.brief, group, stated, reference_date(stage)),
+            _request(stage.brief, group, stated, reference_date(stage), part),
             ResearchNarrative,
             _validator(labels, last_rejected),
             purpose=Purpose.REPORT,
         )
     except (ResourceLimit, ProviderUnavailable, ModelOutputInvalid, ConfigError):
-        return [_fallback(group)], last_rejected[0]
-    return sections_from(result.value, labels)
+        return Narrative([_fallback(group)], rejected=last_rejected[0])
+    sections, rejected = sections_from(result.value, labels)
+    if part:  # a partial view of the evidence: answer and tables come from consolidation
+        return Narrative(sections, rejected=rejected)
+    answer, dropped = _answer(result.value, labels)
+    tables, bad_rows = _tables(result.value, labels)
+    return Narrative(sections, answer, tables, rejected + dropped + bad_rows)
+
+
+def _answer(value: ResearchNarrative, labels: dict[str, Entry]) -> tuple[list[Line], int]:
+    lines, rejected = [], 0
+    for item in value.answer:
+        try:
+            statement = NarrativeStatement.model_validate(item)
+        except ValidationError:
+            rejected += 1
+            continue
+        if _problem(statement, labels):
+            rejected += 1
+            continue
+        lines.append(_line(statement, labels))
+    return lines, rejected
+
+
+def _tables(value: ResearchNarrative, labels: dict[str, Entry]) -> tuple[list[Table], int]:
+    tables, rejected = [], 0
+    for raw in value.tables:
+        try:
+            table = NarrativeTable.model_validate(raw)
+        except ValidationError:
+            rejected += 1
+            continue
+        rows = []
+        for row in table.rows:
+            if any(i not in labels for i in row.evidence_ids):
+                rejected += 1
+                continue
+            cited = [e for i in dict.fromkeys(row.evidence_ids) for e in labels[i]]
+            rows.append((_fit(row.cells, len(table.columns)), cited))
+        if rows:
+            tables.append(Table(table.title, table.columns, rows))
+    return tables, rejected
+
+
+def _fit(cells: list[str], width: int) -> list[str]:
+    return (cells + [""] * width)[:width]
+
+
+def _line(statement: NarrativeStatement, labels: dict[str, Entry]) -> Line:
+    return Line(
+        statement.text,
+        [e for i in dict.fromkeys(statement.evidence_ids) for e in labels[i]],
+        tuple(q for q in statement.qualifications if q.strip()),
+        statement.classification,
+    )
+
+
+# ------------------------------------------------------------------ consolidation
+
+
+@dataclass(frozen=True)
+class _Statement:
+    ref: str
+    section: str
+    line: Line
+    classification: str
+
+
+async def consolidate(stage: Stage, parts: list[Narrative]) -> Narrative:
+    """Merge the parts' statements into one report with one more writer call.
+
+    Bound to the parts' statements by label, so it can reorder, merge and drop but
+    never cite anything new. Falls back to the parts as written.
+    """
+    appended = Narrative(
+        [s for p in parts for s in p.sections], rejected=sum(p.rejected for p in parts)
+    )
+    written = [
+        (section.title, line)
+        for p in parts
+        for section in p.sections
+        if not section.fallback
+        for line in section.lines
+    ]
+    statements = [
+        _Statement(f"S{n}", title, line, line.classification)
+        for n, (title, line) in enumerate(written, 1)
+    ]
+    if len(statements) < 2:
+        return appended
+    by_ref = {s.ref: s for s in statements}
+    request = {
+        "question": stage.brief.question,
+        "reference_date": reference_date(stage),
+        "criteria": [{"id": c.criterion_id, "text": c.text} for c in stage.brief.criteria],
+        "statements": [
+            {
+                "ref": s.ref,
+                "section": s.section,
+                "text": s.line.text,
+                "classification": s.classification,
+                "qualifications": list(s.line.qualifications),
+            }
+            for s in statements
+        ],
+        "refs": dict.fromkeys(by_ref, "statement"),
+    }
+    if len(canonical(request)) > stage.caller.profiles["writer"].max_context_chars:
+        return appended
+    try:
+        result = await stage.caller.call(
+            "writer",
+            request,
+            ConsolidatedReport,
+            _consolidation_validator(by_ref),
+            purpose=Purpose.REPORT,
+        )
+    except (ResourceLimit, ProviderUnavailable, ModelOutputInvalid, ConfigError):
+        return appended
+    merged = bind_consolidation(result.value, by_ref)
+    fallback = [s for p in parts for s in p.sections if s.fallback]
+    merged.sections.extend(fallback)
+    merged.rejected += appended.rejected
+    return merged
+
+
+def bind_consolidation(value: ConsolidatedReport, by_ref: dict[str, _Statement]) -> Narrative:
+    """Bind a consolidation to the statements it names.
+
+    - An item naming an unknown statement is dropped (counted as rejected).
+    - An item without text keeps its statements as written; with text it merges
+      them, citing the union of their evidence and keeping their qualifications
+      unless it states its own.
+    - A drop is honoured only if the statements replacing it are kept and the
+      dropped statement is not contradictory (source conflict is never "superseded").
+    - Every statement neither kept nor validly dropped is reinstated under its
+      original section title.
+    """
+    rejected = 0
+    used: set[str] = set()
+
+    def lines_for(item: ConsolidatedItem, need_text: bool = False) -> list[Line]:
+        nonlocal rejected
+        if any(i not in by_ref for i in item.statement_ids) or (need_text and not item.text):
+            rejected += 1
+            return []
+        named = [by_ref[i] for i in dict.fromkeys(item.statement_ids)]
+        if not item.text:
+            used.update(s.ref for s in named)
+            return [s.line for s in named]
+        cited = list(dict.fromkeys(e for s in named for e in s.line.cited))
+        classification = item.classification or (
+            "contradictory"
+            if any(s.classification == "contradictory" for s in named)
+            else named[0].classification
+        )
+        if classification != "contradictory" and all(e.stance == "opposing" for e in cited):
+            rejected += 1
+            return []
+        qualifications = (
+            tuple(q for q in item.qualifications if q.strip())
+            if item.qualifications
+            else tuple(dict.fromkeys(q for s in named for q in s.line.qualifications))
+        )
+        used.update(s.ref for s in named)
+        return [Line(item.text, cited, qualifications, classification)]
+
+    answer = [line for item in value.answer for line in lines_for(item, need_text=True)]
+    sections: list[Section] = []
+    for raw in value.sections:
+        lines = [line for item in raw.items for line in lines_for(item)]
+        if lines:
+            sections.append(Section(raw.title, lines))
+    tables: list[Table] = []
+    for raw_table in value.tables:
+        rows = []
+        for row in raw_table.rows:
+            if any(i not in by_ref for i in row.statement_ids):
+                rejected += 1
+                continue
+            cited = list(dict.fromkeys(e for i in row.statement_ids for e in by_ref[i].line.cited))
+            rows.append((_fit(row.cells, len(raw_table.columns)), cited))
+        if rows:
+            tables.append(Table(raw_table.title, raw_table.columns, rows))
+    dropped = {
+        d.statement_id
+        for d in value.dropped
+        if d.statement_id in by_ref
+        and d.statement_id not in used
+        and by_ref[d.statement_id].classification != "contradictory"
+        and d.by
+        and all(b in used for b in d.by)
+    }
+    by_title = {section.title: section for section in sections}
+    for ref, statement in by_ref.items():
+        if ref in used or ref in dropped:
+            continue
+        target = by_title.get(statement.section)
+        if target is None:
+            target = Section(statement.section, [])
+            sections.append(target)
+            by_title[statement.section] = target
+        target.lines.append(statement.line)
+    return Narrative(sections, answer, tables, rejected)
+
+
+def _consolidation_validator(
+    by_ref: dict[str, _Statement],
+) -> Callable[[ConsolidatedReport], Validation]:
+    def validate(value: ConsolidatedReport) -> Validation:
+        items = [i for i in value.answer] + [i for s in value.sections for i in s.items]
+        refs = [r for i in items for r in i.statement_ids]
+        refs += [r for t in value.tables for row in t.rows for r in row.statement_ids]
+        unknown = tuple(f"unknown statement {r}" for r in dict.fromkeys(refs) if r not in by_ref)
+        return Validation(accepted=len(items), rejected=unknown)
+
+    return validate
 
 
 def labelled(group: list[Entry]) -> dict[str, Entry]:
@@ -190,14 +442,7 @@ def sections_from(value: ResearchNarrative, labels: dict[str, Entry]) -> tuple[l
     rejected = 0
     for title, accepted, dropped in _by_section(value, labels):
         rejected += len(dropped)
-        lines = [
-            Line(
-                s.text,
-                [e for i in dict.fromkeys(s.evidence_ids) for e in labels[i]],
-                tuple(q for q in s.qualifications if q.strip()),
-            )
-            for s in accepted
-        ]
+        lines = [_line(s, labels) for s in accepted]
         if lines:
             sections.append(Section(title, lines))
     return sections, rejected
@@ -273,20 +518,37 @@ def _context(item: EvidenceItem) -> tuple[str, ...]:
 # --------------------------------------------------------------------------- rendering
 
 
-def render(brief: Brief, sections: list[Section], facts: Facts) -> str:
+def render(brief: Brief, narrative: Narrative | list[Section], facts: Facts) -> str:
+    if isinstance(narrative, list):
+        narrative = Narrative(narrative)
+    sections = narrative.sections
     sources: dict[str, int] = {}
 
     def cite(items: list[EvidenceItem]) -> str:
         numbers = [sources.setdefault(e.url, len(sources) + 1) for e in items]
         return "".join(f"[{n}]" for n in dict.fromkeys(numbers))
 
-    titles = {e.url: e.title for s in sections for line in s.lines for e in line.cited}
+    cited = [e for line in narrative.answer for e in line.cited]
+    cited += [e for t in narrative.tables for _, items in t.rows for e in items]
+    cited += [e for s in sections for line in s.lines for e in line.cited]
+    titles = source_titles(cited)
     out = [f"# {brief.question}", "", f"Research stopped: {facts.stop}."]
     out += _policy_limit(facts)
     if facts.review_reason:
         out += ["", f"**Review required:** {facts.review_reason}"]
-    if not sections:
+    if not sections and not narrative.answer:
         out += ["", "No verified evidence is available for this question yet."]
+    if narrative.answer:
+        out += ["", "## Answer", ""]
+        for line in narrative.answer:
+            out.append(f"- {line.text} {cite(line.cited)}".rstrip())
+            out += [f"  - {q}" for q in line.qualifications]
+    for table in narrative.tables:
+        out += ["", f"### {table.title}", ""]
+        out.append("| " + " | ".join(_cell(c) for c in [*table.columns, "Sources"]) + " |")
+        out.append("|" + "---|" * (len(table.columns) + 1))
+        for cells, items in table.rows:
+            out.append("| " + " | ".join(_cell(c) for c in [*cells, cite(items)]) + " |")
     if sections:
         out += ["", "## Findings"]
     for section in sections:
@@ -308,6 +570,21 @@ def render(brief: Brief, sections: list[Section], facts: Facts) -> str:
         out += [f"{n}. {titles.get(url) or url} — {url}" for url, n in sources.items()]
     out += _appendix(facts)
     return "\n".join(out) + "\n"
+
+
+def source_titles(items: list[EvidenceItem]) -> dict[str, str]:
+    """One title per source URL: the first one cited, unless it shows decoding
+    damage and a later one does not."""
+    titles: dict[str, str] = {}
+    for item in items:
+        current = titles.get(item.url)
+        if item.title and (current is None or ("\ufffd" in current and "\ufffd" not in item.title)):
+            titles[item.url] = item.title
+    return titles
+
+
+def _cell(text: str) -> str:
+    return " ".join(text.split()).replace("|", "\\|")
 
 
 def _policy_limit(facts: Facts) -> list[str]:

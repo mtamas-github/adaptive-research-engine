@@ -473,9 +473,15 @@ async def test_retained_m3_passages_get_metadata_but_no_invented_context():
                 await session.execute(
                     select(SourcePassage, Source.canonical_url)
                     .join(Source, Source.id == SourcePassage.source_id)
+                    .join(
+                        AcquisitionDocument,
+                        AcquisitionDocument.id == SourcePassage.acquisition_document_id,
+                    )
                     .where(
                         SourcePassage.project_id == M3_PROJECT,
                         Source.canonical_url.like("%stadat_files/mez/hu/mez00%"),
+                        # Attempt 5's versions; later re-retrievals record a text method.
+                        ~AcquisitionDocument.provenance.has_key("text_method"),
                     )
                 )
             )

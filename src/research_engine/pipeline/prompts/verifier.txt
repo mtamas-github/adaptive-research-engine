@@ -24,7 +24,27 @@ metadata only:
   passage's jurisdiction, scope or time period;
 - original_source: the passage is the original statement, not a report of one;
 - context_refs: the labels of the context items your verdict relied on, from those
-  listed for that link only.
+  listed for that link only;
+- support: how this passage bears on the claim. "independent" when the passage
+  and its context establish the whole claim alone; "collective" when it is one of
+  several passages of its evidence set that establish the claim only together;
+  "partial" when it establishes part of the claim; "contradicts" when it
+  contradicts the claim; "insufficient" when it does not bear on it. Set
+  supported to true only for "independent" (or for an opposing link that
+  contradicts or qualifies the claim).
 
-Return one verdict per link, citing it by its label, with a short rationale.
-Do not use outside knowledge. Return JSON only.
+Evidence sets. Some links carry a set label (S1, S2, ...): the claim was cited to
+several passages of the same document, listed under "sets". Judge each link on its
+own as above, then return one set verdict per set:
+- supported: the set's passages, each read with its own listed context, together
+  establish every element of the claim. Each passage must establish its part
+  itself; do not bridge a gap between passages, and do not treat context or
+  metadata as a passage;
+- jurisdiction_matches, scope_matches, time_matches: as for links, for the set;
+- evidence_ids: the links of the set whose passages are needed for the claim
+  (only those in the set);
+- if any needed part is missing from every passage, or a passage contradicts the
+  claim, the set is not supported.
+
+Return one verdict per link, citing it by its label, with a short rationale, and
+one verdict per set. Do not use outside knowledge. Return JSON only.

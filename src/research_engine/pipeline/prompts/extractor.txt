@@ -34,8 +34,12 @@ What is material:
   a scheme that has ended), but its time period must say so.
 
 Rules:
-- Each claim must be stated by the cited passage itself. Do not infer, combine
-  sources or add outside knowledge.
+- Each claim must be stated by its cited passages. Usually one passage states it.
+  A claim may rest on several passages of the same document when each states a
+  needed part (for example a table whose rows continue across passages, or a
+  series whose first and latest years are in different passages): cite every
+  passage it needs, and only those. Never combine passages from different
+  documents, infer beyond what they state, or add outside knowledge.
 - Cite passages only by their labels. Every claim needs at least one reference.
 - Mark a reference "supporting" when the passage states the claim, and "opposing"
   when the passage contradicts or materially qualifies it.

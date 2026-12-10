@@ -1,7 +1,10 @@
 """One logical assessment per round over all criteria (plan §5.3).
 
-- Evidence selection is one pure function: all opposing evidence, then supporting
-  evidence spread across distinct documents up to a cap.
+- Evidence selection is pure: criteria are grouped by a minimum per criterion (all
+  opposing evidence, then ``SUPPORT_CAP`` supporting links spread across documents);
+  each request is then filled with more of every criterion's ranked evidence up to
+  the assessor context, leaving room for the discovery summary. Each criterion says
+  how much of its verified evidence was left out.
 - Criteria are packed into groups that fit the assessor context; one dispatch each.
   A criterion that cannot fit alone, is missing from the reply, or comes back with
   unknown references keeps its previous state, marked stale. Criteria are never dropped.
@@ -19,7 +22,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, replace
 from typing import Any
 
-from research_engine.pipeline.brief import Criterion
+from research_engine.pipeline.brief import Brief, Criterion
 from research_engine.pipeline.caller import Validation, canonical
 from research_engine.pipeline.discovery import Query
 from research_engine.pipeline.errors import ModelOutputInvalid
@@ -40,18 +43,62 @@ class AssessmentOutcome:
     next_queries: list[Query]
 
 
-def select_evidence(evidence: list[EvidenceItem], criterion_id: str) -> list[EvidenceItem]:
+def ranked(evidence: list[EvidenceItem], criterion_id: str) -> list[EvidenceItem]:
+    """A criterion's evidence in selection order: all opposing evidence, then
+    supporting evidence one document at a time (round-robin), newest first within a
+    document, so later and more specific findings are not crowded out by the first
+    links of each document."""
     relevant = [e for e in evidence if criterion_id in e.criterion_ids]
     opposing = [e for e in relevant if e.stance == "opposing"]
     by_document: dict[Any, list[EvidenceItem]] = {}
-    for item in relevant:
+    for item in reversed(relevant):
         if item.stance == "supporting":
             by_document.setdefault(item.document_id, []).append(item)
     spread: list[EvidenceItem] = []
     depth = max((len(items) for items in by_document.values()), default=0)
     for rank in range(depth):
         spread.extend(items[rank] for items in by_document.values() if rank < len(items))
-    return opposing + spread[:SUPPORT_CAP]
+    return opposing + spread
+
+
+def select_evidence(evidence: list[EvidenceItem], criterion_id: str) -> list[EvidenceItem]:
+    """The minimum a criterion is sent with (used to group criteria into requests)."""
+    ordered = ranked(evidence, criterion_id)
+    opposing = sum(e.stance == "opposing" for e in ordered)
+    return ordered[: opposing + SUPPORT_CAP]
+
+
+def fill(
+    evidence: list[EvidenceItem],
+    criteria: list[str],
+    size: Callable[[list[EvidenceItem]], int],
+    budget: int,
+) -> list[EvidenceItem]:
+    """Each criterion's minimum, then more of each criterion's ranked evidence, one
+    item per criterion in turn, while the request stays within ``budget`` characters.
+    Bounded by the assessor context instead of a fixed count."""
+    queues = {c: ranked(evidence, c) for c in criteria}
+    chosen = list(dict.fromkeys(e for c in criteria for e in select_evidence(evidence, c)))
+    taken = set(chosen)
+    if size(chosen) > budget:
+        return chosen
+    positions = dict.fromkeys(criteria, 0)
+    open_criteria = list(criteria)
+    while open_criteria:
+        for criterion in list(open_criteria):
+            queue = queues[criterion]
+            while positions[criterion] < len(queue) and queue[positions[criterion]] in taken:
+                positions[criterion] += 1
+            if positions[criterion] >= len(queue):
+                open_criteria.remove(criterion)
+                continue
+            item = queue[positions[criterion]]
+            if size([*chosen, item]) > budget:
+                open_criteria.remove(criterion)
+                continue
+            chosen.append(item)
+            taken.add(item)
+    return chosen
 
 
 def stale_state(previous: Assessment | None, criterion_id: str) -> CriterionState:
@@ -65,33 +112,33 @@ async def assess(
 ) -> AssessmentOutcome:
     evidence = await knowledge.evidence(stage.brief)
     discovery = await knowledge.discovery(stage.brief)
+    limit = stage.caller.profiles["assessor"].max_context_chars
+    # Extra evidence leaves room for the discovery summary, which plans the next
+    # searches; criteria are still grouped by the full limit.
+    budget = limit - min(len(canonical({"discovery": discovery})), limit // 4)
+    chosen: dict[tuple[str, ...], list[EvidenceItem]] = {}
+
+    def minimum(group: list[Criterion]) -> list[EvidenceItem]:
+        picked = [e for c in group for e in select_evidence(evidence, c.criterion_id)]
+        return list(dict.fromkeys(picked))
 
     def items(group: list[Criterion]) -> list[EvidenceItem]:
-        chosen = [e for c in group for e in select_evidence(evidence, c.criterion_id)]
-        return list(dict.fromkeys(chosen))
+        key = tuple(c.criterion_id for c in group)
+        if key not in chosen:
+            chosen[key] = fill(
+                evidence,
+                list(key),
+                lambda picked: len(canonical(request(group, picked))),
+                budget,
+            )
+        return chosen[key]
 
     def build(group: list[Criterion]) -> dict[str, Any]:
-        ids = {c.criterion_id for c in group}
-        selected = items(group)
-        labels = [f"E{i}" for i in range(1, len(selected) + 1)]
-        return {
-            "criteria": [{"id": c.criterion_id, "text": c.text} for c in group],
-            "languages": list(stage.brief.required_languages),
-            "reference_date": reference_date(stage),
-            "evidence": [
-                {
-                    "ref": label,
-                    "claim": e.claim,
-                    "stance": e.stance,
-                    "criterion_ids": [i for i in e.criterion_ids if i in ids],
-                    **claim_context(e),
-                }
-                for label, e in zip(labels, selected, strict=True)
-            ],
-            "refs": dict.fromkeys(labels, "evidence"),
-        }
+        return request(group, minimum(group))
 
-    limit = stage.caller.profiles["assessor"].max_context_chars
+    def request(group: list[Criterion], selected: list[EvidenceItem]) -> dict[str, Any]:
+        return assessment_request(stage.brief, group, selected, evidence, reference_date(stage))
+
     groups, oversized = batches(list(stage.brief.criteria), build, limit)
     states = {c.criterion_id: stale_state(previous, c.criterion_id) for c in oversized}
     next_queries: list[Query] = []
@@ -102,7 +149,7 @@ async def assess(
         try:
             result = await stage.caller.call(
                 "assessor",
-                _with(build(group), discovery, limit),
+                _with(request(group, items(group)), discovery, limit),
                 RoundAssessment,
                 _validator(ids, set(labels)),
             )
@@ -121,6 +168,45 @@ async def assess(
                 )
     ordered = {c.criterion_id: states[c.criterion_id] for c in stage.brief.criteria}
     return AssessmentOutcome(Assessment(ordered, signature(evidence)), next_queries)
+
+
+def assessment_request(
+    brief: Brief,
+    group: list[Criterion],
+    selected: list[EvidenceItem],
+    evidence: list[EvidenceItem],
+    today: str | None,
+) -> dict[str, Any]:
+    """The assessor request for ``group`` with ``selected`` evidence (no discovery)."""
+    ids = {c.criterion_id for c in group}
+    labels = [f"E{i}" for i in range(1, len(selected) + 1)]
+    shown = set(selected)
+    return {
+        "criteria": [
+            {
+                "id": c.criterion_id,
+                "text": c.text,
+                # Verified evidence for this criterion not included in this request.
+                "omitted": sum(
+                    c.criterion_id in e.criterion_ids and e not in shown for e in evidence
+                ),
+            }
+            for c in group
+        ],
+        "languages": list(brief.required_languages),
+        "reference_date": today,
+        "evidence": [
+            {
+                "ref": label,
+                "claim": e.claim,
+                "stance": e.stance,
+                "criterion_ids": [i for i in e.criterion_ids if i in ids],
+                **claim_context(e),
+            }
+            for label, e in zip(labels, selected, strict=True)
+        ],
+        "refs": dict.fromkeys(labels, "evidence"),
+    }
 
 
 def claim_context(item: EvidenceItem) -> dict[str, str]:

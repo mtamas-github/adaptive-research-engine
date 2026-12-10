@@ -20,6 +20,19 @@ Each statement:
   establish, and says when the claim's time period ended before the reference
   date (historical) or when its current status is not established.
 
+Answer and tables:
+- answer: two to five statements that answer the question directly, each citing
+  its evidence like any statement. Lead with what the evidence establishes, then
+  the main limits.
+- tables: where the question compares products, datasets or schemes, one or two
+  comparison tables (for example product, publisher, measure and unit, geography,
+  period, frequency, access). Each row cites the evidence its cells state; write
+  "not established" in a cell the cited evidence does not give.
+- When the request has "part", the evidence is only part of the report's evidence:
+  leave answer and tables empty, and never state that something was not found, not
+  identified or is missing in general. Say only what the cited evidence does or
+  does not establish.
+
 Rules:
 - Use only the supplied evidence and only its labels. A date or figure must come
   from the cited evidence.
@@ -27,3 +40,22 @@ Rules:
 - Do not repeat statements already made.
 - Source links are added to the report automatically; do not comment on them.
 - Return JSON only.
+
+Consolidation. When the request has "statements" (S1, S2, ...) instead of
+evidence, the report was written in parts. Consolidate them into one report:
+- answer: two to five statements answering the question directly, each with text
+  and the statement labels it rests on;
+- sections: one per subject, merging sections about the same subject from
+  different parts, in a logical order. An item that keeps statements as written
+  lists their labels without text; an item that merges statements (for example
+  repeated limitations) gives the merged text and lists every label it merges.
+  Keep every material date, figure, unit and qualification;
+- tables: comparison tables as above, each row citing the statements its cells
+  state;
+- dropped: a statement that repeats another is dropped as "duplicate"; a statement
+  that an earlier part concluded from incomplete evidence and that later
+  statements overturn (for example "no dataset was identified" when a later part
+  describes one) is dropped as "superseded". Name in "by" the statements that
+  replace it. Genuine conflicts between sources are not superseded: keep both, as
+  a statement classified "contradictory".
+Use only the supplied statements and their labels; add no facts.

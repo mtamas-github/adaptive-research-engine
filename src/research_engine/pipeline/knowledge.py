@@ -18,6 +18,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from sqlalchemy import func, select
+from sqlalchemy.orm import aliased
 
 from research_engine.db.models import (
     AcquisitionDocument,
@@ -76,8 +77,29 @@ class Knowledge:
         self.db = db
 
     async def evidence(self, brief: Brief) -> list[EvidenceItem]:
-        """Verified, admissible evidence for the brief's criteria, oldest first."""
+        """Verified, admissible evidence for the brief's criteria, oldest first.
+
+        - A link verified only as part of an evidence set is admissible while every
+          link its set needed is admissible too.
+        - The title is the one read from the cited version itself; else the latest
+          title read from another admissible version of the same source; else the
+          source's search-result title. Each item keeps its own document version.
+        """
         ids_by_key = {criterion_key(c): c.criterion_id for c in brief.criteria}
+        other = aliased(AcquisitionDocument)
+        read_title = other.provenance["document_metadata"]["title"].astext
+        source_title = (
+            select(read_title)
+            .where(
+                other.source_id == Source.id,
+                read_title.is_not(None),
+                ~other.provenance.has_key("quarantined"),
+            )
+            .order_by(other.created_at.desc(), other.id)
+            .limit(1)
+            .correlate(Source)
+            .scalar_subquery()
+        )
         async with self.db.transaction() as session:
             rows = (
                 await session.execute(
@@ -90,10 +112,13 @@ class Knowledge:
                         Source.canonical_url,
                         func.coalesce(
                             AcquisitionDocument.provenance["document_metadata"]["title"].astext,
+                            source_title,
                             Source.title,
                         ),
                         Claim.time_period,
                         Claim.units,
+                        Evidence.provenance["verdict"]["support_basis"].astext,
+                        Evidence.provenance["verdict"]["evidence_set"]["needed"],
                     )
                     .join(Claim, Claim.id == Evidence.claim_id)
                     .join(SourcePassage, SourcePassage.id == Evidence.passage_id)
@@ -110,8 +135,13 @@ class Knowledge:
                     .order_by(Evidence.created_at, Evidence.id)
                 )
             ).all()
+        admissible = {str(row[0]) for row in rows}
         items = []
-        for evidence_id, claim, stance, provenance, document_id, url, title, period, units in rows:
+        for row in rows:
+            evidence_id, claim, stance, provenance, document_id, url, title, period, units = row[:9]
+            basis, needed = row[9], row[10]
+            if basis == "collective" and not set(needed or ()) <= admissible:
+                continue  # its set lost a needed link (for example to quarantine)
             keys = provenance.get("criterion_keys", [])
             criteria = tuple(ids_by_key[k] for k in keys if k in ids_by_key)
             if criteria:

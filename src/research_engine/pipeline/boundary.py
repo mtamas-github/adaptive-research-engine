@@ -6,17 +6,22 @@ failure; retries, admission, receipts and validation belong to the caller.
 Model request wire contract (what every stage sends as ``request``):
 
 - ``request["refs"]``: ``{label: kind}`` for every request-local label supplied,
-  kind in ``{"passage", "evidence", "criterion", "document", "context"}``. Labels look
-  like ``P1``/``E1``.
+  kind in ``{"passage", "evidence", "evidence_set", "statement", "criterion", "document",
+  "context"}``. Labels look like ``P1``/``E1``/``S1``.
 - planner:   ``criteria`` [{id, text}], ``required_languages`` [str], ``jurisdiction``
 - extractor: ``criteria`` [{id, text}], ``documents`` [{ref, url, title, title_basis,
              publisher, ...}], ``context`` [{ref, document, kind, origin, text}],
              ``passages`` [{ref, document, locator, context [C refs], text}]
 - verifier:  ``documents``, ``context`` as above,
-             ``links`` [{ref, claim, stance, document, locator, context, passage}]
-- assessor:  ``criteria`` [{id, text}], ``evidence`` [{ref, claim, stance, criterion_ids}]
+             ``links`` [{ref, claim, stance, document, locator, context, passage, set?}],
+             ``sets`` [{ref S, claim, links [E refs]}] when a claim cites several
+             passages of one document version
+- assessor:  ``criteria`` [{id, text, omitted}], ``evidence`` [{ref, claim, stance,
+             criterion_ids}]
 - writer:    ``criteria`` [{id, text}], ``evidence`` [{ref, claim, stance, criterion_ids}],
-             ``already_stated`` [str]
+             ``already_stated`` [str], ``part`` {number, of} when the evidence is split;
+             consolidation: ``statements`` [{ref S, section, text, classification,
+             qualifications}]
 - any role, on correction: ``correction`` {attempt, rejected: [...], reason}
 
 Responses are JSON text matching the schema passed in (see ``pipeline.schemas``).
