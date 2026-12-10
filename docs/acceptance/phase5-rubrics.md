@@ -222,3 +222,21 @@ Report: `reports/financing-report.md`. Dossier with reconciliation, coverage, ex
 | Dispatches and expenditure reconciled | Satisfied | 80 dispatches, 80 settled; ledger $0.734984 equals usage rows; $0 unknown |
 | Accurate, actionable stop reason | Partial | `max_rounds` is accurate, but the report does not say that most candidate sources were refused by policy, which was the binding limit |
 
+
+## Link-following validation (run 9c297df4, project b29a829a), preliminary
+
+$0.241915 of the $0.50 cap; stopped on `max_rounds`; M3 investigation total $1.555598 of $2. Details in [link-validation-dossier.md](reports/link-validation-dossier.md).
+
+| Item | Score |
+|---|---|
+| KSH datasets with identifiers and links | Mostly met |
+| Area, production and yield units | Mostly met |
+| National coverage and latest observations | Partial |
+| County or regional data for both crops | Partial (maize-by-county selected, not fetched) |
+| HungaroMet | Partial |
+| Copernicus drought indicator | Not met (factsheet not in this project) |
+| Historical overlap | Partial |
+| Alignment requirements and limitations | Mostly met |
+| Coherent, traceable report | Met |
+
+Link-following: recording, offers, request packing and selection validated; retrieval validated for 3 links; depth-2 traversal untested; maize-by-county destination inconclusive; selected-link fetch order defect found. Pending independent review.
