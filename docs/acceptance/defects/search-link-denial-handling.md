@@ -1,6 +1,6 @@
 # Outstanding defect: search and link denials are handled differently
 
-**Status:** open. Recorded 10 December 2026. Not corrected; no correction is authorised yet.
+**Status:** corrected offline (10 December 2026, with the open-web default policy). Recorded 10 December 2026.
 
 ## Inconsistency
 
@@ -19,3 +19,11 @@ This is not a permission breach: nothing refused under the current policy is fet
 ## Correction (not implemented)
 
 Make search and known-URL deduplication policy-aware in the same way as links: keep the policy hash with each denial, and re-decide recorded denials under the current policy. Content-based denials (restriction markers) should apply only to the version and policy that found them.
+
+## Correction
+
+- Every new `source_denied` record carries `policy_hash`, the digest of the policy it was decided under.
+- Search and known URLs now skip only URLs denied under the current policy (`corpus.denials(project, policy)`). A later policy decides afresh, as link-following already did.
+- Records without `policy_hash` (made before the correction) are kept and still reported, but no longer suppress a URL; it is re-decided under the current policy, and a repeated refusal is recorded once under that policy.
+- Restriction-marker hold-backs are recorded the same way, so a new policy re-applies its own content restrictions.
+- Tests: `tests/pipeline/test_open_web_policy.py` (`test_an_old_denial_does_not_outlive_its_policy`, `test_denials_recorded_before_policy_scoping_do_not_suppress`).
