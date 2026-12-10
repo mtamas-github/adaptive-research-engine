@@ -7,7 +7,9 @@
 - Pending verification: ``evidence`` rows still ``unverified``.
 - Criteria are ``tasks`` keyed by a hash of their text, so claims (which need a
   task) carry over between runs and briefs of the project.
-- Denials are ``audit_events`` (``source_denied``), reported, never fetched again.
+- Denials are ``audit_events`` (``source_denied``) carrying the policy digest they were
+  decided under. They suppress a URL only under that same policy; a new policy decides
+  afresh. Every denial record is kept and reported.
 - Links found in a retained version are ``document_links`` (see ``pipeline.links``),
   written once with the version; following them is ``link_states``.
 
@@ -132,7 +134,9 @@ class Corpus:
             )
             return {row for row in rows if row}
 
-    async def record_denial(self, run: RunState, url: str, reason: str) -> None:
+    async def record_denial(
+        self, run: RunState, url: str, reason: str, policy: str | None = None
+    ) -> None:
         async with self.db.transaction() as session:
             session.add(
                 AuditEvent(
@@ -141,18 +145,27 @@ class Corpus:
                     task_id=run.task_id,
                     actor="pipeline",
                     event="source_denied",
-                    details={"url": url, "reason": reason},
+                    details={
+                        "url": url,
+                        "reason": reason,
+                        **({"policy_hash": policy} if policy else {}),
+                    },
                 )
             )
 
-    async def denials(self, project_id: uuid.UUID) -> dict[str, str]:
+    async def denials(self, project_id: uuid.UUID, policy: str | None = None) -> dict[str, str]:
+        """Every recorded denial, or with ``policy`` only those decided under it."""
         async with self.db.transaction() as session:
             rows = await session.scalars(
                 select(AuditEvent.details).where(
                     AuditEvent.project_id == project_id, AuditEvent.event == "source_denied"
                 )
             )
-            return {row["url"]: row["reason"] for row in rows}
+            return {
+                row["url"]: row["reason"]
+                for row in rows
+                if policy is None or row.get("policy_hash") == policy
+            }
 
     async def retained_urls(self, project_id: uuid.UUID) -> set[str]:
         async with self.db.transaction() as session:

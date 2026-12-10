@@ -46,7 +46,9 @@ class SourcePermission(StrictModel):
         if (self.full_document or self.passages) and (not self.access or not self.processing):
             raise ValueError("Retention requires access and processing permission")
         if self.domain == "*":
-            if not self.license_urls:
+            # A full-copy licence-class rule needs licence URLs; a passages-only rule is
+            # the open-web default, enabled only by a brief (pipeline.policy).
+            if self.full_document and not self.license_urls:
                 raise ValueError("A licence-class rule must name explicit publisher licence URLs")
             return self
         self.domain = self.domain.encode("idna").decode().lower().rstrip(".")

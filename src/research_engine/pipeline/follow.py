@@ -340,7 +340,7 @@ async def pending(stage: Stage) -> list[Candidate]:
             }
             result.append(Candidate(state.url, first.link.anchor_text, query, depth, via))
     for url, reason in denials:
-        await stage.corpus.record_denial(stage.run, url, reason)
+        await stage.corpus.record_denial(stage.run, url, reason, policy)
     return result
 
 

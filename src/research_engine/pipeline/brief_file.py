@@ -53,6 +53,8 @@ class CriterionEntry(StrictModel):
 
 class SourcesEntry(StrictModel):
     use_acquisition_permissions: bool = True
+    # Explicit opt-in: the permissions' reviewed ``*`` rule applies to hosts no rule names.
+    open_web_default: bool = False
     # A reviewed project file whose ``acquisition_permissions`` replace the configured ones.
     permissions_file: Path | None = None
     permitted_hosts: list[str] = Field(default_factory=list)
@@ -101,15 +103,18 @@ def load_brief(path: Path, config: Configuration) -> LoadedBrief:
         acquisition = acquisition.model_copy(
             update={"permissions": _permissions(entry.sources.permissions_file)}
         )
-    rules = (
-        policy_from_config(acquisition, denied).rules
+    if entry.sources.open_web_default and not entry.sources.use_acquisition_permissions:
+        raise ConfigError("open_web_default needs use_acquisition_permissions")
+    configured = (
+        policy_from_config(acquisition, denied, entry.sources.open_web_default)
         if entry.sources.use_acquisition_permissions
-        else ()
+        else SourcePolicy(permitted_hosts=frozenset(), denied_hosts=denied)
     )
     policy = SourcePolicy(
         permitted_hosts=frozenset(h.lower() for h in entry.sources.permitted_hosts),
-        denied_hosts=denied,
-        rules=rules,
+        denied_hosts=configured.denied_hosts,
+        rules=configured.rules,
+        default=configured.default,
     )
     brief = Brief(
         project_id=entry.project_id,

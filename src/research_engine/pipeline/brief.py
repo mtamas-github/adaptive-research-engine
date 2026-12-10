@@ -69,18 +69,29 @@ class SourcePolicy:
 
     A permitted host is shorthand for a full-document rule on that host. Denied
     hosts win over every rule; they are recorded as leads and never fetched.
+    ``default`` is the explicitly enabled open-web rule (domain ``*``), applied only
+    to hosts no specific rule names; ``None`` keeps allowlist-only behaviour.
     """
 
     permitted_hosts: frozenset[str]
     denied_hosts: frozenset[str] = frozenset()
     rules: tuple[SourceRule, ...] = ()
+    default: SourceRule | None = None
 
     def permits(self, host: str) -> bool:
         host = host.lower().removeprefix("www.")
         if any(host == d or host.endswith("." + d) for d in self.denied_hosts):
             return False
         domains = self.permitted_hosts | {rule.domain for rule in self.rules}
-        return any(host == p or host.endswith("." + p) for p in domains)
+        return self.default is not None or any(host == p or host.endswith("." + p) for p in domains)
+
+    def identity(self) -> dict[str, object]:
+        """Serialisable identity; a policy without a default keeps its earlier form,
+        so existing digests, fingerprints and link states stay valid."""
+        value = asdict(self)
+        if self.default is None:
+            del value["default"]
+        return value
 
 
 @dataclass(frozen=True)
@@ -140,7 +151,9 @@ class Brief:
 
     def fingerprint(self) -> str:
         """Stable identity of everything a resume must not change, including the mode."""
-        payload = json.dumps(asdict(self), sort_keys=True, default=_json_default)
+        value = asdict(self)
+        value["source_policy"] = self.source_policy.identity()
+        payload = json.dumps(value, sort_keys=True, default=_json_default)
         return hashlib.sha256(payload.encode()).hexdigest()
 
 

@@ -21,7 +21,7 @@ from research_engine.pipeline.boundary import FetchedPage
 from research_engine.pipeline.discovery import Candidate
 from research_engine.pipeline.errors import ProviderError
 from research_engine.pipeline.ledger import Bound, Kind
-from research_engine.pipeline.policy import decide_chain
+from research_engine.pipeline.policy import decide_chain, policy_digest
 from research_engine.pipeline.repository import Dispatch, Receipt, dispatch_key
 from research_engine.pipeline.stage import Stage
 from research_engine.services.document_text import read_document
@@ -103,7 +103,9 @@ async def _keep(
     chain = page.redirect_chain or (page.requested_url, page.final_url)
     decision = decide_chain(stage.brief.source_policy, chain)
     if decision.rule is None:
-        await stage.corpus.record_denial(stage.run, decision.url, decision.reason)
+        await stage.corpus.record_denial(
+            stage.run, decision.url, decision.reason, policy_digest(stage.brief.source_policy)
+        )
         summary.denied.append(decision.url)
         return Outcome("denied", decision.reason)
     if page.status != 200:
@@ -120,7 +122,9 @@ async def _keep(
     )
     if marker:
         reason = f"restriction marker {marker!r} found; held back"
-        await stage.corpus.record_denial(stage.run, decision.url, reason)
+        await stage.corpus.record_denial(
+            stage.run, decision.url, reason, policy_digest(stage.brief.source_policy)
+        )
         summary.denied.append(decision.url)
         return Outcome("denied", reason)
     kept = await stage.corpus.retain(

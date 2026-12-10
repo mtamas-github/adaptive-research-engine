@@ -30,7 +30,7 @@ from research_engine.pipeline.caller import digest
 from research_engine.pipeline.errors import ProviderError, ProviderUnavailable
 from research_engine.pipeline.ledger import Bound, Kind
 from research_engine.pipeline.outcome import CriterionStatus
-from research_engine.pipeline.policy import UNREVIEWED, decide
+from research_engine.pipeline.policy import UNREVIEWED, decide, policy_digest
 from research_engine.pipeline.repository import Dispatch, Receipt, dispatch_key
 from research_engine.pipeline.stage import Stage
 
@@ -135,7 +135,10 @@ async def known_candidates(stage: Stage) -> list[Candidate]:
         "known original URL", brief.required_languages[0] if brief.required_languages else "", ids
     )
     project = brief.project_id
-    seen = await stage.corpus.retained_urls(project) | set(await stage.corpus.denials(project))
+    policy = policy_digest(brief.source_policy)
+    seen = await stage.corpus.retained_urls(project) | set(
+        await stage.corpus.denials(project, policy)
+    )
     chosen: list[Candidate] = []
     for url in brief.known_urls:
         decision = decide(brief.source_policy, url)
@@ -145,7 +148,7 @@ async def known_candidates(stage: Stage) -> list[Candidate]:
         if decision.permitted:
             chosen.append(Candidate(decision.url, "", origin))
         else:
-            await stage.corpus.record_denial(stage.run, decision.url, decision.reason)
+            await stage.corpus.record_denial(stage.run, decision.url, decision.reason, policy)
     return chosen
 
 
@@ -219,7 +222,8 @@ async def _select(
 ) -> list[Candidate]:
     project = stage.brief.project_id
     retained = await stage.corpus.retained_urls(project)
-    seen = retained | set(await stage.corpus.denials(project))
+    policy = policy_digest(stage.brief.source_policy)
+    seen = retained | set(await stage.corpus.denials(project, policy))
     per_host = Counter(_host(url) for url in retained)
     chosen: list[Candidate] = []
     depth = max((len(hits) for _, hits in results), default=0)
@@ -234,7 +238,7 @@ async def _select(
                 continue
             seen.add(decision.url)
             if not decision.permitted:
-                await stage.corpus.record_denial(stage.run, decision.url, decision.reason)
+                await stage.corpus.record_denial(stage.run, decision.url, decision.reason, policy)
                 continue
             per_host[_host(decision.url)] += 1
             chosen.append(Candidate(decision.url, hit.title, query))
