@@ -1,6 +1,6 @@
 # Outstanding validation issue: extractor claim-structure breaches
 
-**Status:** open. Recorded 10 December 2026 from validation run `edeee43a`. Not yet corrected.
+**Status:** corrected offline on 10 December 2026 (`pipeline/extract.py`, test `test_invalid_claim_structures_are_rejected_before_verification`); not yet validated live. Recorded from validation run `edeee43a`.
 
 ## Observed
 
@@ -15,7 +15,7 @@ Most of the cross-document claims are limitation statements, for example "the su
 
 Verification caught every breach, so nothing invalid reached the report. The cost is wasted verification: about a fifth of the links, a comparable share of verifier spend, and some real findings lost with the rejected claims.
 
-## Required correction (not implemented)
+## Correction (implemented offline)
 
 Clearly invalid claim structures should be detected in code before paid verification, with no additional model stage. Candidates:
 - a claim whose evidence spans more than one document version;

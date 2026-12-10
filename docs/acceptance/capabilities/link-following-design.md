@@ -1,7 +1,29 @@
 # Permission-aware link-following: implementation design
 
-**Status:** for review. Not implemented. 10 December 2026.
+**Status:** approved with seven amendments, and implemented with offline tests on 10 December 2026. Not yet validated live.
 **Requirement:** `link-following.md`.
+
+## As built (supersedes the sections below where they differ)
+
+**Amendments applied:**
+
+1. **Navigation is a ranking signal, not an exclusion.** Navigation links are recorded and offered. Within a document the offer order is two body links, then one navigation link.
+2. **Discovery value is separate from evidence value.** Documents are offered round-robin, shallowest first and then newest, with no preference for documents that produced verified evidence. A listing or index with no claims is offered as readily as any other page.
+3. **Permission boundary.** A link is recorded only when its anchor lies entirely inside retained passages. Its anchor text, heading and context are all cut from retained text, and context never crosses into a withheld passage. Links in withheld regions are not recorded at all; only their count is noted on the version (`provenance.links.outside_retained_text`). There is no retention exception.
+4. **Assessor packing.** Evidence is filled first, under a budget that reserves a small floor for links (at most a tenth of the context, and never more than the links need). Links then take whatever room remains, by binary search over the offer list against the complete serialized request. Evidence is never displaced by links.
+5. **Immutable records, mutable state.**
+   - `document_links` rows are written once, with the version.
+   - `link_states` (status `offered`, `selected`, `fetched`, `failed` or `denied`, plus offer and attempt counts) is keyed by (project, frozen policy hash, URL). A decision under one policy never suppresses a link under another.
+   - Recoverable failures (transport errors, timeouts, 408, 425, 429 and 5xx) are retried in later rounds, up to 3 attempts. Permanent failures (other HTTP errors, unreadable PDFs) stop after one.
+6. **Limits.** `max_link_depth` defaults to 2. Link fetches use the existing fetch, document-per-round, time and USD ceilings through the ordinary `retain` path. When searches are pending, links start with half the round's document slots, and any slot search leaves unused goes back to links. This is a scheduling rule, not a quota.
+7. **Selected links are work.** A selected link stays actionable until it is fetched, denied, or failed permanently or 3 times. A round that fetches links has done work, so the run does not stop with `no_useful_action` while feasible link work remains. Unfetched selections are reported under "Work left".
+
+**Other as-built details:**
+- **Reading:** the HTML reader is now `html-structure-v4`. The text is unchanged from v3, but the version is new because links are now recorded. Re-reading the same bytes therefore creates a new document version; existing versions are never touched.
+- **Plain text and PDF text:** absolute URLs are recorded with the URL as anchor text.
+- **Unreadable formats:** links are recorded, but never offered or fetched.
+- **Dispatch records:** validator rejections, with their reasons, are now stored on the dispatch record for every stage (`agent_executions.output.rejected`).
+- **Extractor checks** (`pipeline/extract.py`): a claim citing passages of more than one document version is rejected. So is a claim whose text contains a request label (`P`, `D` or `C` followed by a number) that was issued in that request but appears nowhere in the text the claim may quote (its passages, their documents' metadata, their context items). Valid claims from the same reply are kept. There is no new model stage or correction loop.
 
 ## Scope and principles
 

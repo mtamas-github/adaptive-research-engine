@@ -170,6 +170,15 @@ Validation project `84227b9d` with 8 copied M3 source versions, retained-only; n
 
 Capabilities: collective verification partly validated (one claim verified collectively; oversized sets untested live); assessment selection validated; single-call synthesis validated, multi-part consolidation untested live; source titles validated.
 
+**Independent review (10 December 2026):** accepted.
+- Validated: document and table context (for the tested material), assessment evidence selection, single-call synthesis, source-title handling.
+- Partially validated: collective verification.
+- Untested live: multi-part consolidation.
+- The full M3 investigation is **not** passed.
+- Exhaustive reproduction of verified claims in the report is not required; material coverage is what counts.
+- Outstanding: extractor claim-structure breaches (`defects/extractor-claim-structure.md`).
+- Next priority: permission-aware link-following (`capabilities/link-following-design.md`, for review).
+
 ### Financing (run `1d29522a`, $0.734984)
 
 Report: `reports/financing-report.md`. Dossier with reconciliation, coverage, execution history and evidence inventory: `reports/financing-dossier.md`.
