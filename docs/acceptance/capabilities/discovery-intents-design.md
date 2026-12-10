@@ -260,3 +260,61 @@ labels and sufficiency judgements needs a live check.
 - A: intents, sufficiency, unreachable originals, challenge detection, dispatch
   wording.
 - B: follow-up investigations and knowledge reuse.
+
+## 9. As built (offline; simulated providers only)
+
+**Group A** (`2331853`)
+- `pipeline/intents.py`: intent resolution, per-search outcome (productive /
+  undecided / unproductive), per-run states (active / cooling / exhausted) and the
+  summary's `intents` list. Lexical fallback: Jaccard ≥ 0.5, same criteria, same
+  approach (broad or the same `site:`), same language. Explicit intents never merge.
+- Search dispatches record `criterion_keys` and the declared `intent`.
+- `unattempted`: drops queries of cooling or exhausted intents and queries whose
+  criteria all have no further search value; one query per intent and language
+  per round; criteria at `low` rank after `high`.
+- `outcomes.unreachable`: exact URLs whose latest attempt is access, robots,
+  unreadable or not-found; listed in the summary and skipped by search selection.
+  Known URLs from the brief are still retried in a new run.
+- `further_search_value` / `further_search_reason` on each criterion; `none` for an
+  incomplete criterion without a reason counts as `low`.
+- `StopReason.SUFFICIENT`: after an assessment from round 3, or whenever the run
+  has nothing left to do, if every criterion is answered or at `none` and no
+  selected link, unextracted passage or unverified link remains.
+- Run summary: "N incomplete but exhausted" and the model/search dispatch split.
+- `retain.challenge_phrase`: ≤ 1,500 readable characters and one specific
+  challenge phrase.
+
+**Group B** (`0a17a67`)
+- Brief: `parent: {run_id, brief_file}` and per-criterion `parents: [ids]`; parent
+  keys are criterion keys; the parent run must be finished, in the same project and
+  recorded with the parent brief's fingerprint. Briefs without these fields keep
+  their fingerprints (checked against the business project's two runs).
+- Runs now record `criteria` (id → key) and `parent_run` in their settings.
+- `Corpus.eligible_documents` / `make_eligible`: parent-evidence documents plus
+  `document_eligible` events from the follow-up's search hits, selected links,
+  known URLs and retrievals; no refetch.
+- Extraction offers verified claims (K1, …) for eligible passages;
+  `reused_claims` copies a claim and its verified links exactly (provenance gains
+  `reused_from`); no verifier call for them.
+- Planner `continuation.parent_findings` (bounded; shrinks first).
+
+**Tests:** `tests/pipeline/test_research_intelligence.py` (23) and
+`tests/pipeline/test_follow_up.py` (4), including two integrated scenarios. Full
+suite: 376 passed, 4 skipped; ruff and mypy clean.
+
+**Limitations**
+- Rewordings with different vocabulary are only grouped when the assessor reuses
+  the intent id; lexical matching is a fallback.
+- A search is credited only with documents it fetched itself, not with documents
+  reached later through links from them.
+- Intent cooling is per run; a new run retries each intent once.
+- Unreachable URLs have no expiry in search selection; a page that later becomes
+  readable is only fetched again as a known URL or through a link.
+- A robots-disallowed URL still takes a fetch slot the first time it is chosen.
+- `SUFFICIENT` and intent labels depend on live assessor behaviour, untested.
+- Resolving parents still needs the parent brief file (runs before this change
+  recorded no criteria); run-id-only resolution is not implemented.
+- The extractor may rewrite a claim instead of reusing it; the rewrite is then
+  verified again (cost, not an error). Request-local K labels are not covered by
+  the label-leak check.
+- Off-topic sources and report organisation remain deferred.
