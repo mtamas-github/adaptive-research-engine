@@ -1,13 +1,16 @@
 """Fetch already-retained URLs again and retain them as new document versions. No model call.
 
     uv run python scripts/reretain_known.py --database-url URL \
-        --brief config/acceptance/m3.yaml --url https://... [--url ...]
+        --brief config/acceptance/m3.yaml --url https://... [--url ...] \
+        [--retained-in PROJECT_ID]
 
 Used to validate the corrected reading (declared encodings, structure) on
 documents a project already holds. Discovery never fetches a retained URL again,
 so this calls the retention stage directly:
 
-- only URLs the project has already retained are accepted;
+- only URLs already retained are accepted: by the brief's project, or by the
+  project named with ``--retained-in`` (to start an isolated project from
+  pages another project holds; the bytes are fetched again, never copied);
 - fetches go through the brief's reviewed source policy, hop by hop, and are
   admitted and recorded as dispatches of a run of their own (fetches cost nothing);
 - the same bytes read by the new text method form a new document version, so
@@ -58,6 +61,7 @@ async def main() -> None:
     parser.add_argument("--database-url", required=True)
     parser.add_argument("--brief", required=True)
     parser.add_argument("--url", action="append", required=True)
+    parser.add_argument("--retained-in", help="project that already holds the URLs")
     args = parser.parse_args()
     config = load_configuration(ROOT / "config", None)
     loaded = load_brief(Path(args.brief), config)
@@ -71,13 +75,13 @@ async def main() -> None:
                     await session.execute(
                         select(Source.canonical_url, Source.title)
                         .join(AcquisitionDocument, AcquisitionDocument.source_id == Source.id)
-                        .where(Source.project_id == brief.project_id)
+                        .where(Source.project_id == (args.retained_in or brief.project_id))
                     )
                 ).all()
             )
         unknown = [u for u in args.url if u not in titles]
         if unknown:
-            raise SystemExit(f"Not retained in this project: {unknown}")
+            raise SystemExit(f"Not retained in the named project: {unknown}")
 
         repo = Repository(db)
         run = await repo.open(brief)
