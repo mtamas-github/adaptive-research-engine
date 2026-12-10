@@ -48,7 +48,9 @@ dataset, metadata or methodology page, specification, price list, documentation 
 listing that would close a stated gap. A navigation link can be the right choice
 (pricing, products, customers, documentation). Prefer a link to an original over
 another search when it plainly addresses the gap. Return an empty list when none
-fits or no links were given.
+fits or no links were given. A link marked "queued" was chosen earlier and is
+still waiting to be opened; list follow_links in order of priority, and choose a
+queued link again to open it sooner. Queued links you do not choose stay queued.
 
 Never mention the evidence labels (E1, E2, ...) or link labels (L1, L2, ...) in
 answers or gaps; they mean nothing outside this request. Write gaps as plain statements of what is missing.

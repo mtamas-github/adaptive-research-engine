@@ -21,8 +21,15 @@ denial or failure under one policy never suppresses a link under another.
 - Selection: the assessor picks at most ``SELECT_LIMIT`` per dispatch, in the same
   call that proposes searches. A selected link stays actionable work until it is
   fetched, denied, or has failed permanently or ``MAX_ATTEMPTS`` times.
+- Priority: each selection records ``[assessment, rank]`` in the state's provenance,
+  where ``assessment`` counts the assessments that chose links and ``rank`` is the
+  assessor's own order. Queued links are offered again first, marked ``queued``;
+  choosing one again moves it to the newest assessment's order. Pending links are
+  fetched newest assessment first, then in the assessor's order; never by URL.
 - Following: selected links are fetched through ``retain``, with every existing
   permission check and ceiling. Recoverable failures are retried in later rounds.
+  A queued link whose URL was retained through another path (search, a known URL)
+  is settled as fetched and no longer counted as work left.
 """
 
 from __future__ import annotations
@@ -63,6 +70,7 @@ class Offer:
     navigation: bool
     depth: int
     referrers: int
+    queued: bool = False
 
     def wire(self, ref: str) -> dict[str, Any]:
         value: dict[str, Any] = {
@@ -79,6 +87,8 @@ class Offer:
             value["in_navigation"] = True
         if self.referrers > 1:
             value["linking_documents"] = self.referrers
+        if self.queued:
+            value["queued"] = True
         return value
 
 
@@ -118,6 +128,13 @@ async def _states(
         select(LinkState).where(LinkState.project_id == project_id, LinkState.policy_hash == policy)
     )
     return {row.url: row for row in rows}
+
+
+def priority(state: LinkState) -> tuple[int, int, datetime, str]:
+    """Fetch order: newest choosing assessment first, then the assessor's own order.
+    States from before priorities were recorded keep their selection order."""
+    seq, rank = (state.provenance or {}).get("priority", (0, 0))
+    return (-int(seq), int(rank), state.created_at, str(state.id))
 
 
 def actionable(state: LinkState) -> bool:
@@ -175,10 +192,16 @@ async def offers(stage: Stage, count: int = OFFER_COUNT) -> list[Offer]:
         states = await _states(session, brief.project_id, _policy(stage))
     retained = await stage.corpus.retained_urls(brief.project_id)
     usable: list[_Row] = []
+    queued: list[_Row] = []
     for row in rows:
         url = row.link.url
         state = states.get(url)
-        if url in retained or (state is not None and state.status in DONE):
+        if url in retained:
+            continue
+        if state is not None and actionable(state):
+            queued.append(row)
+            continue
+        if state is not None and state.status in DONE:
             continue
         if row.link.depth > brief.limits.max_link_depth or unreadable(url):
             continue
@@ -212,7 +235,15 @@ async def offers(stage: Stage, count: int = OFFER_COUNT) -> list[Offer]:
                 taken.add(queue[rank].link.url)
                 sequence.append(queue[rank])
     sequence.sort(key=lambda r: states[r.link.url].offers if r.link.url in states else 0)
-    shown = [informative(records[row.link.url]) for row in sequence[:count]]
+    waiting: dict[str, list[_Row]] = {}
+    for row in queued:
+        waiting.setdefault(row.link.url, []).append(row)
+        referrers.setdefault(row.link.url, set()).add(row.link.acquisition_document_id)
+    records.update(waiting)
+    first = [
+        rs[0] for rs in sorted(waiting.values(), key=lambda rs: priority(states[rs[0].link.url]))
+    ]
+    shown = [informative(records[row.link.url]) for row in [*first, *sequence][:count]]
     return [
         Offer(
             url=row.link.url,
@@ -223,6 +254,7 @@ async def offers(stage: Stage, count: int = OFFER_COUNT) -> list[Offer]:
             navigation=row.link.navigation,
             depth=min(r.link.depth for r in records[row.link.url]),
             referrers=len(referrers[row.link.url]),
+            queued=row.link.url in waiting,
         )
         for row in shown
     ]
@@ -231,10 +263,16 @@ async def offers(stage: Stage, count: int = OFFER_COUNT) -> list[Offer]:
 async def record_choices(
     stage: Stage, shown: Iterable[Offer], chosen: Mapping[str, list[str]]
 ) -> None:
-    """Mark chosen links selected (actionable work) and count offers not chosen."""
+    """Mark chosen links selected in the assessor's order, raising queued links chosen
+    again; count offers of unqueued links not chosen."""
     project, policy = stage.brief.project_id, _policy(stage)
+    rank = {url: i for i, url in enumerate(chosen)}
     async with stage.corpus.db.transaction() as session:
         states = await _states(session, project, policy)
+        seq = 1 + max(
+            (int((s.provenance or {}).get("priority", (0, 0))[0]) for s in states.values()),
+            default=0,
+        )
         for offer in {o.url: o for o in shown}.values():
             state = states.get(offer.url)
             if state is None:
@@ -249,17 +287,19 @@ async def record_choices(
                     provenance=dict(stage.run.tags),
                 )
                 session.add(state)
-            if state.status != "offered":
-                continue
-            if offer.url in chosen:
-                state.status = "selected"
-                state.criterion_ids = list(dict.fromkeys(chosen[offer.url]))
-            else:
+            if offer.url in chosen and (state.status == "offered" or actionable(state)):
+                if state.status == "offered":
+                    state.status = "selected"
+                state.criterion_ids = list(
+                    dict.fromkeys([*(state.criterion_ids or []), *chosen[offer.url]])
+                )
+                state.provenance = {**(state.provenance or {}), "priority": [seq, rank[offer.url]]}
+            elif state.status == "offered":
                 state.offers = (state.offers or 0) + 1
 
 
 async def pending(stage: Stage) -> list[Candidate]:
-    """Selected links still to fetch, oldest selection first (full mode only).
+    """Selected links still to fetch, in priority order (full mode only).
 
     A link whose URL was retained meanwhile is settled as fetched; one the policy
     now refuses is settled as denied; one deeper than the limit waits."""
@@ -276,7 +316,7 @@ async def pending(stage: Stage) -> list[Candidate]:
         found: dict[str, list[_Row]] = {}
         for row in rows:
             found.setdefault(row.link.url, []).append(row)
-        for state in sorted(states.values(), key=lambda s: (s.updated_at, s.url)):
+        for state in sorted(states.values(), key=priority):
             if not actionable(state):
                 continue
             if state.url in retained:
@@ -323,7 +363,9 @@ async def settle(stage: Stage, candidates: Iterable[Candidate], summary: RetainS
 
 
 async def pending_count(stage: Stage) -> int:
-    """Selected links not yet fetched that could still be followed."""
+    """Selected links not yet fetched that could still be followed; a link retained
+    meanwhile through another path is not work left."""
+    retained = await stage.corpus.retained_urls(stage.brief.project_id)
     async with stage.corpus.db.transaction() as session:
         states = await _states(session, stage.brief.project_id, _policy(stage))
-    return sum(actionable(s) for s in states.values())
+    return sum(actionable(s) and s.url not in retained for s in states.values())

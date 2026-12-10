@@ -44,6 +44,7 @@ from research_engine.pipeline.follow import (
     interleave,
     offers,
     pending,
+    pending_count,
     record_choices,
     settle,
     sorting_control,
@@ -385,6 +386,42 @@ async def test_selected_links_stay_work_until_fetched(harness):
     states = await link_states(harness)
     assert {states[PRICING].status, states[f"{SITE}/about"].status} == {"fetched"}
     assert outcome.stop is StopReason.ANSWERED  # it did not stop with link work left
+
+
+async def test_pending_links_follow_the_assessors_order_not_url_order(harness):
+    about = f"{SITE}/about"
+    s = await stage(harness, catalogue_web())
+    await retain(s, [Candidate(INDEX, "", QUERY)])
+    # Alphabetical order would be about, catalogue/monthly, pricing.
+    await record_choices(s, await offers(s), {PRICING: ["c1"], MONTHLY: ["c2"], about: ["c2"]})
+    assert [c.url for c in await pending(s)] == [PRICING, MONTHLY, about]
+
+
+async def test_a_later_assessment_reprioritises_queued_links(harness):
+    about = f"{SITE}/about"
+    s = await stage(harness, catalogue_web())
+    await retain(s, [Candidate(INDEX, "", QUERY)])
+    await record_choices(s, await offers(s), {PRICING: ["c1"], MONTHLY: ["c2"]})
+    shown = await offers(s)
+    assert [(o.url, o.queued) for o in shown[:2]] == [(PRICING, True), (MONTHLY, True)]
+    assert shown[0].wire("L1")["queued"] is True and "queued" not in shown[2].wire("L3")
+    await record_choices(s, shown, {about: ["c2"], MONTHLY: ["c1"]})
+    assert [c.url for c in await pending(s)] == [about, MONTHLY, PRICING]
+    states = await link_states(harness)
+    assert states[PRICING].status == "selected" and states[PRICING].offers == 0  # still queued
+    assert states[MONTHLY].criterion_ids == ["c2", "c1"]
+
+
+async def test_queued_links_retained_through_another_path_are_not_work_left(harness):
+    s = await stage(harness, catalogue_web())
+    await retain(s, [Candidate(INDEX, "", QUERY)])
+    await record_choices(s, await offers(s), {PRICING: ["c1"], MONTHLY: ["c2"]})
+    assert await pending_count(s) == 2
+    await retain(s, [Candidate(PRICING, "Pricing", QUERY)])  # found by search instead
+    assert await pending_count(s) == 1
+    assert PRICING not in [o.url for o in await offers(s)]
+    assert [c.url for c in await pending(s)] == [MONTHLY]
+    assert (await link_states(harness))[PRICING].status == "fetched"
 
 
 async def test_link_fetches_share_the_existing_fetch_ceiling(harness):
