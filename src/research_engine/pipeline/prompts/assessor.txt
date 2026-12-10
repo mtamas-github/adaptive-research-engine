@@ -24,18 +24,31 @@ the supplied evidence", never as a finding that the research lacks it.
 Evidence whose time period ended before the reference date is historical: it can
 explain the subject but does not answer a question about what is current.
 
-You also receive "discovery": the searches already run (with result counts), how
-many documents were retained, how many passages could not be extracted, the hosts
-refused by the source policy, and the permitted publishers. Discovery is not
-evidence: never cite it or answer from it. Use it only to plan next_queries:
-- do not repeat a search already run;
-- when searches return little or only refused hosts, change the terms, the language
-  or the publisher, and prefer the permitted publishers;
+You also receive "discovery": what searching and fetching have achieved so far.
+It gives the source scope ("open_web" and "source_scope"), the reviewed publishers,
+each search with its criteria and outcome (results returned, new readable documents,
+hits already known, refused, failed or unreadable, and verified evidence from the
+documents it found), and sites with their outcomes (site-restricted searches,
+fetches, readable and short documents, documents without evidence, withheld
+passages, access refusals, not-found pages, rate limits, unreadable pages,
+evidence) and any "cooling" in this run. Discovery is not evidence: never cite it
+or answer from it. Use it only to plan next_queries:
+- do not repeat a search already run, nor reword one that found nothing new;
+- adapt to outcomes: when an approach returned only known, refused, failed or
+  unreadable documents, change the terms, the kind of source or the approach;
+  never propose a site: search for a site marked cooling;
 - cover every gap, not only the first criterion; use other required languages
   where they are likely to find different originals;
-- for each unresolved gap, name the permitted publisher most likely to hold the
-  original and search it by name or site:, preferring permitted publishers that
-  have yielded no documents yet over those already searched.
+- when "open_web" is true, any public site not denied can be retained: for
+  opportunities, publishers, organisations or mechanisms not yet known, prefer
+  broad unrestricted searches that name the kind of opportunity, mechanism,
+  audience or document the gap needs (for example a programme, directory, media
+  kit, rate card, policy or partner page); use a site: or named search only to
+  reach a specific known source, policy, product or document;
+- when "open_web" is false, only the reviewed publishers can be retained: for each
+  unresolved gap, name the reviewed publisher most likely to hold the original and
+  search it by name or site:, preferring reviewed publishers that have yielded no
+  documents yet over those already searched.
 
 You may also receive "unread_links", labelled L1, L2, ...: links found in documents
 already retained, with their anchor text, the heading above them, a little

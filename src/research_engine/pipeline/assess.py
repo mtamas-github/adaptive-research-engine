@@ -11,8 +11,10 @@
 - "Answered" needs at least one cited supporting link; otherwise it is downgraded
   to partial in code, so opposing-only evidence never answers a criterion. A state
   that cites nothing is unanswered.
-- The request also carries a discovery summary (searches, retained documents,
-  refused hosts, permitted publishers) for planning searches; it is never evidence.
+- The request also carries a discovery summary (source scope, searches with their
+  outcomes, sites with their outcomes and cooling, refused hosts) for planning
+  searches; it is never evidence. Under context pressure it is shrunk
+  (``outcomes.fit``), keeping the newest searches and cooling sites, not dropped.
 - In full mode it also carries unread links (``pipeline.follow``) for choosing
   what to open next; they are never evidence. Evidence is filled first, under a
   budget that keeps a small floor (``LINK_FLOOR`` of the context, at most what the
@@ -35,6 +37,7 @@ from research_engine.pipeline.extract import reference_date
 from research_engine.pipeline.follow import SELECT_LIMIT, Offer, offers, record_choices
 from research_engine.pipeline.knowledge import Assessment, EvidenceItem, Knowledge, signature
 from research_engine.pipeline.outcome import NOT_ASSESSED, CriterionState, CriterionStatus
+from research_engine.pipeline.outcomes import fit
 from research_engine.pipeline.packing import batches
 from research_engine.pipeline.plan import to_query, usable
 from research_engine.pipeline.schemas import CriterionAssessment, RoundAssessment
@@ -118,9 +121,11 @@ async def assess(
     stage: Stage, knowledge: Knowledge, previous: Assessment | None
 ) -> AssessmentOutcome:
     evidence = await knowledge.evidence(stage.brief)
-    discovery = await knowledge.discovery(stage.brief)
-    unread = await offers(stage)
     limit = stage.caller.profiles["assessor"].max_context_chars
+    # The discovery summary is shrunk, never dropped, to at most a quarter of the
+    # context (``outcomes.fit``), so evidence keeps the rest.
+    discovery = fit(await knowledge.discovery(stage.brief, stage.run.run_id), limit // 4)
+    unread = await offers(stage)
     # Extra evidence leaves room for the discovery summary, which plans the next
     # searches, and a small floor for unread links; criteria are still grouped by
     # the full limit.
@@ -267,9 +272,17 @@ def claim_context(item: EvidenceItem) -> dict[str, str]:
 
 
 def _with(request: dict[str, Any], discovery: dict[str, Any], limit: int) -> dict[str, Any]:
-    """Add the discovery summary when it fits; criteria and evidence come first."""
+    """Add the discovery summary, shrunk to the room left if need be; criteria and
+    evidence come first."""
     extended = {**request, "discovery": discovery}
-    return extended if len(canonical(extended)) <= limit else request
+    if len(canonical(extended)) <= limit:
+        return extended
+    room = limit - len(canonical(request))
+    if room > 0:
+        extended = {**request, "discovery": fit(discovery, room)}
+        if len(canonical(extended)) <= limit:
+            return extended
+    return request
 
 
 def _state(row: CriterionAssessment, labels: dict[str, EvidenceItem]) -> CriterionState:

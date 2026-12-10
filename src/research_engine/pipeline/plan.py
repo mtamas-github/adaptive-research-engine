@@ -2,6 +2,13 @@
 
 The planner only adds to the required-language queries generated in code, so
 an unusable planner reply degrades to those queries instead of ending the run.
+
+When the project already has an assessment (a continuation run), the request
+also carries ``continuation``: each criterion's state, what is established and
+its gaps, pending work, and the discovery summary with every earlier search and
+site outcome, bounded to ``CONTINUATION_CHARS`` and to the room the planner's
+context leaves. The planner then plans for the
+gaps from what is known instead of starting from the question alone.
 """
 
 from __future__ import annotations
@@ -9,9 +16,12 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any
 
-from research_engine.pipeline.caller import Validation
+from research_engine.pipeline.caller import Validation, canonical
 from research_engine.pipeline.discovery import Query
 from research_engine.pipeline.errors import ModelOutputInvalid
+from research_engine.pipeline.follow import pending_count
+from research_engine.pipeline.knowledge import Knowledge
+from research_engine.pipeline.outcomes import fit
 from research_engine.pipeline.schemas import PlannedQuery, QueryPlan
 from research_engine.pipeline.stage import Stage
 
@@ -27,6 +37,10 @@ async def plan(stage: Stage) -> list[Query]:
         "jurisdiction": brief.jurisdiction,
         "refs": {},
     }
+    room = stage.caller.profiles["planner"].max_context_chars - len(canonical(request)) - 100
+    previous = await continuation(stage, min(CONTINUATION_CHARS, room))
+    if previous is not None:
+        request["continuation"] = previous
     try:
         result = await stage.caller.call(
             "planner", request, QueryPlan, _validator(known, languages)
@@ -58,3 +72,43 @@ def _validator(known: set[str], languages: set[str]) -> Callable[[QueryPlan], Va
         return Validation(accepted=len(value.queries) - len(rejected), rejected=rejected)
 
     return validate
+
+
+CONTINUATION_CHARS = 14_000
+ANSWER_CHARS, GAP_CHARS, GAPS = 300, 200, 3
+
+
+async def continuation(stage: Stage, limit: int = CONTINUATION_CHARS) -> dict[str, Any] | None:
+    """What earlier runs of the project established and left open, within ``limit``
+    characters, or None (no earlier assessment, or no room)."""
+    brief = stage.brief
+    knowledge = Knowledge(stage.corpus.db)
+    latest = await knowledge.latest_assessment(brief)
+    if latest is None:
+        return None
+    criteria = []
+    for criterion in brief.criteria:
+        state = latest.states.get(criterion.criterion_id)
+        if state is None:
+            continue
+        criteria.append(
+            {
+                "id": criterion.criterion_id,
+                "state": state.status.value,
+                "established": state.answer[:ANSWER_CHARS],
+                "gaps": [gap[:GAP_CHARS] for gap in state.gaps[:GAPS]],
+            }
+        )
+    value: dict[str, Any] = {
+        "criteria": criteria,
+        "pending": {
+            "selected_links": await pending_count(stage),
+            "passages_not_extracted": len(await stage.corpus.unextracted(brief)),
+            "evidence_not_verified": await knowledge.unverified_links(brief.project_id),
+        },
+    }
+    room = limit - len(canonical({"continuation": value}))
+    if room < 1_000:
+        return None if len(canonical({"continuation": value})) > limit else value
+    value["discovery"] = fit(await knowledge.discovery(brief), room)
+    return value

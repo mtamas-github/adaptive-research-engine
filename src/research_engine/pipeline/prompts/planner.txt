@@ -15,3 +15,17 @@ Rules:
 - Prefer specific terms (programme names, legal terms, statistical series) over
   general phrasing. Do not repeat the question verbatim.
 - Use only criterion ids that appear in the request. Return JSON only.
+
+The request may also contain "continuation": what earlier research on this question
+established. It gives each criterion's state, what is established and its gaps,
+pending work, and "discovery" (the source scope, every earlier search with its
+outcome, and sites with their outcomes). When it is present:
+- plan only for the gaps and the criteria least covered; do not re-search what is
+  established;
+- do not repeat or reword an earlier search, and avoid approaches whose outcomes
+  show nothing new, refusals, failures or unreadable pages;
+- when discovery says "open_web" is true, any public site not denied can be
+  retained: find unknown opportunities, publishers, organisations and mechanisms
+  with broad unrestricted searches that name what the gap needs, and use a site:
+  or named search only for a specific known source.
+

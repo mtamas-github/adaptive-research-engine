@@ -49,6 +49,7 @@ from research_engine.db.models import AcquisitionDocument, DocumentLink, LinkSta
 from research_engine.pipeline.brief import Mode
 from research_engine.pipeline.discovery import Candidate, Query
 from research_engine.pipeline.links import unreadable
+from research_engine.pipeline.outcomes import cooling, host_of, load
 from research_engine.pipeline.policy import decide, policy_digest
 from research_engine.pipeline.retain import RetainSummary
 from research_engine.pipeline.stage import Stage
@@ -302,7 +303,9 @@ async def pending(stage: Stage) -> list[Candidate]:
     """Selected links still to fetch, in priority order (full mode only).
 
     A link whose URL was retained meanwhile is settled as fetched; one the policy
-    now refuses is settled as denied; one deeper than the limit waits."""
+    now refuses is settled as denied; one deeper than the limit waits. Links to a
+    site cooling in this run (``outcomes.cooling``) keep their order but go after
+    the others; they stay pending."""
     brief = stage.brief
     if brief.mode is not Mode.FULL:
         return []
@@ -341,7 +344,8 @@ async def pending(stage: Stage) -> list[Candidate]:
             result.append(Candidate(state.url, first.link.anchor_text, query, depth, via))
     for url, reason in denials:
         await stage.corpus.record_denial(stage.run, url, reason, policy)
-    return result
+    cool = cooling(await load(stage.corpus.db, brief.project_id), stage.run.run_id)
+    return sorted(result, key=lambda c: host_of(c.url) in cool)
 
 
 async def settle(stage: Stage, candidates: Iterable[Candidate], summary: RetainSummary) -> None:

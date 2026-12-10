@@ -167,12 +167,33 @@ class Corpus:
                 if policy is None or row.get("policy_hash") == policy
             }
 
+    async def record_event(self, run: RunState, event: str, details: dict[str, Any]) -> None:
+        async with self.db.transaction() as session:
+            session.add(
+                AuditEvent(
+                    project_id=run.project_id,
+                    run_id=run.run_id,
+                    task_id=run.task_id,
+                    actor="pipeline",
+                    event=event,
+                    details=details,
+                )
+            )
+
     async def retained_urls(self, project_id: uuid.UUID) -> set[str]:
+        """URLs with at least one readable version. A version without text (no
+        passages, kept or withheld) stays in the history but does not count, so it
+        never prevents a later acquisition."""
         async with self.db.transaction() as session:
             rows = await session.scalars(
                 select(Source.canonical_url)
                 .join(AcquisitionDocument, AcquisitionDocument.source_id == Source.id)
-                .where(Source.project_id == project_id)
+                .where(
+                    Source.project_id == project_id,
+                    select(SourcePassage.id)
+                    .where(SourcePassage.acquisition_document_id == AcquisitionDocument.id)
+                    .exists(),
+                )
             )
             return set(rows)
 

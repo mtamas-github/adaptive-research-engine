@@ -137,7 +137,10 @@ async def research(stage: Stage, knowledge: Knowledge) -> tuple[StopReason, int,
     try:
         queries = [_query(q) for q in run_state.carried_queries]
         if brief.mode is Mode.FULL and round_no == 0:
-            queries = await plan(stage)
+            # A continuation also keeps what the previous run proposed last; queries
+            # already sent are dropped when the round chooses (``unattempted``).
+            earlier = [_query(q) for q in await stage.repo.previous_carried(run_state)]
+            queries = await plan(stage) + earlier
         while round_no < brief.limits.max_rounds:
             round_no += 1
             stop, queries = await _round(stage, knowledge, round_no, queries)

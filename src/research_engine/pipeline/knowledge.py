@@ -29,9 +29,9 @@ from research_engine.db.models import (
     Source,
     SourceDocument,
     SourcePassage,
-    UsageRecord,
 )
 from research_engine.db.session import Database
+from research_engine.pipeline import outcomes
 from research_engine.pipeline.brief import Brief
 from research_engine.pipeline.corpus import criterion_key, digest
 from research_engine.pipeline.outcome import CriterionState, CriterionStatus
@@ -64,7 +64,6 @@ class RunCounts:
     languages: frozenset[str]
 
 
-DISCOVERY_SEARCHES = 40  # most recent searches shown to the assessor
 DISCOVERY_HOSTS = 15
 
 
@@ -289,34 +288,17 @@ class Knowledge:
             )
             return list(dict.fromkeys((q, lang) for q, lang in rows if q))
 
-    async def discovery(self, brief: Brief) -> dict[str, Any]:
-        """What discovery has done so far, for the assessor to adapt the search strategy.
+    async def discovery(self, brief: Brief, run_id: uuid.UUID | None = None) -> dict[str, Any]:
+        """What discovery has done so far, for the assessor and the continuation planner
+        to adapt the search strategy (``pipeline.outcomes``): source scope, every search
+        with its outcome, sites with their outcomes and any cooling in ``run_id``.
         Outcomes only: none of it is evidence."""
         project = brief.project_id
         async with self.db.transaction() as session:
-            searches = (
-                await session.execute(
-                    select(
-                        AgentExecution.output["query"].astext,
-                        AgentExecution.output["language"].astext,
-                        UsageRecord.details["hits"].astext,
-                    )
-                    .join(UsageRecord, UsageRecord.operation_key == AgentExecution.operation_key)
-                    .where(
-                        AgentExecution.project_id == project,
-                        AgentExecution.agent == "search",
-                        AgentExecution.status == "completed",
-                    )
-                    .order_by(AgentExecution.created_at)
-                )
-            ).all()
             denied = await session.scalars(
                 select(AuditEvent.details["url"].astext).where(
                     AuditEvent.project_id == project, AuditEvent.event == "source_denied"
                 )
-            )
-            documents = await session.scalar(
-                select(func.count()).where(AcquisitionDocument.project_id == project)
             )
             unreadable = await session.scalar(
                 select(func.count()).where(
@@ -328,19 +310,9 @@ class Knowledge:
         for url in denied:
             host = urlsplit(url or "").hostname or ""
             hosts[host] = hosts.get(host, 0) + 1
-        policy = brief.source_policy
-        return {
-            "searches": [
-                {"query": q, "language": lang, "results": int(h or 0)}
-                for q, lang, h in searches[-DISCOVERY_SEARCHES:]
-            ],
-            "documents_retained": documents or 0,
-            "passages_not_extracted": unreadable or 0,
-            "denied_hosts": dict(sorted(hosts.items(), key=lambda i: -i[1])[:DISCOVERY_HOSTS]),
-            "permitted_publishers": sorted(
-                {r.domain for r in policy.rules} | set(policy.permitted_hosts)
-            ),
-        }
+        top = dict(sorted(hosts.items(), key=lambda i: -i[1])[:DISCOVERY_HOSTS])
+        history = await outcomes.load(self.db, project)
+        return outcomes.summary(history, brief, run_id, top, unreadable or 0)
 
     async def languages_searched(self, project_id: uuid.UUID) -> set[str]:
         return {language for _, language in await self.searched(project_id)}

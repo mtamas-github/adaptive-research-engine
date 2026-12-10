@@ -7,6 +7,8 @@ Restriction markers in the text hold the document back the same way.
 Each candidate's outcome is reported by URL: ``retained``, ``unchanged`` (this
 version was already held), ``denied``, or ``failed`` with whether a later attempt
 could succeed (transport errors, timeouts, 408/425/429 and 5xx are recoverable).
+A permitted page that yields no readable text at all fails without being retained
+and is recorded as ``source_unreadable``; short readable text is retained.
 """
 
 from __future__ import annotations
@@ -131,6 +133,19 @@ async def _keep(
         summary.failed.append(decision.url)
         return Outcome("failed", "unreadable PDF")
     text = read.text
+    if not any(not c.isspace() for c in text):
+        reason = f"no readable text ({len(page.body)} bytes, {page.content_type or 'unknown type'})"
+        await stage.corpus.record_event(
+            stage.run,
+            "source_unreadable",
+            {
+                "url": decision.url,
+                "reason": reason,
+                "policy_hash": policy_digest(stage.brief.source_policy),
+            },
+        )
+        summary.failed.append(decision.url)
+        return Outcome("failed", reason)
     marker = next(
         (m for m in decision.rule.restriction_markers if m.casefold() in text.casefold()), None
     )

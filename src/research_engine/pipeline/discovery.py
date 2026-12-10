@@ -7,11 +7,25 @@
   cannot fill every document slot (M03). Hits outside the policy are recorded
   as denials and never fetched. At equal rank, a publisher with fewer retained
   documents goes first.
-- A round's queries are taken one criterion at a time: unanswered criteria
-  first, then partial, then answered, and no criterion gets a second query
-  before every open criterion has had one. Within a criterion a language not
-  yet used this round is preferred, without a quota. A query restricted to a
-  host the policy does not review (``site:``) is never sent.
+- A round's queries are chosen one at a time for the most open criterion: no
+  criterion gets a second query before every criterion with a proposal has had
+  one; among those, unanswered before partial before answered, then the criterion
+  with the fewest searches so far in the project (searches carry their criterion
+  ids; a query serving several criteria counts for each and is placed by its most
+  open one, not its lowest-numbered). So when a round has fewer slots than open
+  criteria, the slots rotate to the least-searched criteria across rounds, while
+  the assessor's proposals (made only for unanswered criteria) decide what is
+  needed. Within a tie a language not yet used this round is preferred. A query restricted to a host the policy does not
+  review (``site:``) is never sent, nor one for a site cooling in this run
+  (``pipeline.outcomes``), and a round sends at most one ``site:`` search per site,
+  so rewordings of one restricted search are not sent together.
+- What each search's hits became (already known, refused, chosen) is recorded as
+  ``search_outcome``, and a retained document records the search that found it.
+  Within a run a URL that failed for good is not chosen again. Hits on a cooling
+  site go after the others. With the open-web default, no site takes more than half
+  of one selection's document slots (its other hits stay available to later
+  rounds), so one search cannot spend every slot on a single site; an allowlist
+  project keeps the earlier behaviour.
 """
 
 from __future__ import annotations
@@ -19,7 +33,7 @@ from __future__ import annotations
 import re
 from collections import Counter
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from decimal import Decimal
 from typing import Any
 from urllib.parse import urlsplit
@@ -30,6 +44,7 @@ from research_engine.pipeline.caller import digest
 from research_engine.pipeline.errors import ProviderError, ProviderUnavailable
 from research_engine.pipeline.ledger import Bound, Kind
 from research_engine.pipeline.outcome import CriterionStatus
+from research_engine.pipeline.outcomes import cooling, failed_urls, load, site_of
 from research_engine.pipeline.policy import UNREVIEWED, decide, policy_digest
 from research_engine.pipeline.repository import Dispatch, Receipt, dispatch_key
 from research_engine.pipeline.stage import Stage
@@ -80,42 +95,67 @@ async def unattempted(
     """Queries not yet sent in this project, without duplicates, ordered across
     criteria (see the module notes) and capped per round."""
     sent = await stage.corpus.attempted_queries(stage.brief.project_id)
+    history = await load(stage.corpus.db, stage.brief.project_id)
+    cool = cooling(history, stage.run.run_id)
+    spent: Counter[str] = Counter(c for s in history.searches for c in s.criterion_ids)
     fresh: dict[str, Query] = {}
     for query in queries:
         identity = query_identity(stage.brief, query)
-        if identity not in sent and not _unreviewed_site(stage.brief, query):
-            fresh.setdefault(identity, query)
-    ordered = order_queries(stage.brief, list(fresh.values()), states or {})
-    return ordered[: stage.brief.limits.queries_per_round]
+        site = site_of(query.text)
+        if identity in sent or _unreviewed_site(stage.brief, query) or (site and site in cool):
+            continue
+        fresh.setdefault(identity, query)
+    ordered = order_queries(stage.brief, list(fresh.values()), states or {}, spent)
+    sites: set[str] = set()
+    chosen: list[Query] = []
+    for query in ordered:  # at most one site-restricted search per site in a round
+        site = site_of(query.text)
+        if site and site in sites:
+            continue
+        sites.add(site or "")
+        chosen.append(query)
+    return chosen[: stage.brief.limits.queries_per_round]
 
 
 PRIORITY = {CriterionStatus.UNANSWERED: 0, CriterionStatus.PARTIAL: 1, CriterionStatus.ANSWERED: 2}
 
 
 def order_queries(
-    brief: Brief, queries: list[Query], states: Mapping[str, CriterionStatus]
+    brief: Brief,
+    queries: list[Query],
+    states: Mapping[str, CriterionStatus],
+    spent: Mapping[str, int] | None = None,
 ) -> list[Query]:
-    """Round-robin over criteria, most open first; prefer an unused language."""
+    """One query at a time for the most open criterion: fewest picks so far in this
+    ordering, then state, then searches spent in the project, then position. A pick
+    counts for every criterion it serves; prefer an unused language."""
     position = {c.criterion_id: i for i, c in enumerate(brief.criteria)}
+    picked: Counter[str] = Counter()
+    used_by: Counter[str] = Counter(spent or {})
 
-    def key(criterion_id: str) -> tuple[int, int]:
+    def need(criterion_id: str) -> tuple[int, int, int, int]:
         status = states.get(criterion_id, CriterionStatus.UNANSWERED)
-        return PRIORITY.get(status, 0), position.get(criterion_id, len(position))
+        return (
+            picked[criterion_id],
+            PRIORITY.get(status, 0),
+            used_by[criterion_id],
+            position.get(criterion_id, len(position)),
+        )
 
-    buckets: dict[tuple[int, int], list[Query]] = {}
-    for query in queries:
-        target = min(query.criterion_ids or ("",), key=key)
-        buckets.setdefault(key(target), []).append(query)
-    order = [buckets[k] for k in sorted(buckets)]
-    used: Counter[str] = Counter()
+    remaining = list(queries)
+    languages: Counter[str] = Counter()
     result: list[Query] = []
-    while any(order):
-        for bucket in order:
-            if bucket:
-                pick = min(bucket, key=lambda q: used[q.language])  # first wins ties
-                bucket.remove(pick)
-                used[pick.language] += 1
-                result.append(pick)
+    while remaining:
+        # min() keeps the first of equals, so the proposer's order breaks ties.
+        pick = min(
+            remaining,
+            key=lambda q: (min(map(need, q.criterion_ids or ("",))), languages[q.language]),
+        )
+        remaining.remove(pick)
+        languages[pick.language] += 1
+        picked.update(pick.criterion_ids)
+        used_by.update(pick.criterion_ids)
+        result.append(pick)
     return result
 
 
@@ -136,8 +176,11 @@ async def known_candidates(stage: Stage) -> list[Candidate]:
     )
     project = brief.project_id
     policy = policy_digest(brief.source_policy)
-    seen = await stage.corpus.retained_urls(project) | set(
-        await stage.corpus.denials(project, policy)
+    history = await load(stage.corpus.db, project)
+    seen = (
+        await stage.corpus.retained_urls(project)
+        | set(await stage.corpus.denials(project, policy))
+        | failed_urls(history, stage.run.run_id)
     )
     chosen: list[Candidate] = []
     for url in brief.known_urls:
@@ -146,7 +189,7 @@ async def known_candidates(stage: Stage) -> list[Candidate]:
             continue
         seen.add(decision.url)
         if decision.permitted:
-            chosen.append(Candidate(decision.url, "", origin))
+            chosen.append(Candidate(decision.url, "", origin, via={"kind": "known"}))
         else:
             await stage.corpus.record_denial(stage.run, decision.url, decision.reason, policy)
     return chosen
@@ -171,7 +214,11 @@ async def _search_one(stage: Stage, query: Query) -> tuple[SearchHit, ...]:
             provider="search",
             bound=bound,
             identity=query_identity(stage.brief, query),
-            meta={"query": query.text, "language": query.language},
+            meta={
+                "query": query.text,
+                "language": query.language,
+                "criterion_ids": list(query.criterion_ids),
+            },
         )
         await stage.repo.begin(stage.run, dispatch)
         try:
@@ -223,26 +270,74 @@ async def _select(
     project = stage.brief.project_id
     retained = await stage.corpus.retained_urls(project)
     policy = policy_digest(stage.brief.source_policy)
-    seen = retained | set(await stage.corpus.denials(project, policy))
-    per_host = Counter(_host(url) for url in retained)
-    chosen: list[Candidate] = []
+    history = await load(stage.corpus.db, project)
+    known = retained | set(await stage.corpus.denials(project, policy))
+    picker = _Picker(stage, known, known | failed_urls(history, stage.run.run_id), slots)
+    picker.per_host.update(_host(url) for url in retained)
+    cool = cooling(history, stage.run.run_id)
+    # Hits on cooling sites wait for slots the others leave. No site takes more than
+    # half the slots in one selection; its further hits stay for a later round.
+    # That share applies only with the open-web default: an allowlist names few publishers, so its hits
+    # legitimately come from one or two sites.
+    late: list[tuple[Query, SearchHit]] = []
+    share = max(1, slots // 2) if stage.brief.source_policy.default is not None else slots
     depth = max((len(hits) for _, hits in results), default=0)
     for rank in range(depth):
         row = [(query, hits[rank]) for query, hits in results if rank < len(hits)]
-        row.sort(key=lambda pair: per_host[_host(pair[1].url)])  # stable: query order kept
+        row.sort(key=lambda pair: picker.per_host[_host(pair[1].url)])  # stable sort
         for query, hit in row:
-            if len(chosen) >= slots:
-                break
-            decision = decide(stage.brief.source_policy, hit.url)
-            if decision.url in seen:
+            if picker.taken[_host(hit.url)] >= share:
                 continue
-            seen.add(decision.url)
-            if not decision.permitted:
-                await stage.corpus.record_denial(stage.run, decision.url, decision.reason, policy)
-                continue
-            per_host[_host(decision.url)] += 1
-            chosen.append(Candidate(decision.url, hit.title, query))
-    return chosen
+            if _host(hit.url) in cool:
+                late.append((query, hit))
+            else:
+                await picker.consider(query, hit)
+    for query, hit in late:
+        if picker.taken[_host(hit.url)] < share:
+            await picker.consider(query, hit)
+    for query, _ in results:
+        outcome = picker.tally.get(query, {"known": 0, "denied": 0, "selected": []})
+        await stage.corpus.record_event(
+            stage.run,
+            "search_outcome",
+            {"identity": query_identity(stage.brief, query), "query": query.text, **outcome},
+        )
+    return picker.chosen
+
+
+@dataclass
+class _Picker:
+    """Chooses candidates in the order offered and tallies what each search's hits
+    became: already known, refused, or chosen."""
+
+    stage: Stage
+    known: set[str]
+    seen: set[str]
+    slots: int
+    chosen: list[Candidate] = field(default_factory=list)
+    per_host: Counter[str] = field(default_factory=Counter)
+    taken: Counter[str] = field(default_factory=Counter)  # chosen in this selection
+    tally: dict[Query, dict[str, Any]] = field(default_factory=dict)
+
+    async def consider(self, query: Query, hit: SearchHit) -> None:
+        stage = self.stage
+        counts = self.tally.setdefault(query, {"known": 0, "denied": 0, "selected": []})
+        decision = decide(stage.brief.source_policy, hit.url)
+        if decision.url in self.known:
+            counts["known"] += 1
+        if len(self.chosen) >= self.slots or decision.url in self.seen:
+            return
+        self.seen.add(decision.url)
+        if not decision.permitted:
+            policy = policy_digest(stage.brief.source_policy)
+            await stage.corpus.record_denial(stage.run, decision.url, decision.reason, policy)
+            counts["denied"] += 1
+            return
+        self.per_host[_host(decision.url)] += 1
+        self.taken[_host(decision.url)] += 1
+        counts["selected"].append(decision.url)
+        via = {"kind": "search", "search": query_identity(stage.brief, query)}
+        self.chosen.append(Candidate(decision.url, hit.title, query, via=via))
 
 
 def _host(url: str) -> str:

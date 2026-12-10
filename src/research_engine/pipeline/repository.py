@@ -245,6 +245,20 @@ class Repository:
             raise ConfigError(f"Investigation {run.investigation} is no longer on its task")
         task.provenance = {**task.provenance, INVESTIGATION: {**record, **values}}
 
+    async def previous_carried(self, run: RunState) -> list[dict[str, Any]]:
+        """Searches the project's latest earlier run proposed but never sent: its
+        assessment's last proposals, carried into a continuation run."""
+        if run.investigation:
+            return []
+        async with self.db.transaction() as session:
+            row = await session.scalar(
+                select(ResearchRun)
+                .where(ResearchRun.project_id == run.project_id, ResearchRun.id != run.run_id)
+                .order_by(ResearchRun.started_at.desc())
+                .limit(1)
+            )
+            return list((row.settings or {}).get("carried_queries") or []) if row else []
+
     def _new_run(self, brief: Brief, run_id: uuid.UUID) -> ResearchRun:
         return ResearchRun(
             id=run_id,
