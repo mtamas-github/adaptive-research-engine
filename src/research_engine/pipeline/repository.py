@@ -116,6 +116,7 @@ class Receipt:
     input_tokens: int | None = None
     output_tokens: int | None = None
     details: dict[str, Any] = field(default_factory=dict)
+    rejected: tuple[str, ...] = ()  # items of the reply the stage's validator refused, why
 
 
 def owned(column: Any, run: RunState) -> Any:
@@ -165,6 +166,8 @@ class Repository:
         async with self.db.transaction() as session:
             run = await session.get(ResearchRun, run_id, with_for_update=True)
             if run is None:
+                if brief.parent is not None:
+                    await self._check_parent(session, brief)
                 await self._supersede_unfinished(session, brief.project_id)
                 run = self._new_run(brief, run_id)
                 session.add(run)
@@ -244,18 +247,53 @@ class Repository:
             raise ConfigError(f"Investigation {run.investigation} is no longer on its task")
         task.provenance = {**task.provenance, INVESTIGATION: {**record, **values}}
 
+    async def previous_carried(self, run: RunState) -> list[dict[str, Any]]:
+        """Searches the project's latest earlier run proposed but never sent: its
+        assessment's last proposals, carried into a continuation run."""
+        if run.investigation:
+            return []
+        async with self.db.transaction() as session:
+            row = await session.scalar(
+                select(ResearchRun)
+                .where(ResearchRun.project_id == run.project_id, ResearchRun.id != run.run_id)
+                .order_by(ResearchRun.started_at.desc())
+                .limit(1)
+            )
+            return list((row.settings or {}).get("carried_queries") or []) if row else []
+
     def _new_run(self, brief: Brief, run_id: uuid.UUID) -> ResearchRun:
+        from research_engine.pipeline.corpus import criterion_key  # corpus imports this module
+
         return ResearchRun(
             id=run_id,
             project_id=brief.project_id,
             status="running",
             mode=brief.mode.value,
             config_hash=brief.fingerprint(),
-            settings={"question": brief.question, "carried_queries": []},
+            settings={
+                "question": brief.question,
+                "carried_queries": [],
+                # Stable criterion identities, so a later follow-up can name these.
+                "criteria": {c.criterion_id: criterion_key(c) for c in brief.criteria},
+                **({"parent_run": str(brief.parent.run_id)} if brief.parent is not None else {}),
+            },
             active_seconds=0.0,
             started_at=datetime.now(UTC),
             active_started_at=datetime.now(UTC),
         )
+
+    @staticmethod
+    async def _check_parent(session: AsyncSession, brief: Brief) -> None:
+        """A follow-up's parent run must be a finished run of the same project that
+        ran with the parent brief named (same fingerprint)."""
+        assert brief.parent is not None
+        parent = await session.get(ResearchRun, brief.parent.run_id)
+        if parent is None or parent.project_id != brief.project_id:
+            raise ConfigError(f"Parent run {brief.parent.run_id} is not in this project")
+        if parent.config_hash != brief.parent.fingerprint:
+            raise ConfigError("The parent brief does not match the parent run's fingerprint")
+        if parent.status in UNFINISHED:
+            raise ConfigError(f"Parent run {brief.parent.run_id} has not finished")
 
     async def _supersede_unfinished(
         self, session: AsyncSession, project_id: uuid.UUID, keep: uuid.UUID | None = None
@@ -392,6 +430,8 @@ class Repository:
             ).one()
             row.status, row.error = receipt.status, receipt.error
             row.output = {**(row.output or {}), "text": receipt.text, "usable": receipt.usable}
+            if receipt.rejected:
+                row.output = {**row.output, "rejected": list(receipt.rejected)}
             session.add(
                 UsageRecord(
                     project_id=run.project_id,

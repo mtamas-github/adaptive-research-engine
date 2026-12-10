@@ -303,6 +303,65 @@ class SourcePassage(ProjectRecord, Base):
     )
 
 
+class DocumentLink(ProjectRecord, Base):
+    """A hyperlink found in one document version. Immutable discovery record: the
+    anchor text, heading and context all lie inside passages the source permission
+    retained. Whether and when the link is followed is ``LinkState``."""
+
+    __tablename__ = "document_links"
+    source_id: Mapped[uuid.UUID]
+    acquisition_document_id: Mapped[uuid.UUID]
+    passage_id: Mapped[uuid.UUID]
+    ordinal: Mapped[int]
+    href: Mapped[str] = mapped_column(Text)
+    url: Mapped[str] = mapped_column(Text)
+    anchor_text: Mapped[str] = mapped_column(Text, default="")
+    heading: Mapped[str | None] = mapped_column(Text)
+    context: Mapped[str] = mapped_column(Text, default="")
+    start_offset: Mapped[int]
+    end_offset: Mapped[int]
+    navigation: Mapped[bool] = mapped_column(default=False)
+    depth: Mapped[int] = mapped_column(default=1)
+    __table_args__ = (
+        UniqueConstraint("project_id", "id"),
+        UniqueConstraint("acquisition_document_id", "ordinal"),
+        ForeignKeyConstraint(
+            ["project_id", "source_id"], ["research.sources.project_id", "research.sources.id"]
+        ),
+        ForeignKeyConstraint(
+            ["project_id", "acquisition_document_id"],
+            ["research.acquisition_documents.project_id", "research.acquisition_documents.id"],
+        ),
+        ForeignKeyConstraint(
+            ["project_id", "passage_id"],
+            ["research.source_passages.project_id", "research.source_passages.id"],
+        ),
+        CheckConstraint("start_offset >= 0 AND end_offset >= start_offset", name="link_offsets"),
+    )
+
+
+class LinkState(ProjectRecord, Base):
+    """Mutable execution state of one linked URL under one frozen source policy:
+    offered to the assessor, selected, fetched, failed (with attempts) or denied."""
+
+    __tablename__ = "link_states"
+    policy_hash: Mapped[str] = mapped_column(String(64))
+    url: Mapped[str] = mapped_column(Text)
+    status: Mapped[str] = mapped_column(String(16))
+    offers: Mapped[int] = mapped_column(default=0)
+    attempts: Mapped[int] = mapped_column(default=0)
+    criterion_ids: Mapped[list[str]] = mapped_column(JSONB, default=list)
+    last_error: Mapped[str | None] = mapped_column(Text)
+    __table_args__ = (
+        UniqueConstraint("project_id", "id"),
+        UniqueConstraint("project_id", "policy_hash", "url"),
+        CheckConstraint(
+            "status IN ('offered', 'selected', 'fetched', 'failed', 'denied')",
+            name="link_status",
+        ),
+    )
+
+
 class Claim(ProjectRecord, Base):
     __tablename__ = "claims"
     task_id: Mapped[uuid.UUID]

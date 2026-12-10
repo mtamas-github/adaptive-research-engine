@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 import ipaddress
 import socket
 from collections.abc import Awaitable, Callable
@@ -19,6 +20,40 @@ class UnsafeURL(ValueError):
 
 class SourceTooLarge(ValueError):
     """The source exceeds the download limit."""
+
+
+HOST_NOT_FOUND = "host not found"
+# Resolver answers meaning the name has no address: not worth retrying soon. Any
+# other resolver failure (EAI_AGAIN, EAI_FAIL, system errors) may be temporary.
+NO_SUCH_HOST = frozenset(
+    code
+    for code in (
+        socket.EAI_NONAME,
+        getattr(socket, "EAI_NODATA", None),
+        getattr(socket, "EAI_ADDRFAMILY", None),
+    )
+    if code is not None
+)
+
+
+class HostNotFound(ValueError):
+    """DNS says the host does not exist (or has no address)."""
+
+
+async def resolve(resolver: Callable[..., Awaitable[Any]], host: str, port: int) -> list[Any]:
+    """Resolve ``host``: a nonexistent host raises ``HostNotFound``; a temporary
+    resolver failure raises ``httpx.ConnectError`` so the usual network-error
+    handling and retry policy apply."""
+    try:
+        return list(await resolver(host, port, type=socket.SOCK_STREAM))
+    except socket.gaierror as error:
+        if error.errno in NO_SUCH_HOST:
+            raise HostNotFound(f"{HOST_NOT_FOUND}: {host}") from error
+        raise httpx.ConnectError(f"DNS resolution failed for {host}: {error}") from error
+    except UnicodeError as error:  # a name that cannot be encoded cannot exist
+        raise HostNotFound(f"{HOST_NOT_FOUND}: {host}") from error
+    except OSError as error:
+        raise httpx.ConnectError(f"DNS resolution failed for {host}: {error}") from error
 
 
 def canonical_url(url: str) -> str:
@@ -77,11 +112,13 @@ class SafeRetriever:
         *,
         transport: httpx.AsyncBaseTransport | None = None,
         resolver: Callable[..., Awaitable[Any]] | None = None,
-        url_guard: Callable[[str], None] | None = None,
+        url_guard: Callable[[str], Any] | None = None,
+        user_agent: str | None = None,
     ) -> None:
         self.max_bytes, self.retries = max_bytes, retries
         self.allowed_domains = allowed_domains or []
         self.transport, self.resolver, self.url_guard = transport, resolver, url_guard
+        self.user_agent = user_agent
 
     async def retrieve(self, url: str) -> bytes:
         for attempt in range(self.retries + 1):
@@ -115,17 +152,19 @@ class SafeRetriever:
         async with httpx.AsyncClient(**options) as client:
             for _ in range(5):
                 if self.url_guard:
-                    self.url_guard(current)
+                    checked = self.url_guard(current)  # may be async (robots.txt)
+                    if inspect.isawaitable(checked):
+                        await checked
                 parsed = urlsplit(current)
                 host = parsed.hostname or ""
                 if self.allowed_domains and not any(
                     host == d or host.endswith("." + d) for d in self.allowed_domains
                 ):
                     raise UnsafeURL("Source domain is not allowed")
-                addresses = await (self.resolver or asyncio.get_running_loop().getaddrinfo)(
+                addresses = await resolve(
+                    self.resolver or asyncio.get_running_loop().getaddrinfo,
                     host,
                     parsed.port or (443 if parsed.scheme == "https" else 80),
-                    type=socket.SOCK_STREAM,
                 )
                 ips = {address[4][0] for address in addresses}
                 if not ips or any(not ipaddress.ip_address(ip).is_global for ip in ips):
@@ -136,7 +175,11 @@ class SafeRetriever:
                 async with client.stream(
                     "GET",
                     target,
-                    headers={"Host": parsed.netloc, "Accept-Encoding": "identity"},
+                    headers={
+                        "Host": parsed.netloc,
+                        "Accept-Encoding": "identity",
+                        **({"User-Agent": self.user_agent} if self.user_agent else {}),
+                    },
                     extensions={"sni_hostname": host},
                 ) as response:
                     if response.status_code in {301, 302, 303, 307, 308}:
@@ -195,7 +238,9 @@ def _extract_text(content: bytes) -> str:
         return "\n".join(
             page.extract_text() or "" for page in PdfReader(io.BytesIO(content)).pages[:100]
         )
-    text = content.decode("utf-8", errors="replace")
+    from research_engine.services.html_document import decode
+
+    text, _ = decode(content)  # BOM and <meta> declarations; no header is available here
     if "<html" in text.lower() or "<!doctype" in text.lower():
         from bs4 import BeautifulSoup
 

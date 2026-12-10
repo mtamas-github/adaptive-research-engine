@@ -106,7 +106,7 @@ async def test_no_evidence_yet_adapts_discovery_instead_of_stopping(harness):
     assert ("aszaly adatok", "hu") in web.searches  # proposed after an empty first round
     first = next(r for role, r in model.calls if role == "assessor")
     assert first["evidence"] == [] and first["discovery"]["searches"]
-    assert PERMITTED in first["discovery"]["permitted_publishers"]
+    assert PERMITTED in first["discovery"]["reviewed_publishers"]
     assert outcome.verified_links > 0
 
 

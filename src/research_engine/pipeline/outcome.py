@@ -18,6 +18,8 @@ from research_engine.pipeline.brief import Mode
 
 class StopReason(StrEnum):
     ANSWERED = "answered"
+    # Every criterion answered to the brief's depth or with no further search value.
+    SUFFICIENT = "sufficient"
     NO_USEFUL_ACTION = "no_useful_action"
     MAX_ROUNDS = "max_rounds"
     RESOURCE_LIMIT = "resource_limit"
@@ -54,6 +56,14 @@ class CriterionState:
     # Previous state carried forward because the criterion could not be assessed
     # (packing failure, missing from the response, or synthesis-only on a newer corpus).
     stale: bool = False
+    # The assessor's view of further searching, separate from coverage: "high", "low"
+    # or "none" (with its reason). Incomplete + "none" means exhausted, not covered.
+    search_value: str = "high"
+    search_value_reason: str = ""
+
+    @property
+    def exhausted(self) -> bool:
+        return self.status is not CriterionStatus.ANSWERED and self.search_value == "none"
 
 
 @dataclass(frozen=True)
@@ -85,14 +95,19 @@ class RunOutcome:
     searched_languages: frozenset[str] = field(default_factory=frozenset)
     # Only set for integrity failures; no review is opened otherwise.
     review_reason: str | None = None
+    # The split of ``dispatches`` (model calls + searches).
+    model_dispatches: int | None = None
 
     def summary(self) -> str:
         """One block for the CLI: what stopped, why, what was found, what is left, cost."""
         answered = sum(c.status is CriterionStatus.ANSWERED for c in self.criteria.values())
         stale = sum(c.stale for c in self.criteria.values())
+        exhausted = sum(c.exhausted for c in self.criteria.values())
         return (
             f"Mode {self.mode.value}; stopped: {self.stop.value} after {self.rounds} round(s)\n"
-            f"Criteria answered: {answered}/{len(self.criteria)} ({stale} stale)\n"
+            f"Criteria answered: {answered}/{len(self.criteria)} ({stale} stale"
+            + (f"; {exhausted} incomplete but exhausted" if exhausted else "")
+            + ")\n"
             f"Searches {self.searches}, fetches {self.fetches}, documents {self.documents}, "
             f"verified links {self.verified_links}\n"
             f"Left pending: {self.unprocessed_passages} passages, "
@@ -100,6 +115,12 @@ class RunOutcome:
             f"Report: {self.report.value}; rejected statements {self.rejected_statements}\n"
             f"Spend: ${self.spend_usd} + ${self.charged_exposure_usd} charged for unknown usage, "
             f"over {self.dispatches} dispatches"
+            + (
+                f" ({self.model_dispatches} model, {self.dispatches - self.model_dispatches}"
+                " search)"
+                if self.model_dispatches is not None
+                else ""
+            )
             + (f"\nReview required: {self.review_reason}" if self.review_reason else "")
         )
 
@@ -122,6 +143,8 @@ def to_json(outcome: RunOutcome) -> dict[str, Any]:
                 "evidence_ids": [str(i) for i in state.evidence_ids],
                 "gaps": list(state.gaps),
                 "stale": state.stale,
+                "search_value": state.search_value,
+                "search_value_reason": state.search_value_reason,
             }
             for key, state in outcome.criteria.items()
         },
@@ -147,6 +170,8 @@ def from_json(value: dict[str, Any]) -> RunOutcome:
                     evidence_ids=tuple(uuid.UUID(i) for i in state["evidence_ids"]),
                     gaps=tuple(state["gaps"]),
                     stale=state["stale"],
+                    search_value=state.get("search_value", "high"),
+                    search_value_reason=state.get("search_value_reason", ""),
                 )
                 for key, state in value["criteria"].items()
             },

@@ -94,6 +94,7 @@ class Page:
     content_type: str = "text/html"
     redirect_to: str | None = None
     status: int = 200
+    encoding: str = "utf-8"  # the bytes served; declare it (or not) in content_type or <meta>
 
 
 @dataclass
@@ -141,7 +142,12 @@ class FakeWeb:
         if page is None:
             return FetchedPage(url, chain[-1], tuple(chain), 404, "text/plain", b"")
         return FetchedPage(
-            url, chain[-1], tuple(chain), page.status, page.content_type, page.body.encode()
+            url,
+            chain[-1],
+            tuple(chain),
+            page.status,
+            page.content_type,
+            page.body.encode(page.encoding),
         )
 
 
@@ -198,7 +204,7 @@ def extract_each_passage(stance: str = "supporting") -> Handler:
             {
                 "claims": [
                     {
-                        "text": f"Claim from {p['ref']}: {p['text'][:200]}",
+                        "text": f"Claim: {p['text'][:200]}",
                         "kind": "direct",
                         "requirement_ids": criteria_by_marker(p["text"], ids),
                         "applicable_jurisdictions": [],

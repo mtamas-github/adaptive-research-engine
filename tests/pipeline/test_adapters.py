@@ -137,7 +137,7 @@ async def test_fetch_never_requests_a_refused_redirect_hop():
 
     page = await fetch.fetch("https://stats.example.gov/moved")
 
-    assert requested == ["stats.example.gov"]
+    assert requested == ["stats.example.gov", "stats.example.gov"]  # robots.txt, then the page
     assert page.status == 0
     assert page.redirect_chain == (
         "https://stats.example.gov/moved",
@@ -222,3 +222,48 @@ def test_brief_takes_reviewed_permissions_from_a_project_file(tmp_path: Path):
     path.write_text(path.read_text().replace(str(reviewed), str(tmp_path / "missing.yaml")))
     with pytest.raises(ConfigError):
         load_brief(path, config)
+
+
+def robots_site(robots: httpx.Response, seen: list[str]) -> httpx.MockTransport:
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(f"{request.headers['host']}{request.url.path}")
+        assert request.headers["user-agent"].startswith("AdaptiveResearchEngine/")
+        if request.url.path == "/robots.txt":
+            return robots
+        if request.url.path == "/moved":
+            return httpx.Response(302, headers={"location": "https://stats.example.gov/private/x"})
+        return httpx.Response(200, text="<html>ok</html>", headers={"content-type": "text/html"})
+
+    return httpx.MockTransport(handler)
+
+
+async def test_fetch_respects_robots_txt_and_caches_it_per_origin():
+    policy = SourcePolicy(permitted_hosts=frozenset({"stats.example.gov"}))
+    seen: list[str] = []
+    rules = httpx.Response(200, text="User-agent: *\nDisallow: /private/\n")
+    fetch = SafeFetch(policy, transport=robots_site(rules, seen), resolver=public)
+
+    ok = await fetch.fetch("https://stats.example.gov/page")
+    blocked = await fetch.fetch("https://stats.example.gov/private/a")
+    moved = await fetch.fetch("https://stats.example.gov/moved")  # redirect into /private/
+
+    assert ok.status == 200 and ok.robots_requests == 1
+    assert blocked.status == 0 and "disallows" in blocked.blocked and blocked.robots_requests == 0
+    assert moved.blocked and moved.redirect_chain[-1].endswith("/private/x")
+    assert seen == [
+        "stats.example.gov/robots.txt",
+        "stats.example.gov/page",
+        "stats.example.gov/moved",
+    ]  # one robots.txt; refused paths never requested
+
+
+async def test_missing_robots_allows_and_unreachable_robots_is_retryable():
+    policy = SourcePolicy(permitted_hosts=frozenset({"stats.example.gov"}))
+    seen: list[str] = []
+    missing = SafeFetch(policy, transport=robots_site(httpx.Response(404), seen), resolver=public)
+    assert (await missing.fetch("https://stats.example.gov/private/a")).status == 200
+
+    down = SafeFetch(policy, transport=robots_site(httpx.Response(503), []), resolver=public)
+    with pytest.raises(ProviderError) as raised:
+        await down.fetch("https://stats.example.gov/page")
+    assert raised.value.retryable and down.robots == {}  # not cached: retried next time

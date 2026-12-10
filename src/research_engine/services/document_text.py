@@ -4,7 +4,12 @@ from __future__ import annotations
 
 import hashlib
 import io
-from typing import Any
+import re
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from research_engine.services.html_document import Anchor
 
 TEXT_TRANSFORM = "postgres-text-v1:nul-to-replacement-character"
 
@@ -59,3 +64,67 @@ def document_text(raw: bytes, max_pdf_pages: int) -> tuple[str, list[str]]:
     from research_engine.services.retrieval import extract_text
 
     return extract_text(raw, normalize=False), []
+
+
+@dataclass(frozen=True)
+class SourceText:
+    """Extracted text of one fetched document, with what was learned while reading it.
+
+    ``structure`` and ``decoding`` are recorded on the document version;
+    ``extraction`` names the text method when it differs from the original one, so
+    the same bytes read a new way become a new document version.
+    """
+
+    text: str
+    notes: list[str] = field(default_factory=list)
+    title: str | None = None
+    publisher: str | None = None
+    decoding: dict[str, Any] | None = None
+    structure: dict[str, Any] | None = None
+    extraction: str | None = None
+    links: tuple[Anchor, ...] = ()
+    base_href: str | None = None
+
+
+def read_document(raw: bytes, content_type: str | None, max_pdf_pages: int) -> SourceText:
+    """PDF pages as before; HTML decoded by its declared encoding, with its structure."""
+    from research_engine.services.html_document import (
+        STRUCTURE_METHOD,
+        decode,
+        looks_like_html,
+        parse_html,
+    )
+
+    if raw.startswith(b"%PDF"):
+        text, notes = document_text(raw, max_pdf_pages)
+        return SourceText(text, notes, links=text_links(text))
+    if looks_like_html(raw, content_type):
+        page = parse_html(raw, content_type)
+        return SourceText(
+            page.text,
+            title=page.title,
+            publisher=page.publisher,
+            decoding=page.decoding.record(),
+            structure=page.structure(),
+            extraction=STRUCTURE_METHOD,
+            links=page.links,
+            base_href=page.base_href,
+        )
+    text, decoding = decode(raw, content_type)
+    return SourceText(
+        text, decoding=decoding.record(), extraction="decoded-text-v1", links=text_links(text)
+    )
+
+
+_URL = re.compile(r"https?://[^\s<>\"'()\[\]{}|\\^`]+")
+
+
+def text_links(text: str) -> tuple[Anchor, ...]:
+    """Absolute URLs written in plain text; the URL is its own anchor text."""
+    from research_engine.services.html_document import Anchor
+
+    found = []
+    for match in _URL.finditer(text):
+        url = match.group().rstrip(".,;:!?")
+        found.append(Anchor(url, match.start(), match.start() + len(url)))
+    return tuple(found)

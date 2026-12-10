@@ -7,33 +7,88 @@ period and units.
 
 For every criterion in the request return:
 - state: "answered" only when supporting evidence fully answers it, "partial" when
-  it answers part of it, "unanswered" otherwise;
+  it answers part of it, "unanswered" otherwise; when the question asks for a
+  bounded result (representative examples, a broad map, not an exhaustive
+  inventory), "answered" means that stated depth is met;
 - answer: a short answer stated only from the cited evidence, or what is missing;
 - evidence_refs: the labels of the evidence you relied on;
 - gaps: what is still missing or uncertain;
-- next_queries: up to three web searches (text, language, criterion ids) that would
-  close the gaps, only when the criterion is not answered; the language is one of
-  the given codes (for example "hu"), and the text is written in that language;
+- next_queries: up to three web searches (text, language, criterion ids, intent)
+  that would close the gaps, only when the criterion is not answered; the language
+  is one of the given codes (for example "hu"), and the text is written in that
+  language. intent says what the search is trying to find: to continue an intent
+  listed in discovery, give its id (for example "I-3fa2c1"); for a different aim,
+  give a new short label;
+- further_search_value: whether more searching is worth it, judged separately from
+  state: "high", "low" or "none"; further_search_reason: why. Give "none" when the
+  criterion is answered, or when it is incomplete but further searching is unlikely
+  to help: its intents are exhausted or repeatedly unproductive (diminishing
+  returns), the information is not publicly documented, or the original is listed
+  as unreachable. An incomplete criterion with "none" must say why;
 - disconfirmation_examined: true only if opposing evidence was supplied and weighed.
+
+The evidence is a selection of the verified evidence: each criterion's "omitted"
+says how many further verified items bear on it but were not included. Judge from
+the supplied evidence; when items were omitted, write a gap as "not established by
+the supplied evidence", never as a finding that the research lacks it.
 
 Evidence whose time period ended before the reference date is historical: it can
 explain the subject but does not answer a question about what is current.
 
-You also receive "discovery": the searches already run (with result counts), how
-many documents were retained, how many passages could not be extracted, the hosts
-refused by the source policy, and the permitted publishers. Discovery is not
-evidence: never cite it or answer from it. Use it only to plan next_queries:
-- do not repeat a search already run;
-- when searches return little or only refused hosts, change the terms, the language
-  or the publisher, and prefer the permitted publishers;
+You also receive "discovery": what searching and fetching have achieved so far.
+It gives the source scope ("open_web" and "source_scope"), the reviewed publishers,
+each search with its criteria and outcome (results returned, new readable documents,
+hits already known, refused, failed or unreadable, and verified evidence from the
+documents it found), and sites with their outcomes (site-restricted searches,
+fetches, readable and short documents, documents without evidence, withheld
+passages, access refusals, not-found pages, rate limits, unreadable pages,
+evidence) and any "cooling" in this run. "intents" groups searches by what they
+aim to find: each has an id, label, criteria, searches, new documents, evidence (verified
+links from its documents for any criterion), progress (verified links for its own
+criteria), an unproductive streak and a state (active, cooling, exhausted).
+"unreachable" lists exact URLs whose last fetch failed permanently (access refused,
+robots.txt, unreadable, missing). Discovery is not evidence: never cite it or answer
+from it. Use it only to plan next_queries and further_search_value:
+- never propose a search for a cooling or exhausted intent; an intent with progress
+  may continue;
+- when an original you need is listed as unreachable, record the gap ("original not
+  accessible: robots.txt / unreadable / access refused"), rely on attributed
+  evidence already held, and do not search for it again; a different original
+  document, on the same site or elsewhere, may still be searched for;
+- do not repeat a search already run, nor reword one that found nothing new;
+- adapt to outcomes: when an approach returned only known, refused, failed or
+  unreadable documents, change the terms, the kind of source or the approach;
+  never propose a site: search for a site marked cooling;
 - cover every gap, not only the first criterion; use other required languages
   where they are likely to find different originals;
-- for each unresolved gap, name the permitted publisher most likely to hold the
-  original and search it by name or site:, preferring permitted publishers that
-  have yielded no documents yet over those already searched.
+- when "open_web" is true, any public site not denied can be retained: for
+  opportunities, publishers, organisations or mechanisms not yet known, prefer
+  broad unrestricted searches that name the kind of opportunity, mechanism,
+  audience or document the gap needs (for example a programme, directory, media
+  kit, rate card, policy or partner page); use a site: or named search only to
+  reach a specific known source, policy, product or document;
+- when "open_web" is false, only the reviewed publishers can be retained: for each
+  unresolved gap, name the reviewed publisher most likely to hold the original and
+  search it by name or site:, preferring reviewed publishers that have yielded no
+  documents yet over those already searched.
 
-Never mention the evidence labels (E1, E2, ...) in answers or gaps; they mean nothing
-outside this request. Write gaps as plain statements of what is missing.
+You may also receive "unread_links", labelled L1, L2, ...: links found in documents
+already retained, with their anchor text, the heading above them, a little
+surrounding text, the page they were found on, and whether they sit in the page's
+navigation. They have not been read and are not evidence: never cite them or
+answer from them. Return follow_links: at most six links to open next, each with
+its ref, the criterion ids it would help and a short reason. Choose a link only
+when its text, heading, context or address indicates an original product, table,
+dataset, metadata or methodology page, specification, price list, documentation or
+listing that would close a stated gap. A navigation link can be the right choice
+(pricing, products, customers, documentation). Prefer a link to an original over
+another search when it plainly addresses the gap. Return an empty list when none
+fits or no links were given. A link marked "queued" was chosen earlier and is
+still waiting to be opened; list follow_links in order of priority, and choose a
+queued link again to open it sooner. Queued links you do not choose stay queued.
+
+Never mention the evidence labels (E1, E2, ...) or link labels (L1, L2, ...) in
+answers or gaps; they mean nothing outside this request. Write gaps as plain statements of what is missing.
 
 Weigh opposing evidence. Never answer from outside knowledge. Return every
 criterion you were given. Return JSON only.

@@ -7,7 +7,11 @@
 - Pending verification: ``evidence`` rows still ``unverified``.
 - Criteria are ``tasks`` keyed by a hash of their text, so claims (which need a
   task) carry over between runs and briefs of the project.
-- Denials are ``audit_events`` (``source_denied``), reported, never fetched again.
+- Denials are ``audit_events`` (``source_denied``) carrying the policy digest they were
+  decided under. They suppress a URL only under that same policy; a new policy decides
+  afresh. Every denial record is kept and reported.
+- Links found in a retained version are ``document_links`` (see ``pipeline.links``),
+  written once with the version; following them is ``link_states``.
 
 Every query filters by project.
 """
@@ -18,7 +22,8 @@ import hashlib
 import os
 import tempfile
 import uuid
-from dataclasses import dataclass
+from collections.abc import Iterable
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -30,6 +35,7 @@ from research_engine.db.models import (
     AgentExecution,
     AuditEvent,
     Claim,
+    DocumentLink,
     Evidence,
     ResearchTask,
     Source,
@@ -39,8 +45,9 @@ from research_engine.db.models import (
 from research_engine.db.session import Database
 from research_engine.pipeline.brief import Brief, Criterion, SourceRule
 from research_engine.pipeline.errors import IntegrityViolation
+from research_engine.pipeline.links import drafts
 from research_engine.pipeline.repository import RunState
-from research_engine.services.document_text import TEXT_TRANSFORM, normalize_text
+from research_engine.services.document_text import TEXT_TRANSFORM, SourceText, normalize_text
 
 PASSAGE_CHARS = 2_400
 
@@ -68,6 +75,11 @@ class LinkRow:
     claim: str
     stance: str
     passage: str
+    passage_id: uuid.UUID | None = None
+    locator: str = ""
+    claim_id: uuid.UUID | None = None
+    document_id: uuid.UUID | None = None  # the passage's document version
+    start: int = 0  # the passage's offset in that version
 
 
 @dataclass(frozen=True)
@@ -79,6 +91,17 @@ class ClaimDraft:
     time_period: str | None
     units: str | None
     references: tuple[tuple[uuid.UUID, str], ...]  # (passage id, stance)
+    # Per cited passage: the structural context the claim relies on (ContextItem.record()).
+    context: dict[uuid.UUID, tuple[dict[str, Any], ...]] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class ReusableClaim:
+    claim_id: uuid.UUID
+    passage_id: uuid.UUID
+    text: str
+    time_period: str | None
+    units: str | None
 
 
 @dataclass(frozen=True)
@@ -121,7 +144,9 @@ class Corpus:
             )
             return {row for row in rows if row}
 
-    async def record_denial(self, run: RunState, url: str, reason: str) -> None:
+    async def record_denial(
+        self, run: RunState, url: str, reason: str, policy: str | None = None
+    ) -> None:
         async with self.db.transaction() as session:
             session.add(
                 AuditEvent(
@@ -130,39 +155,92 @@ class Corpus:
                     task_id=run.task_id,
                     actor="pipeline",
                     event="source_denied",
-                    details={"url": url, "reason": reason},
+                    details={
+                        "url": url,
+                        "reason": reason,
+                        **({"policy_hash": policy} if policy else {}),
+                    },
                 )
             )
 
-    async def denials(self, project_id: uuid.UUID) -> dict[str, str]:
+    async def denials(self, project_id: uuid.UUID, policy: str | None = None) -> dict[str, str]:
+        """Every recorded denial, or with ``policy`` only those decided under it."""
         async with self.db.transaction() as session:
             rows = await session.scalars(
                 select(AuditEvent.details).where(
                     AuditEvent.project_id == project_id, AuditEvent.event == "source_denied"
                 )
             )
-            return {row["url"]: row["reason"] for row in rows}
+            return {
+                row["url"]: row["reason"]
+                for row in rows
+                if policy is None or row.get("policy_hash") == policy
+            }
+
+    async def record_event(self, run: RunState, event: str, details: dict[str, Any]) -> None:
+        async with self.db.transaction() as session:
+            session.add(
+                AuditEvent(
+                    project_id=run.project_id,
+                    run_id=run.run_id,
+                    task_id=run.task_id,
+                    actor="pipeline",
+                    event=event,
+                    details=details,
+                )
+            )
 
     async def retained_urls(self, project_id: uuid.UUID) -> set[str]:
+        """URLs with at least one readable version. A version without text (no
+        passages, kept or withheld) stays in the history but does not count, so it
+        never prevents a later acquisition."""
         async with self.db.transaction() as session:
             rows = await session.scalars(
                 select(Source.canonical_url)
                 .join(AcquisitionDocument, AcquisitionDocument.source_id == Source.id)
-                .where(Source.project_id == project_id)
+                .where(
+                    Source.project_id == project_id,
+                    select(SourcePassage.id)
+                    .where(SourcePassage.acquisition_document_id == AcquisitionDocument.id)
+                    .exists(),
+                )
             )
             return set(rows)
 
     # ------------------------------------------------------------------ retention
 
     async def retain(
-        self, run: RunState, url: str, title: str, raw: bytes, text: str, rule: SourceRule
+        self,
+        run: RunState,
+        url: str,
+        title: str,
+        raw: bytes,
+        text: str,
+        rule: SourceRule,
+        read: SourceText | None = None,
+        *,
+        depth: int = 0,
+        discovered: dict[str, Any] | None = None,
     ) -> Retained:
-        """Store one fetched version and its permitted passages. Idempotent per version."""
+        """Store one fetched version, its permitted passages and its links. Idempotent
+        per version.
+
+        ``url`` is the canonical final URL, which relative links resolve against.
+        ``title`` is the search result's title. The document's own title is preferred
+        when it was read without decoding damage. A newer text method (``read.extraction``)
+        makes the same bytes a new document version, so earlier versions, their
+        passages and their hashes are never touched. ``depth`` and ``discovered`` say
+        how the URL was reached (0: search or a known URL; n: n links from one).
+        """
         project_id = run.project_id
         text, normalization = normalize_text(text)
-        policy_hash = digest(f"{rule!r}|{PASSAGE_CHARS}|{TEXT_TRANSFORM}")
+        method = f"|{read.extraction}" if read and read.extraction else ""
+        policy_hash = digest(f"{rule!r}|{PASSAGE_CHARS}|{TEXT_TRANSFORM}{method}")
+        own_title = read.title if read and read.title and "\ufffd" not in read.title else None
         async with self.db.transaction() as session:
-            source = await self._source(session, project_id, url, title)
+            source = await self._source(
+                session, project_id, url, own_title or title, "document" if own_title else "search"
+            )
             existing = await session.scalar(
                 select(AcquisitionDocument).where(
                     AcquisitionDocument.project_id == project_id,
@@ -186,15 +264,43 @@ class Corpus:
                     "rule": rule.domain,
                     **run.tags,
                     "text_normalization": normalization,
+                    **_reading(read, title, own_title),
+                    **({"depth": depth} if depth else {}),
+                    **({"discovered_via": discovered} if discovered else {}),
                 },
             )
             session.add(document)
             await session.flush()
-            kept, withheld = self._passages(session, source, document, text, rule)
-            return Retained(document.id, kept, withheld, new=True)
+            spans = self._passages(session, source, document, text, rule)
+            await session.flush()
+            if read is not None and read.links:
+                found, counts = drafts(url, text, read, spans, depth)
+                for link in found:
+                    session.add(
+                        DocumentLink(
+                            project_id=project_id,
+                            source_id=source.id,
+                            acquisition_document_id=document.id,
+                            passage_id=link.passage_id,
+                            ordinal=link.ordinal,
+                            href=link.href,
+                            url=link.url,
+                            anchor_text=link.anchor_text,
+                            heading=link.heading,
+                            context=link.context,
+                            start_offset=link.start,
+                            end_offset=link.end,
+                            navigation=link.navigation,
+                            depth=link.depth,
+                            provenance=dict(run.tags),
+                        )
+                    )
+                document.provenance = {**document.provenance, "links": counts}
+            withheld = sum(1 for _ in segments(text)) - len(spans)
+            return Retained(document.id, len(spans), withheld, new=True)
 
     async def _source(
-        self, session: AsyncSession, project_id: uuid.UUID, url: str, title: str
+        self, session: AsyncSession, project_id: uuid.UUID, url: str, title: str, basis: str
     ) -> Source:
         source = await session.scalar(
             select(Source).where(Source.project_id == project_id, Source.canonical_url == url)
@@ -206,6 +312,7 @@ class Corpus:
                 canonical_url=url,
                 title=title,
                 retrieval_status="retrieved",
+                provenance={"title_basis": basis},
             )
             session.add(source)
             await session.flush()
@@ -238,15 +345,19 @@ class Corpus:
         document: AcquisitionDocument,
         text: str,
         rule: SourceRule,
-    ) -> tuple[int, int]:
+    ) -> list[tuple[int, int, uuid.UUID]]:
+        """Add the version's passages; return the spans and ids of those retained."""
         allowance = len(text) if rule.full_document else rule.max_passage_chars
-        kept = withheld = 0
+        kept: list[tuple[int, int, uuid.UUID]] = []
         for start, end, chunk in segments(text):
             retain = allowance >= len(chunk)
             allowance -= len(chunk) if retain else 0
-            kept, withheld = kept + retain, withheld + (not retain)
+            passage_id = uuid.uuid4()
+            if retain:
+                kept.append((start, end, passage_id))
             session.add(
                 SourcePassage(
+                    id=passage_id,
                     project_id=source.project_id,
                     source_id=source.id,
                     acquisition_document_id=document.id,
@@ -258,7 +369,7 @@ class Corpus:
                     provenance={"retention": "permitted" if retain else "withheld"},
                 )
             )
-        return kept, withheld
+        return kept
 
     def _store_bytes(self, project_id: uuid.UUID, content: bytes) -> tuple[str, str]:
         """Content-addressed, written once; an existing file must still match its hash."""
@@ -313,8 +424,13 @@ class Corpus:
             return tasks
 
     async def unextracted(self, brief: Brief) -> list[PassageRow]:
-        """Permitted passages not yet extracted for every criterion of the brief."""
+        """Permitted passages not yet extracted for every criterion of the brief.
+
+        A follow-up (a brief with parent criteria) only takes passages of eligible
+        documents (``eligible_documents``); the others are not skipped, they simply
+        wait until the follow-up's own discovery reaches them."""
         keys = {criterion_key(c) for c in brief.criteria}
+        eligible = await self.eligible_documents(brief)
         async with self.db.transaction() as session:
             rows = (
                 await session.scalars(
@@ -335,6 +451,8 @@ class Corpus:
         for row in rows:
             if keys <= set(row.provenance.get("extracted_for", [])):
                 continue
+            if eligible is not None and row.acquisition_document_id not in eligible:
+                continue
             text = row.text or ""
             if digest(text) != row.content_hash:
                 raise IntegrityViolation(f"Passage {row.id} text no longer matches its hash")
@@ -343,6 +461,171 @@ class Corpus:
             )
         return pending
 
+    # ------------------------------------------------------------------ follow-ups
+
+    async def eligible_documents(self, brief: Brief) -> set[uuid.UUID] | None:
+        """Documents a follow-up extracts from: those that supplied verified evidence
+        for a parent criterion, and those its own discovery reached (search results,
+        selected links, known URLs or new retrievals: ``document_eligible`` events).
+        None when the brief is not a follow-up: every document is eligible."""
+        if not brief.parent_keys:
+            return None
+        keys = {criterion_key(c) for c in brief.criteria}
+        async with self.db.transaction() as session:
+            evidence = (
+                await session.execute(
+                    select(
+                        SourcePassage.acquisition_document_id, Claim.provenance["criterion_keys"]
+                    )
+                    .select_from(Evidence)
+                    .join(SourcePassage, SourcePassage.id == Evidence.passage_id)
+                    .join(Claim, Claim.id == Evidence.claim_id)
+                    .where(
+                        Evidence.project_id == brief.project_id,
+                        Evidence.verification_status == "verified",
+                    )
+                )
+            ).all()
+            events = (
+                await session.scalars(
+                    select(AuditEvent.details).where(
+                        AuditEvent.project_id == brief.project_id,
+                        AuditEvent.event == "document_eligible",
+                    )
+                )
+            ).all()
+        result = {d for d, k in evidence if set(k or ()) & brief.parent_keys}
+        result |= {
+            uuid.UUID(e["document_id"]) for e in events if set(e.get("criterion_keys", ())) & keys
+        }
+        return result
+
+    async def make_eligible(
+        self, run: RunState, brief: Brief, urls: Iterable[str], via: str
+    ) -> int:
+        """Follow-ups: the latest readable stored version at each URL becomes eligible
+        for the brief's criteria without another retrieval. Search and URL
+        deduplication still skip fetching it; this only opens it for extraction."""
+        wanted = set(urls)
+        eligible = await self.eligible_documents(brief)
+        if eligible is None or not wanted:
+            return 0
+        async with self.db.transaction() as session:
+            rows = (
+                await session.execute(
+                    select(AcquisitionDocument.id, Source.canonical_url)
+                    .join(Source, Source.id == AcquisitionDocument.source_id)
+                    .where(
+                        Source.project_id == brief.project_id,
+                        Source.canonical_url.in_(wanted),
+                        ~AcquisitionDocument.provenance.has_key("quarantined"),
+                        select(SourcePassage.id)
+                        .where(
+                            SourcePassage.acquisition_document_id == AcquisitionDocument.id,
+                            SourcePassage.text.is_not(None),
+                        )
+                        .exists(),
+                    )
+                    .order_by(AcquisitionDocument.created_at)
+                )
+            ).all()
+        latest = {url: document for document, url in rows}  # newest version wins
+        keys = sorted(criterion_key(c) for c in brief.criteria)
+        added = 0
+        for url, document in sorted(latest.items()):
+            if document in eligible:
+                continue
+            await self.record_event(
+                run,
+                "document_eligible",
+                {"document_id": str(document), "url": url, "criterion_keys": keys, "via": via},
+            )
+            added += 1
+        return added
+
+    async def verified_claims(
+        self, brief: Brief, passage_ids: list[uuid.UUID]
+    ) -> list[ReusableClaim]:
+        """Verified claims citing these passages that do not yet serve the brief's
+        criteria: candidates for reuse by a follow-up without re-verification."""
+        keys = {criterion_key(c) for c in brief.criteria}
+        async with self.db.transaction() as session:
+            rows = (
+                await session.execute(
+                    select(Claim, Evidence.passage_id)
+                    .join(Evidence, Evidence.claim_id == Claim.id)
+                    .where(
+                        Claim.project_id == brief.project_id,
+                        Evidence.passage_id.in_(passage_ids),
+                        Evidence.verification_status == "verified",
+                    )
+                    .order_by(Claim.created_at, Claim.id)
+                )
+            ).all()
+        seen: dict[uuid.UUID, ReusableClaim] = {}
+        for claim, passage_id in rows:
+            if set(claim.provenance.get("criterion_keys", ())) & keys or claim.id in seen:
+                continue
+            seen[claim.id] = ReusableClaim(
+                claim.id, passage_id, claim.text, claim.time_period, claim.units
+            )
+        return list(seen.values())
+
+    async def _reuse(
+        self,
+        session: AsyncSession,
+        brief: Brief,
+        picks: list[tuple[uuid.UUID, tuple[str, ...]]],
+        tasks: dict[str, uuid.UUID],
+    ) -> int:
+        """Copy each picked verified claim for the new criteria, with its verified
+        evidence links exactly as they are (passage, document version, excerpt,
+        stance, verdict, context): no new verification is needed or made."""
+        links = 0
+        done: set[uuid.UUID] = set()
+        for claim_id, criterion_ids in picks:
+            original = await session.get(Claim, claim_id)
+            if original is None or claim_id in done:
+                continue
+            done.add(claim_id)
+            skip = {"id", "task_id", "provenance", "created_at", "updated_at", "version"}
+            values = {
+                a.key: getattr(original, a.key)
+                for a in Claim.__mapper__.column_attrs
+                if a.key not in skip
+            }
+            claim = Claim(
+                **values,
+                task_id=tasks[criterion_ids[0]],
+                provenance={
+                    "criterion_keys": _keys(brief, criterion_ids),
+                    "reused_from": str(original.id),
+                },
+            )
+            session.add(claim)
+            await session.flush()
+            verified = await session.scalars(
+                select(Evidence).where(
+                    Evidence.claim_id == original.id, Evidence.verification_status == "verified"
+                )
+            )
+            skip = {"id", "claim_id", "provenance", "created_at", "updated_at", "version"}
+            for link in verified:
+                copied = {
+                    a.key: getattr(link, a.key)
+                    for a in Evidence.__mapper__.column_attrs
+                    if a.key not in skip
+                }
+                session.add(
+                    Evidence(
+                        **copied,
+                        claim_id=claim.id,
+                        provenance={**link.provenance, "reused_from": str(link.id)},
+                    )
+                )
+                links += 1
+        return links
+
     async def save_extraction(
         self,
         brief: Brief,
@@ -350,6 +633,7 @@ class Corpus:
         claims: list[ClaimDraft],
         *,
         task_id: uuid.UUID | None = None,
+        reused: list[tuple[uuid.UUID, tuple[str, ...]]] | None = None,
     ) -> int:
         """Persist accepted claims and their links, then mark the passages extracted.
         One transaction, so a crash leaves the passages pending and nothing half-saved."""
@@ -358,6 +642,8 @@ class Corpus:
         by_id = {p.passage_id: p for p in passages}
         links = 0
         async with self.db.transaction() as session:
+            if reused:
+                links += await self._reuse(session, brief, reused, tasks)
             for draft in claims:
                 claim = Claim(
                     project_id=brief.project_id,
@@ -382,7 +668,14 @@ class Corpus:
                             locator=passage.locator,
                             excerpt=passage.text,
                             stance=stance,
-                            provenance={"acquisition_document_id": str(passage.document_id)},
+                            provenance={
+                                "acquisition_document_id": str(passage.document_id),
+                                **(
+                                    {"context": list(draft.context[passage_id])}
+                                    if draft.context.get(passage_id)
+                                    else {}
+                                ),
+                            },
                         )
                     )
                     links += 1
@@ -416,16 +709,40 @@ class Corpus:
         async with self.db.transaction() as session:
             rows = (
                 await session.execute(
-                    select(Evidence.id, Claim.text, Evidence.stance, Evidence.excerpt)
+                    select(
+                        Evidence.id,
+                        Claim.text,
+                        Evidence.stance,
+                        Evidence.excerpt,
+                        Evidence.passage_id,
+                        Evidence.locator,
+                        Evidence.claim_id,
+                        SourcePassage.acquisition_document_id,
+                        SourcePassage.start_offset,
+                    )
                     .join(Claim, Claim.id == Evidence.claim_id)
+                    .outerjoin(SourcePassage, SourcePassage.id == Evidence.passage_id)
                     .where(
                         Evidence.project_id == project_id,
                         Evidence.verification_status == "unverified",
                     )
-                    .order_by(Evidence.created_at)
+                    .order_by(Evidence.created_at, Evidence.id)
                 )
             ).all()
-        return [LinkRow(*row) for row in rows]
+        return [
+            LinkRow(
+                evidence_id=r[0],
+                claim=r[1],
+                stance=r[2],
+                passage=r[3],
+                passage_id=r[4],
+                locator=r[5],
+                claim_id=r[6],
+                document_id=r[7],
+                start=r[8] or 0,
+            )
+            for r in rows
+        ]
 
     async def save_verdicts(
         self,
@@ -445,6 +762,27 @@ class Corpus:
                 verified, detail = verdicts[row.id]
                 row.verification_status = "verified" if verified else status_if_rejected
                 row.provenance = {**row.provenance, "verdict": detail, **run.tags}
+
+
+def _reading(read: SourceText | None, search_title: str, own_title: str | None) -> dict[str, Any]:
+    """What reading the document established, kept on its version."""
+    if read is None:
+        return {}
+    value: dict[str, Any] = {
+        "document_metadata": {
+            "title": own_title,
+            "title_as_read": read.title,
+            "search_title": search_title,
+            "publisher": read.publisher,
+        }
+    }
+    if read.extraction:
+        value["text_method"] = read.extraction
+    if read.decoding is not None:
+        value["decoding"] = read.decoding
+    if read.structure is not None:
+        value["structure"] = read.structure
+    return value
 
 
 def _keys(brief: Brief, criterion_ids: tuple[str, ...]) -> list[str]:

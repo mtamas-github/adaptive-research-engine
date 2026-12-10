@@ -11,7 +11,9 @@ import asyncio
 import json
 import os
 from collections.abc import Awaitable, Callable, Mapping
+from dataclasses import replace
 from typing import Any
+from urllib.parse import urlsplit
 
 import httpx
 from openai import APIConnectionError, APIStatusError, APITimeoutError, AsyncOpenAI
@@ -23,7 +25,13 @@ from research_engine.pipeline.brief import SourcePolicy
 from research_engine.pipeline.errors import ConfigError, ProviderError
 from research_engine.pipeline.policy import decide
 from research_engine.providers.openai import strict_schema
-from research_engine.services.retrieval import SafeRetriever, SourceTooLarge, UnsafeURL
+from research_engine.services.retrieval import (
+    HostNotFound,
+    SafeRetriever,
+    SourceTooLarge,
+    UnsafeURL,
+)
+from research_engine.services.robots import MAX_ROBOTS_BYTES, USER_AGENT, RobotsRules, parse
 
 RETRYABLE = frozenset({408, 409, 429, 500, 502, 503, 504})
 OPENROUTER = "https://openrouter.ai/api/v1"
@@ -185,9 +193,20 @@ class TavilySearch:
         return SearchPage(hits=hits, credits=float(credits) if credits is not None else None)
 
 
+class RobotsBlocked(UnsafeURL):
+    pass
+
+
 class SafeFetch:
     """SafeRetriever with the source policy checked before every hop is requested,
-    so a redirect to a refused host is never fetched (R04)."""
+    so a redirect to a refused host is never fetched (R04), and with each hop's
+    robots.txt respected (RFC 9309). Robots rules are cached per origin for the life
+    of this fetcher (one run). A missing robots.txt (4xx) allows everything; one that
+    is unsafe, too large or refuses the path blocks the hop, which is recorded as a
+    denial. An unreachable one (5xx, 429, network) is not cached, and the fetch fails
+    as a retryable error. DNS is resolved before each hop is requested (address
+    checks unchanged): a host that does not exist fails the fetch as non-retryable,
+    a temporary resolver failure as retryable."""
 
     def __init__(
         self,
@@ -199,32 +218,90 @@ class SafeFetch:
     ) -> None:
         self.policy, self.max_bytes = policy, max_bytes
         self.transport, self.resolver = transport, resolver
+        self.robots: dict[str, RobotsRules] = {}
 
     async def fetch(self, url: str) -> FetchedPage:
         visited: list[str] = []
+        requests = 0
 
-        def guard(current: str) -> None:
+        async def guard(current: str) -> None:
+            nonlocal requests
             visited.append(current)
             if not decide(self.policy, current).permitted:
                 raise UnsafeURL("refused by source policy")
+            parts = urlsplit(current)
+            origin = f"{parts.scheme}://{parts.netloc}"
+            if origin not in self.robots:
+                requests += 1
+                self.robots[origin] = await self._robots(origin)
+            rules = self.robots[origin]
+            if not rules.allows(current):
+                raise RobotsBlocked(rules.note or f"robots.txt at {origin} disallows {current}")
 
         retriever = SafeRetriever(
-            self.max_bytes, 0, transport=self.transport, resolver=self.resolver, url_guard=guard
+            self.max_bytes,
+            0,
+            transport=self.transport,
+            resolver=self.resolver,
+            url_guard=guard,
+            user_agent=USER_AGENT,
         )
         try:
             document = await retriever.retrieve_document(url)
+        except RobotsBlocked as blocked:
+            return replace(_empty(url, visited, 0), blocked=str(blocked), robots_requests=requests)
+        except HostNotFound as missing:  # on any hop, or for its robots.txt
+            raise ProviderError(str(missing), retryable=False) from missing
         except UnsafeURL:
-            return _empty(url, visited, 0)
+            return replace(_empty(url, visited, 0), robots_requests=requests)
         except SourceTooLarge:
-            return _empty(url, visited, 413)
+            return replace(_empty(url, visited, 413), robots_requests=requests)
         except httpx.HTTPStatusError as error:
-            return _empty(url, visited, error.response.status_code)
+            status = error.response.status_code
+            return replace(_empty(url, visited, status), robots_requests=requests)
         except (httpx.TimeoutException, httpx.NetworkError) as error:
             raise ProviderError(type(error).__name__, retryable=True) from error
         chain = (*document.redirects, document.final_url)
         return FetchedPage(
-            url, document.final_url, chain, 200, document.media_type, document.content
+            url,
+            document.final_url,
+            chain,
+            200,
+            document.media_type,
+            document.content,
+            robots_requests=requests,
         )
+
+    async def _robots(self, origin: str) -> RobotsRules:
+        retriever = SafeRetriever(
+            MAX_ROBOTS_BYTES,
+            0,
+            transport=self.transport,
+            resolver=self.resolver,
+            user_agent=USER_AGENT,
+        )
+        try:
+            document = await retriever.retrieve_document(f"{origin}/robots.txt")
+        except httpx.HTTPStatusError as error:
+            status = error.response.status_code
+            if status == 429 or status >= 500:
+                raise ProviderError(
+                    f"robots.txt unavailable (HTTP {status})", retryable=True
+                ) from error
+            return RobotsRules()  # no robots.txt: everything allowed
+        except (httpx.TimeoutException, httpx.NetworkError) as error:
+            raise ProviderError(
+                f"robots.txt unreachable ({type(error).__name__})", retryable=True
+            ) from error
+        except SourceTooLarge:
+            return RobotsRules(
+                disallow_all=True, note=f"robots.txt at {origin} is too large to read"
+            )
+        except UnsafeURL as unsafe:
+            return RobotsRules(
+                disallow_all=True, note=f"robots.txt at {origin} is unsafe: {unsafe}"
+            )
+        return parse(document.content.decode("utf-8", "replace"))
 
 
 def _empty(url: str, visited: list[str], status: int) -> FetchedPage:

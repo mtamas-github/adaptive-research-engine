@@ -44,9 +44,12 @@ A task attempt is one investigation inside the strategic run (`pipeline.reposito
   - Settlement books that spend on the project, run and task budgets and releases the reservation, with a zero-cost closing row. Each dispatch is counted once.
 - **Concurrency:** investigations of one project run one at a time, because the pipeline's extraction and verification queues are project-wide.
 
-**Differences from the old controller:**
-- Imported project documents are no longer acquired as background inputs for a task.
-- There is no separate factual critique stage; `factual_critique` is empty.
+**Remaining limitations** (recorded 4 December 2026; accepted by the reviewer and not to be addressed before factual research acceptance is complete):
+
+1. **Sequential investigations.** A strategic wave's tasks run one after another within a project, not concurrently, because the pipeline's extraction and verification queues are project-wide.
+2. **No imported-document background.** Imported project documents are no longer included as background input for a task.
+3. **No separate critique stage.** Task results carry an empty `factual_critique`.
+4. **Live strategic execution unvalidated.** The strategic path through the pipeline is tested only with fake model, search and fetch boundaries.
 
 ## Removed
 
@@ -87,7 +90,6 @@ A task attempt is one investigation inside the strategic run (`pipeline.reposito
 - **Restoration:** persisted knowledge only, through the pipeline's project-scoped reads; `scripts/replay_m3.py`.
 - **Shared:** `retrieval`, `document_text`, `providers/openai`, configuration and permission rules.
 
-## Not yet verified
+## Status
 
-- No live strategic run has been made through the pipeline; the strategic path is proven with fake boundaries only.
-- Factual research acceptance (substantive and reporting) remains open, as recorded in plan §17 and §18.
+The controller replacement and clean-up are complete. No further architectural change or code-size reduction is planned. Work returns to factual research acceptance (plan §17, §18), which remains open.

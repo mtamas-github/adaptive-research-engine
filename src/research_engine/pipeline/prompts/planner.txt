@@ -6,8 +6,10 @@ the research must cover, and the jurisdiction.
 Return up to 8 search queries that are most likely to find original, authoritative
 sources (official bodies, statutes, statistical offices, programme documents) that
 answer the criteria. For every query give its text, its language code (one of the
-required languages, for example "hu") and the ids of the
-criteria it serves.
+required languages, for example "hu"), the ids of the
+criteria it serves and, optionally, an intent: a short label for what the search
+is trying to find (or an intent id from the continuation's discovery, to continue
+it).
 
 Rules:
 - Write each query in its own language, the way a native speaker would search.
@@ -15,3 +17,21 @@ Rules:
 - Prefer specific terms (programme names, legal terms, statistical series) over
   general phrasing. Do not repeat the question verbatim.
 - Use only criterion ids that appear in the request. Return JSON only.
+
+The request may also contain "continuation": what earlier research on this question
+established. It gives each criterion's state, what is established and its gaps,
+pending work, and "discovery" (the source scope, every earlier search with its
+outcome, and sites with their outcomes). When it is present:
+- plan only for the gaps and the criteria least covered; do not re-search what is
+  established;
+- do not repeat or reword an earlier search, and avoid approaches whose outcomes
+  show nothing new, refusals, failures or unreadable pages; do not plan for an
+  intent marked cooling or exhausted, nor for an original listed as unreachable;
+- when discovery says "open_web" is true, any public site not denied can be
+  retained: find unknown opportunities, publishers, organisations and mechanisms
+  with broad unrestricted searches that name what the gap needs, and use a site:
+  or named search only for a specific known source.
+- "parent_findings", when present, is what a parent investigation established
+  for the criteria this follow-up builds on ("for" names the follow-up criterion).
+  It is background, not evidence: plan for what the follow-up criteria need beyond
+  it, and do not re-search what it already establishes.

@@ -1,0 +1,60 @@
+# Isolated validation of the research-quality corrections (collective verification, assessment selection,
+# report consolidation, source titles). Exact M3 source versions copied in; no claims, verdicts or reports. Same question,
+# criteria, permissions, model profiles and limits as M3 attempt 5; retained-only (no search or fetch); max_usd is this run's ceiling.
+project_id: 84227b9d-600d-4b16-9b50-038e76a2f035
+question: What official data sources provide historical wheat and maize yields and drought indicators
+  in Hungary, and at what geographical and historical levels can these datasets be meaningfully compared?
+criteria:
+- id: c1
+  text: Identify official original statistical products providing historical wheat and maize production
+    and yields in Hungary. Establish publisher, product/table identifier or original link, crop/measure
+    definitions, units, geographical levels, actual first/latest covered periods and continuity, frequency,
+    access and update practices. Distinguish production, harvested area and yield; do not infer unseen
+    series or require downloading every historical observation.
+- id: c2
+  text: Identify official original datasets providing historical drought indicators and relevant environmental
+    measurements applicable to Hungary. Establish publisher/product identity, what each indicator or measurement
+    means, units or index scale, spatial support, historical coverage, frequency/reference period, access
+    and update practices. Distinguish observations, derived indices and modelled products; record inaccessible
+    data honestly.
+- id: c3
+  text: Establish material definitions, units, geographical granularity, historical coverage, frequency,
+    access methods, revision/update practices and methodological qualifications for the identified crop
+    and environmental products from their original tables or metadata. State which details are established
+    and which remain unestablished; a link to an unread dataset is only an access lead.
+- id: c4
+  text: Determine the evidenced overlapping geographical and temporal coverage at which the identified
+    crop and drought/environmental datasets can meaningfully be compared. Identify compatible units of
+    analysis, aggregation/reference periods and any required crosswalk or harmonisation. Qualify proposed
+    alignment when originals do not establish it. Do not calculate correlations, join unseen data or infer
+    causal relationships.
+- id: c5
+  text: Identify material differences in definitions, crop/area denominators, spatial resolution/support,
+    temporal reference periods, frequency, methodology, revisions and source vintages that affect comparability.
+    Distinguish directly established comparability from supported qualified inference and unresolved alignment.
+    Do not assume that similarly named measures or shared publisher coverage are equivalent.
+- id: c6
+  text: Identify genuine material data gaps and limitations relevant to the original question, distinguishing
+    unavailable, inaccessible, withheld, unprocessed and not-yet-established information. Preserve contrary
+    evidence and source-specific qualifications; do not claim global absence from an unsuccessful search
+    or demand an exhaustive inventory of every product.
+required_languages:
+- hu
+- en
+jurisdiction: Hungary
+mode: retained_only
+sources:
+  use_acquisition_permissions: true
+  permissions_file: projects/m3-clean-acceptance/inputs/project.yaml
+  permitted_hosts: []
+  denied_hosts: []
+known_urls: []
+limits:
+  max_usd: 0.5
+  max_active_seconds: 1800
+models:
+  planner: luna_low
+  extractor: luna_low
+  assessor: luna_low
+  verifier: terra_medium
+  writer: terra_medium

@@ -18,6 +18,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from sqlalchemy import func, select
+from sqlalchemy.orm import aliased
 
 from research_engine.db.models import (
     AcquisitionDocument,
@@ -28,9 +29,9 @@ from research_engine.db.models import (
     Source,
     SourceDocument,
     SourcePassage,
-    UsageRecord,
 )
 from research_engine.db.session import Database
+from research_engine.pipeline import outcomes
 from research_engine.pipeline.brief import Brief
 from research_engine.pipeline.corpus import criterion_key, digest
 from research_engine.pipeline.outcome import CriterionState, CriterionStatus
@@ -63,7 +64,6 @@ class RunCounts:
     languages: frozenset[str]
 
 
-DISCOVERY_SEARCHES = 40  # most recent searches shown to the assessor
 DISCOVERY_HOSTS = 15
 
 
@@ -76,8 +76,29 @@ class Knowledge:
         self.db = db
 
     async def evidence(self, brief: Brief) -> list[EvidenceItem]:
-        """Verified, admissible evidence for the brief's criteria, oldest first."""
+        """Verified, admissible evidence for the brief's criteria, oldest first.
+
+        - A link verified only as part of an evidence set is admissible while every
+          link its set needed is admissible too.
+        - The title is the one read from the cited version itself; else the latest
+          title read from another admissible version of the same source; else the
+          source's search-result title. Each item keeps its own document version.
+        """
         ids_by_key = {criterion_key(c): c.criterion_id for c in brief.criteria}
+        other = aliased(AcquisitionDocument)
+        read_title = other.provenance["document_metadata"]["title"].astext
+        source_title = (
+            select(read_title)
+            .where(
+                other.source_id == Source.id,
+                read_title.is_not(None),
+                ~other.provenance.has_key("quarantined"),
+            )
+            .order_by(other.created_at.desc(), other.id)
+            .limit(1)
+            .correlate(Source)
+            .scalar_subquery()
+        )
         async with self.db.transaction() as session:
             rows = (
                 await session.execute(
@@ -88,9 +109,15 @@ class Knowledge:
                         Claim.provenance,
                         AcquisitionDocument.id,
                         Source.canonical_url,
-                        Source.title,
+                        func.coalesce(
+                            AcquisitionDocument.provenance["document_metadata"]["title"].astext,
+                            source_title,
+                            Source.title,
+                        ),
                         Claim.time_period,
                         Claim.units,
+                        Evidence.provenance["verdict"]["support_basis"].astext,
+                        Evidence.provenance["verdict"]["evidence_set"]["needed"],
                     )
                     .join(Claim, Claim.id == Evidence.claim_id)
                     .join(SourcePassage, SourcePassage.id == Evidence.passage_id)
@@ -107,8 +134,13 @@ class Knowledge:
                     .order_by(Evidence.created_at, Evidence.id)
                 )
             ).all()
+        admissible = {str(row[0]) for row in rows}
         items = []
-        for evidence_id, claim, stance, provenance, document_id, url, title, period, units in rows:
+        for row in rows:
+            evidence_id, claim, stance, provenance, document_id, url, title, period, units = row[:9]
+            basis, needed = row[9], row[10]
+            if basis == "collective" and not set(needed or ()) <= admissible:
+                continue  # its set lost a needed link (for example to quarantine)
             keys = provenance.get("criterion_keys", [])
             criteria = tuple(ids_by_key[k] for k in keys if k in ids_by_key)
             if criteria:
@@ -143,6 +175,29 @@ class Knowledge:
                     },
                 )
             )
+
+    async def latest_states(
+        self, project_id: uuid.UUID, keys: frozenset[str]
+    ) -> dict[str, CriterionState]:
+        """The newest saved state of each criterion key, from any run of the project
+        (a follow-up's parent criteria)."""
+        async with self.db.transaction() as session:
+            rows = (
+                await session.scalars(
+                    select(AuditEvent.details)
+                    .where(
+                        AuditEvent.project_id == project_id,
+                        AuditEvent.event == "round_assessed",
+                    )
+                    .order_by(AuditEvent.created_at.desc())
+                )
+            ).all()
+        found: dict[str, CriterionState] = {}
+        for row in rows:
+            for key in keys - found.keys():
+                if key in row["criteria"]:
+                    found[key] = _state_from_json(key, row["criteria"][key])
+        return found
 
     async def latest_assessment(self, brief: Brief) -> Assessment | None:
         """The newest saved assessment of the brief's criteria, from any run of the project.
@@ -256,34 +311,17 @@ class Knowledge:
             )
             return list(dict.fromkeys((q, lang) for q, lang in rows if q))
 
-    async def discovery(self, brief: Brief) -> dict[str, Any]:
-        """What discovery has done so far, for the assessor to adapt the search strategy.
+    async def discovery(self, brief: Brief, run_id: uuid.UUID | None = None) -> dict[str, Any]:
+        """What discovery has done so far, for the assessor and the continuation planner
+        to adapt the search strategy (``pipeline.outcomes``): source scope, every search
+        with its outcome, sites with their outcomes and any cooling in ``run_id``.
         Outcomes only: none of it is evidence."""
         project = brief.project_id
         async with self.db.transaction() as session:
-            searches = (
-                await session.execute(
-                    select(
-                        AgentExecution.output["query"].astext,
-                        AgentExecution.output["language"].astext,
-                        UsageRecord.details["hits"].astext,
-                    )
-                    .join(UsageRecord, UsageRecord.operation_key == AgentExecution.operation_key)
-                    .where(
-                        AgentExecution.project_id == project,
-                        AgentExecution.agent == "search",
-                        AgentExecution.status == "completed",
-                    )
-                    .order_by(AgentExecution.created_at)
-                )
-            ).all()
             denied = await session.scalars(
                 select(AuditEvent.details["url"].astext).where(
                     AuditEvent.project_id == project, AuditEvent.event == "source_denied"
                 )
-            )
-            documents = await session.scalar(
-                select(func.count()).where(AcquisitionDocument.project_id == project)
             )
             unreadable = await session.scalar(
                 select(func.count()).where(
@@ -295,19 +333,9 @@ class Knowledge:
         for url in denied:
             host = urlsplit(url or "").hostname or ""
             hosts[host] = hosts.get(host, 0) + 1
-        policy = brief.source_policy
-        return {
-            "searches": [
-                {"query": q, "language": lang, "results": int(h or 0)}
-                for q, lang, h in searches[-DISCOVERY_SEARCHES:]
-            ],
-            "documents_retained": documents or 0,
-            "passages_not_extracted": unreadable or 0,
-            "denied_hosts": dict(sorted(hosts.items(), key=lambda i: -i[1])[:DISCOVERY_HOSTS]),
-            "permitted_publishers": sorted(
-                {r.domain for r in policy.rules} | set(policy.permitted_hosts)
-            ),
-        }
+        top = dict(sorted(hosts.items(), key=lambda i: -i[1])[:DISCOVERY_HOSTS])
+        history = await outcomes.load(self.db, project)
+        return outcomes.summary(history, brief, run_id, top, unreadable or 0)
 
     async def languages_searched(self, project_id: uuid.UUID) -> set[str]:
         return {language for _, language in await self.searched(project_id)}
@@ -337,6 +365,8 @@ def _state_json(state: CriterionState) -> dict[str, Any]:
         "evidence_ids": [str(i) for i in state.evidence_ids],
         "gaps": list(state.gaps),
         "stale": state.stale,
+        "search_value": state.search_value,
+        "search_value_reason": state.search_value_reason,
     }
 
 
@@ -348,4 +378,6 @@ def _state_from_json(criterion_id: str, value: dict[str, Any]) -> CriterionState
         evidence_ids=tuple(uuid.UUID(i) for i in value["evidence_ids"]),
         gaps=tuple(value["gaps"]),
         stale=value["stale"],
+        search_value=value.get("search_value", "high"),
+        search_value_reason=value.get("search_value_reason", ""),
     )

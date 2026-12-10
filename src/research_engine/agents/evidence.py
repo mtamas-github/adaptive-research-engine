@@ -37,6 +37,8 @@ class ClaimChoice(StrictModel):
     units: str | None
     denominator: str | None
     references: list[ReferenceChoice] = Field(max_length=30)
+    # Context labels (C1, ...) the claim relies on besides its cited passages.
+    context_refs: list[str] = Field(default_factory=list, max_length=20)
 
 
 class PassageOutcome(StrictModel):
@@ -47,11 +49,20 @@ class PassageOutcome(StrictModel):
     rationale: str
 
 
+class ReusedClaim(StrictModel):
+    """A claim already verified from these passages (label K1, ...) that is material
+    to the listed criteria: reused as it is, without writing or verifying it again."""
+
+    ref: str = Field(min_length=2, max_length=8)
+    requirement_ids: list[str] = Field(min_length=1, max_length=20)
+
+
 class ExtractionChoices(StrictModel):
     claims: list[ClaimChoice] = Field(max_length=100)
     passages: list[PassageOutcome] = Field(max_length=200)
     overflow: bool
     unresolved_questions: list[str] = Field(max_length=100)
+    reused_claims: list[ReusedClaim] = Field(default_factory=list, max_length=100)
 
 
 class EvidenceVerdict(StrictModel):
@@ -63,10 +74,34 @@ class EvidenceVerdict(StrictModel):
     rationale: str
     evidence_id: str
     applicable_jurisdictions: list[str] = Field(max_length=30)
+    # Context labels (C1, ...) of this link that the verdict relied on.
+    context_refs: list[str] = Field(default_factory=list, max_length=20)
+    # How this passage bears on the claim: it establishes the whole claim alone
+    # (independent), it establishes it only together with the other passages of its
+    # evidence set (collective), it establishes part of it (partial), it contradicts
+    # it, or it does not bear on it (insufficient). None in verdicts made before
+    # evidence sets existed.
+    support: (
+        Literal["independent", "collective", "partial", "contradicts", "insufficient"] | None
+    ) = None
+
+
+class SetVerdict(StrictModel):
+    """Whether the passages of one evidence set (S1, ...) together establish its claim."""
+
+    set_id: str
+    supported: bool
+    jurisdiction_matches: bool
+    scope_matches: bool
+    time_matches: bool
+    # The links of the set whose passages are needed for the claim.
+    evidence_ids: list[str] = Field(max_length=10)
+    rationale: str
 
 
 class VerificationChoices(StrictModel):
     verdicts: list[EvidenceVerdict] = Field(max_length=30)
+    sets: list[SetVerdict] = Field(default_factory=list, max_length=30)
 
 
 def pack_references(role: str, context: dict[str, Any]) -> tuple[dict[str, Any], dict[str, str]]:
