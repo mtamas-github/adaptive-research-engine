@@ -566,11 +566,13 @@ class Corpus:
                     .order_by(Claim.created_at, Claim.id)
                 )
             ).all()
-        seen: dict[uuid.UUID, ReusableClaim] = {}
+            roots, served = await _served_roots(session, brief.project_id, keys)
+        seen: dict[str, ReusableClaim] = {}
         for claim, passage_id in rows:
-            if set(claim.provenance.get("criterion_keys", ())) & keys or claim.id in seen:
-                continue
-            seen[claim.id] = ReusableClaim(
+            root = roots[str(claim.id)]
+            if root in served or root in seen:
+                continue  # the same fact already serves these criteria, or is offered
+            seen[root] = ReusableClaim(
                 claim.id, passage_id, claim.text, claim.time_period, claim.units
             )
         return list(seen.values())
@@ -597,26 +599,16 @@ class Corpus:
                     .order_by(Claim.created_at, Claim.id)
                 )
             ).all()
-            copied_for = {
-                c.provenance["reused_from"]
-                for c in await session.scalars(
-                    select(Claim).where(
-                        Claim.project_id == brief.project_id,
-                        Claim.provenance.has_key("reused_from"),
-                    )
-                )
-                if set(c.provenance.get("criterion_keys", ())) & keys
-            }
+            roots, served = await _served_roots(session, brief.project_id, keys)
         passages: dict[uuid.UUID, PassageRow] = {}
-        claims: dict[uuid.UUID, ReusableClaim] = {}
+        claims: dict[str, ReusableClaim] = {}
         for claim, passage in rows:
             serves = set(claim.provenance.get("criterion_keys", ()))
-            if not serves & brief.parent_keys or serves & keys or claim.id in claims:
-                continue
-            if str(claim.id) in copied_for or not keys <= set(
-                passage.provenance.get("extracted_for", [])
-            ):
-                continue  # already copied; or not yet processed: ordinary extraction offers it
+            root = roots[str(claim.id)]
+            if not serves & brief.parent_keys or root in served or root in claims:
+                continue  # the same fact already serves this criterion, or is offered
+            if not keys <= set(passage.provenance.get("extracted_for", [])):
+                continue  # not yet processed: ordinary extraction offers it
             offered = passage.provenance.get("reuse_offered", {})
             if all(str(claim.id) in offered.get(k, []) for k in keys):
                 continue
@@ -630,7 +622,7 @@ class Corpus:
                 passage.locator,
                 text,
             )
-            claims[claim.id] = ReusableClaim(
+            claims[root] = ReusableClaim(
                 claim.id, passage.id, claim.text, claim.time_period, claim.units
             )
         return list(passages.values()), list(claims.values())
@@ -888,3 +880,29 @@ def _reading(read: SourceText | None, search_title: str, own_title: str | None) 
 def _keys(brief: Brief, criterion_ids: tuple[str, ...]) -> list[str]:
     by_id = {c.criterion_id: c for c in brief.criteria}
     return [criterion_key(by_id[i]) for i in criterion_ids]
+
+
+async def _served_roots(
+    session: AsyncSession, project_id: uuid.UUID, keys: set[str]
+) -> tuple[dict[str, str], set[str]]:
+    """Each claim's original (following ``reused_from`` copies back to the claim first
+    written from a passage), and the originals already serving any of ``keys``. A
+    reused copy is the same fact as its original, so it is never offered back to a
+    criterion its original (or another copy of it) already serves."""
+    rows = (
+        await session.execute(
+            select(Claim.id, Claim.provenance).where(Claim.project_id == project_id)
+        )
+    ).all()
+    parent = {str(i): p.get("reused_from") for i, p in rows}
+
+    def root(claim_id: str) -> str:
+        seen: set[str] = set()
+        while (up := parent.get(claim_id)) and claim_id not in seen:
+            seen.add(claim_id)
+            claim_id = up
+        return claim_id
+
+    roots = {str(i): root(str(i)) for i, _ in rows}
+    served = {roots[str(i)] for i, p in rows if set(p.get("criterion_keys", ())) & keys}
+    return roots, served

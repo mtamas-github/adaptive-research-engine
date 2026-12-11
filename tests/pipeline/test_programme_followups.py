@@ -27,6 +27,7 @@ from test_programme import (
 
 from research_engine.agents.evidence import ExtractionChoices
 from research_engine.db.models import Claim, Evidence, SourcePassage
+from research_engine.pipeline.corpus import criterion_key
 from research_engine.pipeline.knowledge import Knowledge, signature
 from research_engine.pipeline.loop import run
 
@@ -192,3 +193,39 @@ async def test_coverage_is_marked_stale_when_the_final_assessment_does_not_fit(h
     roles = [role for role, _ in scripted.calls]
     assert roles[-1] == "writer" and roles.count("assessor") == 1  # the programme's first only
     assert outcome.spend_usd <= b.limits.max_usd
+
+
+# --------------------------------------------------------------------------- duplicates
+
+
+async def roots_serving(harness, key: str) -> list[str]:
+    """The original claim behind each claim serving ``key`` (following reuse)."""
+    async with harness.database.transaction() as session:
+        claims = list(await session.scalars(select(Claim)))
+    parent = {str(c.id): c.provenance.get("reused_from") for c in claims}
+
+    def root(claim_id: str) -> str:
+        while parent.get(claim_id):
+            claim_id = parent[claim_id]
+        return claim_id
+
+    return [root(str(c.id)) for c in claims if key in c.provenance.get("criterion_keys", ())]
+
+
+@INTEGRATION
+async def test_a_child_copy_of_a_programme_claim_is_not_copied_back(harness):
+    """The child reuses the programme's own verified claim; reintegration must not copy
+    that copy back into the criterion the original already serves."""
+    b = brief(harness, CHILD_K)
+    # The child's search reaches the programme's page and reuses its "$40" claim.
+    await run(b, harness.deps(model(extractor=reusing_extractor(reuse="$40")), shared_web()))
+    c1 = await roots_serving(harness, criterion_key(b.criteria[0]))
+    async with harness.database.transaction() as session:
+        child_copies = await session.scalar(
+            select(func.count()).where(
+                Claim.provenance.has_key("reused_from"), Claim.text.like("%$40%")
+            )
+        )
+    assert child_copies  # the scenario: the child did reuse the programme's claim
+    assert c1
+    assert len(c1) == len(set(c1)), "a programme criterion holds two copies of one fact"
