@@ -63,7 +63,6 @@ class RunState:
     round: int
     active_seconds: float
     totals: Totals
-    carried_queries: tuple[dict[str, Any], ...] = ()
     # The run's start date: what "current" and "historical" are judged against.
     reference_date: date | None = None
     # Saved when research ends, before the writer runs: {stop, rounds, review_reason}.
@@ -209,7 +208,6 @@ class Repository:
                 round=run.wave,
                 active_seconds=run.active_seconds or 0.0,
                 totals=await self._totals(session, self._state(run)),
-                carried_queries=tuple(run.settings.get("carried_queries", ())),
                 research=run.settings.get("research"),
                 outcome=(
                     None
@@ -275,7 +273,6 @@ class Repository:
                     "fingerprint": brief.fingerprint(),
                     "round": 0,
                     "active_seconds": 0.0,
-                    "carried_queries": [],
                     "started_at": datetime.now(UTC).isoformat(),
                 }
                 task.provenance = {**task.provenance, INVESTIGATION: saved}
@@ -287,7 +284,6 @@ class Repository:
                 round=saved["round"],
                 active_seconds=saved["active_seconds"],
                 totals=Totals(),
-                carried_queries=tuple(saved["carried_queries"]),
                 reference_date=datetime.fromisoformat(saved["started_at"]).date(),
                 research=saved.get("research"),
                 outcome=saved.get("outcome"),
@@ -306,17 +302,26 @@ class Repository:
             raise ConfigError(f"Investigation {run.investigation} is no longer on its task")
         task.provenance = {**task.provenance, INVESTIGATION: {**record, **values}}
 
-    async def previous_carried(self, run: RunState) -> list[dict[str, Any]]:
-        """Searches the project's latest earlier run proposed but never sent: its
-        assessment's last proposals, carried into a continuation run. A programme
-        takes them from its own previous execution; a child takes none."""
+    async def saved_plan(self, run: RunState) -> dict[str, Any] | None:
+        """The plan saved with this run's last completed round."""
+        async with self.db.transaction() as session:
+            if run.investigation:
+                task = await session.get(ResearchTask, run.task_id)
+                record = (task.provenance if task else {}).get(INVESTIGATION) or {}
+                return record.get("plan")
+            row = await session.get(ResearchRun, run.run_id)
+            return (row.settings or {}).get("plan") if row else None
+
+    async def previous_plan(self, run: RunState) -> dict[str, Any]:
+        """The research plan of the project's latest earlier run, continued by a new
+        run (an earlier run without one gives its unsent ``carried_queries``). A
+        child investigation's run continues its own investigation's previous run;
+        a strategic task's investigation starts afresh."""
         if run.investigation:
-            return []
+            return {}
         async with self.db.transaction() as session:
             this = await session.get(ResearchRun, run.run_id)
             settings = (this.settings if this else None) or {}
-            if settings.get("programme_run"):
-                return []
             query = (
                 select(ResearchRun)
                 .where(ResearchRun.project_id == run.project_id, ResearchRun.id != run.run_id)
@@ -329,7 +334,10 @@ class Repository:
                     == settings["investigation_task"]
                 )
             row = await session.scalar(query)
-            return list((row.settings or {}).get("carried_queries") or []) if row else []
+            saved = (row.settings or {}) if row else {}
+            if saved.get("plan") is not None:
+                return dict(saved["plan"])
+            return {"queries": list(saved.get("carried_queries") or [])}
 
     def _new_run(self, brief: Brief, run_id: uuid.UUID) -> ResearchRun:
         from research_engine.pipeline.corpus import criterion_key  # corpus imports this module
@@ -342,7 +350,6 @@ class Repository:
             config_hash=brief.fingerprint(),
             settings={
                 "question": brief.question,
-                "carried_queries": [],
                 # Stable criterion identities, so a later follow-up can name these.
                 "criteria": {c.criterion_id: criterion_key(c) for c in brief.criteria},
                 **({"parent_run": str(brief.parent.run_id)} if brief.parent is not None else {}),
@@ -469,16 +476,26 @@ class Repository:
             )
 
     async def save_round(
-        self, run: RunState, round_no: int, carried: list[dict[str, Any]], active_seconds: float
+        self, run: RunState, round_no: int, plan: dict[str, Any], active_seconds: float
     ) -> None:
         async with self.db.transaction() as session:
             if run.investigation:
                 values = {"round": round_no, "active_seconds": active_seconds}
-                await self._save(session, run, {**values, "carried_queries": carried})
+                await self._save(session, run, {**values, "plan": plan})
                 return
             row = await self._run(session, run)
             row.wave, row.active_seconds = round_no, active_seconds
-            row.settings = {**row.settings, "carried_queries": carried}
+            row.settings = {**row.settings, "plan": plan}
+
+    async def save_plan(self, run: RunState, plan: dict[str, Any]) -> None:
+        """The plan as it stands inside a round (after planning, after discovery), so
+        a resumed round neither plans again nor repeats work already done."""
+        async with self.db.transaction() as session:
+            if run.investigation:
+                await self._save(session, run, {"plan": plan})
+                return
+            row = await self._run(session, run)
+            row.settings = {**row.settings, "plan": plan}
 
     async def save_research(
         self, run: RunState, research: dict[str, Any], active_seconds: float

@@ -14,7 +14,7 @@ import pytest
 from pipeline_harness import PHASE_3
 from pydantic import BaseModel
 from sqlalchemy import select
-from test_programme import CHILD_K, assessor, brief, model, tasks, web
+from test_programme import CHILD_K, brief, model, planner, tasks, web
 
 from research_engine.db.models import ResearchRun, ResearchTask
 from research_engine.pipeline import investigations
@@ -24,10 +24,9 @@ from research_engine.pipeline.loop import run
 from research_engine.pipeline.outcome import CriterionState, CriterionStatus, StopReason
 from research_engine.pipeline.programme import Child, check
 from research_engine.pipeline.schemas import (
-    ProgrammeAssessment,
     ProposedCriterion,
     ProposedInvestigation,
-    RoundAssessment,
+    ResearchPlan,
 )
 
 INTEGRATION = PHASE_3[0]
@@ -156,20 +155,31 @@ class SimpleProject:
 # --------------------------------------------------------------------------- lifecycle
 
 
-def proposing(*items: ProposedInvestigation, partial: tuple[str, ...] = ("c1",)):
-    """The programme's assessor, proposing ``items`` in its first call only."""
-    inner = assessor(partial)
+def proposing(*items: ProposedInvestigation):
+    """The programme's planner, also proposing ``items`` in its first planning only,
+    each serving the gaps of the criteria it contributes to."""
 
     def handler(request: dict[str, Any]) -> BaseModel:
         handler.requests.append(request)  # type: ignore[attr-defined]
-        value = inner(request)
-        assert isinstance(value, RoundAssessment)
+        value = planner(request)
+        assert isinstance(value, ResearchPlan)
         if not {"c1", "c2"} & {c["id"] for c in request["criteria"]}:
-            return value  # a child's assessor: the plain schema
-        first = len(handler.requests) == 1
-        return ProgrammeAssessment(
-            criteria=value.criteria, investigations=list(items) if first else []
-        )
+            return value  # a child's planner
+        programme = [r for r in handler.requests if "c1" in [c["id"] for c in r["criteria"]]]
+        if len(programme) > 1:
+            return value
+        refs = {g["criterion_id"]: g["ref"] for g in request["gaps"]}
+        proposals = [
+            item.model_copy(
+                update={
+                    "gap_refs": [
+                        refs[c] for k in item.criteria for c in k.contributes_to if c in refs
+                    ]
+                }
+            )
+            for item in items
+        ]
+        return value.model_copy(update={"investigations": proposals})
 
     handler.requests = []  # type: ignore[attr-defined]
     return handler
@@ -192,10 +202,11 @@ async def test_proposals_stop_the_programme_until_a_person_decides(harness, tmp_
     duplicate = proposal()  # the same objective twice in one reply
     assess = proposing(first, second, duplicate)
     b = propose_brief(harness)
-    deps = replace(harness.deps(model(assessor=assess), web()), artifact_dir=tmp_path)
+    deps = replace(harness.deps(model(planner=assess), web()), artifact_dir=tmp_path)
     outcome = await run(b, deps)
 
-    assert outcome.stop is StopReason.CHILDREN_PROPOSED and outcome.rounds == 1
+    # Nothing else is researchable: the c1 gap waits for the proposals' decision.
+    assert outcome.stop is StopReason.AWAITING_APPROVAL and outcome.rounds == 1
     assert outcome.blocked_reason == "proposal"
     top, kids = await tasks(harness, b)
     kids.sort(key=lambda k: k.text != first.question)  # same transaction: order by question
@@ -216,7 +227,7 @@ async def test_proposals_stop_the_programme_until_a_person_decides(harness, tmp_
 
     # The programme waits for a person.
     with pytest.raises(ConfigError, match="proposal"):
-        await run(b, harness.deps(model(assessor=proposing()), web()))
+        await run(b, harness.deps(model(planner=proposing()), web()))
 
     async with harness.database.transaction() as session:
         await investigations.approve(session, kids[0].id, "0.3")
@@ -230,7 +241,7 @@ async def test_proposals_stop_the_programme_until_a_person_decides(harness, tmp_
 
     # The next execution runs only the approved child; refusals are shown again.
     nxt = proposing()
-    again = await run(b, replace(harness.deps(model(assessor=nxt), web()), artifact_dir=tmp_path))
+    again = await run(b, replace(harness.deps(model(planner=nxt), web()), artifact_dir=tmp_path))
     async with harness.database.transaction() as session:
         ran = list(
             await session.scalars(
@@ -256,22 +267,26 @@ async def test_the_proposal_limit_holds_per_execution(harness):
         for topic in ("creators", "forums", "newsletters")
     ]
     b = propose_brief(harness, limit=1)
-    await run(b, harness.deps(model(assessor=proposing(*many)), web()))
+    await run(b, harness.deps(model(planner=proposing(*many)), web()))
     top, kids = await tasks(harness, b)
     assert len(kids) == 1
     assert sum("limit" in r["reason"] for r in top.provenance["rejected_proposals"]) == 2
 
 
 @INTEGRATION
-async def test_programmes_without_propose_mode_send_the_plain_assessment(harness):
+async def test_programmes_without_propose_mode_never_offer_proposals(harness):
     scripted = model()
     await run(brief(harness, CHILD_K), harness.deps(scripted, web()))
     programme_requests = [
         r
         for role, r in scripted.calls
-        if role == "assessor" and "c1" in [c["id"] for c in r["criteria"]]
+        if role == "planner" and "c1" in [c["id"] for c in r["criteria"]]
     ]
     assert programme_requests and all("rejected_proposals" not in r for r in programme_requests)
+    assert all(
+        "propose_investigations" not in r["execution"]["available_actions"]
+        for r in programme_requests
+    )
 
 
 @INTEGRATION

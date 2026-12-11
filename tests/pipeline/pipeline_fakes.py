@@ -26,9 +26,10 @@ from research_engine.pipeline.errors import ProviderError
 from research_engine.pipeline.schemas import (
     CriterionAssessment,
     ExtractionChoices,
+    GapReport,
     PlannedQuery,
-    QueryPlan,
     ResearchNarrative,
+    ResearchPlan,
     RoundAssessment,
     VerificationChoices,
 )
@@ -171,18 +172,48 @@ def _labels(request: Request, kind: str) -> list[str]:
     return [label for label, k in request.get("refs", {}).items() if k == kind]
 
 
+def plan_gaps(request: Request) -> list[str]:
+    """The gap labels the planner must address now."""
+    return [g["ref"] for g in request.get("gaps", []) if g.get("plan_now")]
+
+
 def plan_nothing() -> Handler:
     """The R09 behaviour: the model declines to propose any query."""
-    return lambda request: QueryPlan(queries=[])
+    return lambda request: ResearchPlan()
 
 
 def plan_queries(*queries: tuple[str, str]) -> Handler:
-    """Fixed queries as (text, language), each covering every criterion."""
+    """Fixed queries as (text, language), each covering every criterion researched
+    here and every gap to plan now."""
 
     def handler(request: Request) -> BaseModel:
-        ids = _criteria(request)
-        return QueryPlan(
-            queries=[PlannedQuery(text=t, language=lang, criterion_ids=ids) for t, lang in queries]
+        ids = request.get("researched_here") or _criteria(request)
+        refs = plan_gaps(request) or [g["ref"] for g in request.get("gaps", [])]
+        return ResearchPlan(
+            queries=[
+                PlannedQuery(text=t, language=lang, criterion_ids=ids, gap_refs=refs)
+                for t, lang in queries
+            ]
+        )
+
+    return handler
+
+
+def plan_or_dispose(*queries: tuple[str, str]) -> Handler:
+    """The queries on the first planning; afterwards every gap is disposed of as
+    having no further approach (a planner that knows nothing more to try)."""
+    first = plan_queries(*queries)
+    seen: list[int] = []
+
+    def handler(request: Request) -> BaseModel:
+        seen.append(1)
+        if len(seen) == 1:
+            return first(request)
+        return ResearchPlan(
+            dispositions=[
+                {"gap_ref": ref, "kind": "no_further_approach", "reason": "Fixture"}
+                for ref in plan_gaps(request)
+            ]
         )
 
     return handler
@@ -257,14 +288,12 @@ def verify_all(supported: bool = True) -> Handler:
     return handler
 
 
-def assess_from_evidence(
-    next_queries: Iterable[tuple[str, str]] = (), omit: Iterable[str] = ()
-) -> Handler:
-    """Answered where supporting evidence exists for the criterion, else unanswered.
+def assess_from_evidence(omit: Iterable[str] = ()) -> Handler:
+    """Answered where supporting evidence exists for the criterion, else unanswered
+    with one gap that continues the criterion's first open gap.
 
     ``omit`` leaves those criteria out of every response (a model ignoring them).
     """
-    planned = list(next_queries)
     omitted = set(omit)
 
     def handler(request: Request) -> BaseModel:
@@ -283,18 +312,35 @@ def assess_from_evidence(
                     state="answered" if refs else "unanswered",
                     answer="Supported by fixture evidence" if refs else "No evidence yet",
                     evidence_refs=refs,
-                    gaps=[] if refs else ["No supporting evidence"],
-                    next_queries=[]
+                    gaps=[]
                     if refs
                     else [
-                        PlannedQuery(text=t, language=lang, criterion_ids=[criterion_id])
-                        for t, lang in planned
+                        GapReport(
+                            text="No supporting evidence", continues=open_gap(request, criterion_id)
+                        )
                     ],
                 )
             )
         return RoundAssessment(criteria=rows)
 
     return handler
+
+
+def gap_refs(request: Request, criterion_id: str, now: bool = True) -> list[str]:
+    """A planner request's gap labels for one criterion (only those to plan now)."""
+    return [
+        g["ref"]
+        for g in request.get("gaps", [])
+        if g["criterion_id"] == criterion_id and (g.get("plan_now") or not now)
+    ]
+
+
+def open_gap(request: Request, criterion_id: str) -> str | None:
+    """An assessor request's first open gap label for one criterion."""
+    for criterion in request.get("criteria", []):
+        if criterion["id"] == criterion_id and criterion.get("open_gaps"):
+            return str(criterion["open_gaps"][0]["ref"])
+    return None
 
 
 def write_per_evidence(classification: str = "verified_fact", invalid: int = 0) -> Handler:

@@ -4,7 +4,7 @@ Discovery records (``document_links``) never change. Execution state
 (``link_states``) is keyed by the frozen source policy, so an offer, selection,
 denial or failure under one policy never suppresses a link under another.
 
-- Offer: in full mode the assessor is offered up to ``OFFER_COUNT`` unread links,
+- Offer: in full mode the planner is offered up to ``OFFER_COUNT`` unread links,
   chosen in code. A link is left out when its URL is already retained, already
   selected, fetched or denied under this policy, deeper than ``max_link_depth``, in
   a format the engine cannot read, or not permitted by the policy. Order: documents
@@ -18,14 +18,14 @@ denial or failure under one policy never suppresses a link under another.
 - A directory listing's own column-sorting controls (a link back to the listing's
   path whose query only sets the sort column and order, ``?C=N;O=D``) are not
   offered. Other query URLs, including pagination of the same path, are.
-- Selection: the assessor picks at most ``SELECT_LIMIT`` per dispatch, in the same
-  call that proposes searches. A selected link stays actionable work until it is
+- Selection: the planner picks links in the same call that plans searches, each
+  for the research plan's gaps it serves (``pipeline.plan``). A selected link stays actionable work until it is
   fetched, denied, or has failed permanently or ``MAX_ATTEMPTS`` times.
 - Priority: each selection records ``[assessment, rank]`` in the state's provenance,
-  where ``assessment`` counts the assessments that chose links and ``rank`` is the
-  assessor's own order. Queued links are offered again first, marked ``queued``;
-  choosing one again moves it to the newest assessment's order. Pending links are
-  fetched newest assessment first, then in the assessor's order; never by URL.
+  where ``assessment`` counts the plannings that chose links and ``rank`` is the
+  planner's own order. Queued links are offered again first, marked ``queued``;
+  choosing one again moves it to the newest planning's order. Pending links are
+  fetched newest planning first, then in the planner's order; never by URL.
 - Following: selected links are fetched through ``retain``, with every existing
   permission check and ceiling. Recoverable failures are retried in later rounds.
   A queued link whose URL was retained through another path (search, a known URL)
@@ -57,7 +57,6 @@ from research_engine.pipeline.stage import Stage
 
 OFFER_COUNT = 40
 OFFER_TEXT = 300
-SELECT_LIMIT = 6
 MAX_ATTEMPTS = 3
 DONE = frozenset({"selected", "fetched", "denied", "failed"})
 
@@ -73,6 +72,7 @@ class Offer:
     depth: int
     referrers: int
     queued: bool = False
+    fresh: bool = False  # never offered before under this policy
 
     def wire(self, ref: str) -> dict[str, Any]:
         value: dict[str, Any] = {
@@ -133,7 +133,7 @@ async def _states(
 
 
 def priority(state: LinkState) -> tuple[int, int, datetime, str]:
-    """Fetch order: newest choosing assessment first, then the assessor's own order.
+    """Fetch order: newest choosing planning first, then the planner's own order.
     States from before priorities were recorded keep their selection order."""
     seq, rank = (state.provenance or {}).get("priority", (0, 0))
     return (-int(seq), int(rank), state.created_at, str(state.id))
@@ -185,7 +185,7 @@ def interleave(links: list[DocumentLink]) -> list[DocumentLink]:
 
 
 async def offers(stage: Stage, count: int = OFFER_COUNT) -> list[Offer]:
-    """The unread links to offer the assessor this round (see the module notes)."""
+    """The unread links to offer the planner (see the module notes)."""
     brief = stage.brief
     if brief.mode is not Mode.FULL:
         return []
@@ -257,6 +257,7 @@ async def offers(stage: Stage, count: int = OFFER_COUNT) -> list[Offer]:
             depth=min(r.link.depth for r in records[row.link.url]),
             referrers=len(referrers[row.link.url]),
             queued=row.link.url in waiting,
+            fresh=row.link.url not in states,
         )
         for row in shown
     ]
@@ -265,7 +266,7 @@ async def offers(stage: Stage, count: int = OFFER_COUNT) -> list[Offer]:
 async def record_choices(
     stage: Stage, shown: Iterable[Offer], chosen: Mapping[str, list[str]]
 ) -> None:
-    """Mark chosen links selected in the assessor's order, raising queued links chosen
+    """Mark chosen links selected in the planner's order, raising queued links chosen
     again; count offers of unqueued links not chosen."""
     project, policy = stage.brief.project_id, _policy(stage)
     rank = {url: i for i, url in enumerate(chosen)}

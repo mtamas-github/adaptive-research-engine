@@ -7,7 +7,6 @@ from dataclasses import replace
 from pipeline_fakes import (
     FakeWeb,
     ScriptedModel,
-    assess_from_evidence,
     extract_each_passage,
     html,
     plan_nothing,
@@ -70,43 +69,43 @@ async def test_retained_work_continues_when_there_are_no_new_queries(harness):
 
 async def test_zero_results_stop_without_repeating_queries(harness):
     web = FakeWeb()
-    model = ScriptedModel(
-        handlers(
-            planner=plan_queries(("loans", "en"), ("hitel", "hu")),
-            assessor=assess_from_evidence([("loans", "en"), ("hitel", "hu")]),
-        )
-    )
+    model = ScriptedModel(handlers(planner=plan_queries(("loans", "en"), ("hitel", "hu"))))
 
     outcome = await run(harness.brief(), harness.deps(model, web))
 
     assert len(web.searches) == len(set(web.searches))
-    # Searching was work, so it is assessed; the assessor only proposes searches
-    # already run, so the next round has no useful action and the run stops.
+    # Searching was work, so it is assessed once. The planner keeps proposing only
+    # searches already run, so the gaps get no new work; after the planning limit
+    # they are exhausted and the run says so, instead of searching again.
     assert model.count("assessor") == 1
-    assert outcome.stop is StopReason.NO_USEFUL_ACTION
+    # Three plannings; the third request is identical to the second, so its stored
+    # reply is reused without another dispatch.
+    assert model.count("planner") == 2
+    assert outcome.stop is StopReason.EXHAUSTED
+    assert "## Outstanding research" in outcome.report_markdown
+    assert "planned approaches" in outcome.report_markdown
     assert outcome.report is ReportKind.NO_EVIDENCE
     assert model.count("writer") == 0
     assert "loans" in outcome.dossier_markdown and "hitel" in outcome.dossier_markdown
 
 
 async def test_no_evidence_yet_adapts_discovery_instead_of_stopping(harness):
-    """Searches that find nothing usable lead to new searches, not to a stop; the
-    discovery summary reaches the assessor but never counts as evidence."""
+    """Searches that find nothing usable lead to new planning, not to a stop; the
+    discovery summary reaches the planner but never counts as evidence."""
     page = f"https://{PERMITTED}/aszaly"
     web = FakeWeb(pages={page: html("A", "Drought area [c1].")}, results_by_term={"aszaly": [page]})
     model = ScriptedModel(
-        handlers(
-            planner=plan_queries(("drought", "en")),
-            assessor=assess_from_evidence([("aszaly adatok", "hu")]),
-        )
+        handlers(planner=[plan_queries(("drought", "en")), plan_queries(("aszaly adatok", "hu"))])
     )
 
     outcome = await run(harness.brief(), harness.deps(model, web))
 
-    assert ("aszaly adatok", "hu") in web.searches  # proposed after an empty first round
+    assert ("aszaly adatok", "hu") in web.searches  # planned after an empty first round
     first = next(r for role, r in model.calls if role == "assessor")
-    assert first["evidence"] == [] and first["discovery"]["searches"]
-    assert PERMITTED in first["discovery"]["reviewed_publishers"]
+    assert first["evidence"] == [] and "discovery" not in first
+    replan = [r for role, r in model.calls if role == "planner"][1]
+    assert replan["background"]["discovery"]["searches"]
+    assert PERMITTED in replan["background"]["discovery"]["reviewed_publishers"]
     assert outcome.verified_links > 0
 
 

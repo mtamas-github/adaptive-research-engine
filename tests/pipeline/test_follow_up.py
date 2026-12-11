@@ -13,7 +13,7 @@ from typing import Any
 
 import pytest
 import yaml
-from pipeline_fakes import FakeWeb, ScriptedModel, extract_each_passage, html
+from pipeline_fakes import FakeWeb, ScriptedModel, extract_each_passage, gap_refs, html
 from pipeline_harness import PHASE_3, handlers
 from pydantic import BaseModel
 from sqlalchemy import select
@@ -27,7 +27,7 @@ from research_engine.pipeline.corpus import criterion_key
 from research_engine.pipeline.errors import ConfigError
 from research_engine.pipeline.knowledge import Knowledge
 from research_engine.pipeline.loop import run
-from research_engine.pipeline.schemas import PlannedQuery, QueryPlan
+from research_engine.pipeline.schemas import PlannedQuery, ResearchPlan
 
 INTEGRATION = PHASE_3[0]
 
@@ -63,8 +63,12 @@ def follow_web() -> FakeWeb:
 def plan_for(*terms: tuple[str, str]):
     def handler(request: dict[str, Any]) -> BaseModel:
         handler.requests.append(request)  # type: ignore[attr-defined]
-        return QueryPlan(
-            queries=[PlannedQuery(text=t, language="en", criterion_ids=[cid]) for t, cid in terms]
+        return ResearchPlan(
+            queries=[
+                PlannedQuery(text=t, language="en", criterion_ids=[cid], gap_refs=refs)
+                for t, cid in terms
+                if (refs := gap_refs(request, cid))
+            ]
         )
 
     handler.requests = []  # type: ignore[attr-defined]
@@ -250,7 +254,7 @@ async def test_a_follow_up_reuses_verified_evidence_without_unrelated_work(harne
     second = await run(follow, harness.deps(model, web))
 
     # Planner background: the parent's findings for the criterion it builds on.
-    parent_findings = planner.requests[0]["continuation"]["parent_findings"]
+    parent_findings = planner.requests[0]["background"]["parent_findings"]
     assert [p["for"] for p in parent_findings] == ["f1"]
 
     sent = [p["text"] for r in extractor.requests for p in r["passages"]]

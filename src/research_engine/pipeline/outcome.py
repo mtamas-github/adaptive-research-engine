@@ -17,16 +17,25 @@ from research_engine.pipeline.brief import Mode
 
 
 class StopReason(StrEnum):
+    """Why research ended (derived in code: ``pipeline.work.stop_reason``). Only
+    answered criteria make a run answered or sufficient; the other reasons name
+    what the remaining gaps wait for."""
+
     ANSWERED = "answered"
-    # Every criterion answered to the brief's depth or with no further search value.
+    # Every criterion answered to the brief's depth (some required language unsearched).
     SUFFICIENT = "sufficient"
-    NO_USEFUL_ACTION = "no_useful_action"
+    AWAITING_APPROVAL = "awaiting_approval"  # a person decides on child investigations
+    AWAITING_INPUT = "awaiting_input"  # a gap needs information only a person can give
+    DEFERRED = "deferred"  # remaining work needs actions this execution cannot take
+    BLOCKED = "blocked"  # access to the sources the gaps need is refused
+    EXHAUSTED = "exhausted"  # no further approach, or the planning limit
     MAX_ROUNDS = "max_rounds"
     RESOURCE_LIMIT = "resource_limit"
     PROVIDER_UNAVAILABLE = "provider_unavailable"
     INTEGRITY_FAILURE = "integrity_failure"
     REPORT_ONLY = "report_only"
-    # A programme accepted proposed child investigations; a person decides next.
+    # Historical only: runs before research plans stopped with these.
+    NO_USEFUL_ACTION = "no_useful_action"
     CHILDREN_PROPOSED = "children_proposed"
 
 

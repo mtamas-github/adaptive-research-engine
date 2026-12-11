@@ -1,7 +1,7 @@
 """Permission-aware link-following and the deterministic extractor checks.
 
 Real database; only the model, search and fetch boundaries are fakes. The scripted
-assessor chooses links by a fixed rule, so these tests check the plumbing (what is
+planner chooses links by a fixed rule, so these tests check the plumbing (what is
 recorded, offered, fetched, retried and bounded), not how a live model chooses.
 """
 
@@ -15,7 +15,6 @@ from pipeline_fakes import (
     FakeWeb,
     Page,
     ScriptedModel,
-    assess_from_evidence,
     html,
     verify_all,
 )
@@ -33,7 +32,7 @@ from research_engine.db.models import (
     LinkState,
     SourcePassage,
 )
-from research_engine.pipeline.assess import assess, with_links
+from research_engine.pipeline.assess import assess
 from research_engine.pipeline.brief import Mode, SourcePolicy, SourceRule
 from research_engine.pipeline.caller import canonical
 from research_engine.pipeline.discovery import Candidate, Query
@@ -53,9 +52,11 @@ from research_engine.pipeline.knowledge import Knowledge
 from research_engine.pipeline.links import ancestor, resolve, unreadable
 from research_engine.pipeline.loop import run
 from research_engine.pipeline.outcome import StopReason
+from research_engine.pipeline.plan import research_plan, with_links
 from research_engine.pipeline.retain import retain
-from research_engine.pipeline.schemas import LinkChoice, RoundAssessment
+from research_engine.pipeline.schemas import LinkChoice, PlannedQuery, ResearchPlan
 from research_engine.pipeline.verify import verify
+from research_engine.pipeline.work import Plan, Status, seed
 
 SITE = f"https://{PERMITTED}"
 INDEX = f"{SITE}/catalogue/"
@@ -119,20 +120,27 @@ def extract_each_sentence(request: dict[str, Any]) -> ExtractionChoices:
     return choices.model_copy(update={"claims": claims[:40]})  # the schema's reply limit
 
 
-def assess_and_follow(choose: Callable[[dict[str, Any]], bool]) -> Callable[..., BaseModel]:
-    """The default fixture assessment, plus every offered link ``choose`` accepts."""
-    base = assess_from_evidence()
+def plan_and_follow(choose: Callable[[dict[str, Any]], bool]) -> Callable[..., BaseModel]:
+    """The fixture search for every gap to plan now, plus every offered link
+    ``choose`` accepts (serving every open gap)."""
 
     def handler(request: dict[str, Any]) -> BaseModel:
-        value = base(request)
-        assert isinstance(value, RoundAssessment)
-        ids = [c["id"] for c in request["criteria"]]
+        refs = [g["ref"] for g in request.get("gaps", [])]
+        now = [g["ref"] for g in request.get("gaps", []) if g.get("plan_now")]
+        queries = [
+            PlannedQuery(
+                text="agricultural loan terms",
+                language="en",
+                criterion_ids=request["researched_here"],
+                gap_refs=now,
+            )
+        ]
         picks = [
-            LinkChoice(ref=link["ref"], criterion_ids=ids, reason="fixture")
+            LinkChoice(ref=link["ref"], gap_refs=refs, reason="fixture")
             for link in request.get("unread_links", [])
             if choose(link)
         ][:6]
-        return value.model_copy(update={"follow_links": picks})
+        return ResearchPlan(queries=queries if now else [], follow_links=picks if refs else [])
 
     return handler
 
@@ -344,7 +352,7 @@ async def test_navigation_links_and_evidence_free_listings_are_followed(harness)
         handlers(
             extractor=extract_marked,
             verifier=verify_all(),
-            assessor=assess_and_follow(
+            planner=plan_and_follow(
                 lambda link: link["text"] in {"Pricing", "monthly/", "2024.csv"}
             ),
         )
@@ -352,7 +360,7 @@ async def test_navigation_links_and_evidence_free_listings_are_followed(harness)
     web = catalogue_web()
     outcome = await run(harness.brief(), harness.deps(model, web))
 
-    first = [r for role, r in model.calls if role == "assessor"][0]
+    first = next(r for role, r in model.calls if role == "planner" and r.get("unread_links"))
     offered = {link["text"]: link for link in first["unread_links"]}
     assert offered["Pricing"].get("in_navigation") is True  # navigation is offered
     assert "monthly/" in offered and "Parent Directory" not in offered
@@ -365,17 +373,17 @@ async def test_navigation_links_and_evidence_free_listings_are_followed(harness)
     monthly = await document_for(harness, "/catalogue/monthly/")
     assert monthly.provenance["depth"] == 1
     assert monthly.provenance["discovered_via"]["kind"] == "link"
-    later = [r for role, r in model.calls if role == "assessor"][1:]
-    texts = {link["text"] for r in later for link in r.get("unread_links", [])}
+    texts = {link["text"] for role, r in model.calls for link in r.get("unread_links", [])}
     assert "archive.zip" not in texts  # an unreadable format is never offered
-    assert outcome.stop in {StopReason.ANSWERED, StopReason.MAX_ROUNDS, StopReason.NO_USEFUL_ACTION}
+    assert not any(r.get("unread_links") for role, r in model.calls if role == "assessor")
+    assert outcome.stop in {StopReason.ANSWERED, StopReason.MAX_ROUNDS}
 
 
 async def test_selected_links_stay_work_until_fetched(harness):
     model = ScriptedModel(
         handlers(
             extractor=extract_marked,
-            assessor=assess_and_follow(lambda link: link["text"] in {"Pricing", "About us"}),
+            planner=plan_and_follow(lambda link: link["text"] in {"Pricing", "About us"}),
         )
     )
     web = catalogue_web()
@@ -427,7 +435,7 @@ async def test_queued_links_retained_through_another_path_are_not_work_left(harn
 async def test_link_fetches_share_the_existing_fetch_ceiling(harness):
     model = ScriptedModel(
         handlers(
-            extractor=extract_marked, assessor=assess_and_follow(lambda x: x["text"] == "Pricing")
+            extractor=extract_marked, planner=plan_and_follow(lambda x: x["text"] == "Pricing")
         )
     )
     web = catalogue_web()
@@ -507,7 +515,7 @@ async def test_duplicates_cycles_and_depth_are_bounded(harness):
     assert shown[0].referrers == 2 and shown[0].wire("L1")["linking_documents"] == 2
 
 
-async def test_assessor_request_keeps_evidence_under_link_pressure(harness):
+async def test_planner_request_keeps_its_gaps_under_link_pressure(harness):
     body = "".join(
         f"<p>Plan {i} costs {i} EUR per month [c1] [c2].</p>"
         + "".join(f"<a href='/plans/{i}/{j}'>Plan {i} detail {j}</a> " for j in range(4))
@@ -518,26 +526,34 @@ async def test_assessor_request_keeps_evidence_under_link_pressure(harness):
         {
             "extractor": extract_each_sentence,
             "verifier": verify_all(),
-            "assessor": assess_and_follow(lambda link: False),
+            "planner": plan_and_follow(lambda link: False),
+            "assessor": lambda r: ResearchPlan(),  # never called here
         }
     )
     limit = 20_000
     s = await stage(harness, FakeWeb(pages={PRICING: page}), model, max_context_chars=limit)
+    s = replace(s, execution={"available_actions": ["search", "fetch", "follow_links"]})
     await retain(s, [Candidate(PRICING, "", QUERY)])
     await extract(s)
     await verify(s)
-    knowledge = Knowledge(harness.database)
-    evidence = await knowledge.evidence(s.brief)
-    await assess(s, knowledge, None)
-    [request] = [r for role, r in model.calls if role == "assessor"]
+    plan = Plan()
+    seed(plan, s.brief, None)
+    statuses = dict.fromkeys(plan.gaps, Status.NEEDS_PLANNING)
+    await research_plan(s, s, plan, statuses, None, 1)
+    [request] = [r for role, r in model.calls if role == "planner"]
     assert len(canonical(request)) <= limit
     assert request["unread_links"]  # links get room
-    evidence_chars = len(canonical(request["evidence"]))
-    links_chars = len(canonical(request["unread_links"]))
-    assert evidence_chars > links_chars and evidence_chars >= limit // 2
-    assert len(request["evidence"]) < len(evidence)  # pressure was real
+    assert {g["criterion_id"] for g in request["gaps"]} == {"c1", "c2"}  # gaps never displaced
+    assert len(canonical(request["unread_links"])) <= limit // 4 + 200  # bounded share
     states = await link_states(harness)
     assert all(st.status == "offered" and st.offers == 1 for st in states.values())
+    # The assessor's request carries evidence only: no links, no discovery.
+    knowledge = Knowledge(harness.database)
+    model.handlers["assessor"] = __import__("pipeline_fakes").assess_from_evidence()
+    await assess(s, knowledge, None)
+    [assessed] = [r for role, r in model.calls if role == "assessor"]
+    assert "unread_links" not in assessed and "discovery" not in assessed
+    assert len(canonical(assessed)) <= limit and assessed["evidence"]
 
 
 async def test_following_never_rewrites_history(harness):

@@ -1,5 +1,5 @@
-"""Corrections after the first live programme execution (P4): the assessor's execution
-context and decomposition record, bounded report consolidation, and artifact
+"""Corrections after the first live programme execution (P4): the planner's execution
+context and the research plan's record, bounded report consolidation, and artifact
 rendering.
 
 All providers are simulated; nothing here is evidence of live model behaviour."""
@@ -12,7 +12,7 @@ from typing import Any
 from pipeline_harness import PHASE_3
 from pydantic import BaseModel
 from sqlalchemy import select
-from test_programme import CHILD_K, assessor, brief, model, tasks, web
+from test_programme import CHILD_K, brief, model, planner, tasks, web
 from test_research_quality import item
 from test_stages import stage
 
@@ -25,8 +25,7 @@ from research_engine.pipeline.outcome import StopReason
 from research_engine.pipeline.schemas import (
     ConsolidatedReport,
     ContinuationSuggestion,
-    ProgrammeAssessment,
-    RoundAssessment,
+    ResearchPlan,
 )
 from research_engine.pipeline.write import Facts, write
 
@@ -182,25 +181,25 @@ async def test_a_report_that_fits_is_consolidated_as_before(harness):
 # --------------------------------------------------------------------------- programme execution
 
 
-def deciding(*, continue_child: bool, note: str = "") -> Any:
-    """The programme's assessor: partial with gaps; suggests continuing I1 and/or
-    explains why it proposes nothing."""
-    inner = assessor(("c1", "c2"))
+def deciding(*, continue_child: bool) -> Any:
+    """The programme's planner: suggests continuing I1 for every gap to plan now, or
+    returns nothing for them (a reply that leaves gaps without work)."""
 
     def handler(request: dict[str, Any]) -> BaseModel:
         handler.requests.append(request)  # type: ignore[attr-defined]
-        value = inner(request)
-        assert isinstance(value, RoundAssessment)
-        if "execution" not in request:
-            return value  # a child's assessor: the plain schema
+        if "c1" not in [c["id"] for c in request["criteria"]]:
+            return planner(request)  # a child's planner
+        now = [g["ref"] for g in request["gaps"] if g["plan_now"]]
         continuations = (
-            [ContinuationSuggestion(ref="I1", reason="Creator fees are still missing")]
-            if continue_child
+            [
+                ContinuationSuggestion(
+                    ref="I1", gap_refs=now, reason="Creator fees are still missing"
+                )
+            ]
+            if continue_child and now
             else []
         )
-        return ProgrammeAssessment(
-            criteria=value.criteria, continuations=continuations, proposal_note=note
-        )
+        return ResearchPlan(continuations=continuations)
 
     handler.requests = []  # type: ignore[attr-defined]
     return handler
@@ -224,22 +223,22 @@ def retained_propose(b: Any) -> Any:
 
 
 @INTEGRATION
-async def test_a_retained_only_programme_tells_the_assessor_what_it_can_do(harness, tmp_path):
+async def test_a_retained_only_programme_tells_the_planner_what_it_can_do(harness, tmp_path):
     b = await first_execution(harness)
     nxt = retained_propose(b)
-    decide = deciding(continue_child=True, note="The remaining gaps need web searching.")
+    decide = deciding(continue_child=True)
     consolidations: list[dict[str, Any]] = []
     # Three long statements, one part each, do not fit one consolidation request.
-    scripted = model(assessor=decide, writer=long_writer(consolidations, length=4_100))
+    scripted = model(planner=decide, writer=long_writer(consolidations, length=4_100))
     deps = replace(
         harness.deps(scripted, web(), profiles={"writer": {"max_context_chars": 12_600}}),
         artifact_dir=tmp_path,
     )
     outcome = await run(nxt, deps)
 
-    # Nothing changed since the first execution's assessment, yet it assesses once
-    # (decomposition is decided there), and only once.
-    programme_requests = [r for r in decide.requests if "execution" in r]
+    # Nothing changed since the first execution's assessment: it is not assessed
+    # again. The open gaps are planned once, by code's decision.
+    programme_requests = [r for r in decide.requests if "c1" in [c["id"] for c in r["criteria"]]]
     assert len(programme_requests) == 1
     request = programme_requests[0]
     execution = request["execution"]
@@ -256,14 +255,16 @@ async def test_a_retained_only_programme_tells_the_assessor_what_it_can_do(harne
     [child] = request["investigations"]
     assert child["ref"] == "I1" and child["state"] == "awaiting_authorisation"
     assert "task" not in child and request["refs"]["I1"] == "investigation"
+    assert request["researched_here"] == ["c1", "c2"] and request["gaps"]
 
-    # No research was repeated: no search, fetch, extraction or verification.
+    # No research was repeated: no search, fetch, extraction, verification or assessment.
     roles = [role for role, _ in scripted.calls]
     assert outcome.searches == 0 and outcome.fetches == 0
-    assert "extractor" not in roles and "verifier" not in roles and "planner" not in roles
-    assert outcome.stop is StopReason.NO_USEFUL_ACTION
+    assert not {"extractor", "verifier", "assessor"} & set(roles)
+    # Every open gap now waits for a person's decision on the child.
+    assert outcome.stop is StopReason.AWAITING_APPROVAL
 
-    # The suggestion is recorded on the child and the run; it authorises nothing.
+    # The suggestion is recorded on the child and in the plan; it authorises nothing.
     _, kids = await tasks(harness, nxt)
     [suggested] = kids[0].provenance["continuation_suggested"]
     assert suggested["reason"] == "Creator fees are still missing"
@@ -271,22 +272,24 @@ async def test_a_retained_only_programme_tells_the_assessor_what_it_can_do(harne
     async with harness.database.transaction() as session:
         parent = await session.get(ResearchRun, outcome.run_id)
         assert parent is not None
-        [entry] = parent.settings["decomposition"]
-    assert entry["note"] == "The remaining gaps need web searching." and entry["accepted"] == 0
+        children = parent.settings["plan"]["children"]
+    assert children[str(kids[0].id)]["kind"] == "continuation"
 
-    # Deliverables: the oversized report path, decomposition in the dossier, and a
-    # programme summary naming only files that exist.
+    # Deliverables: the oversized report path, planning in the dossier, outstanding
+    # work in the report, and a programme summary naming only files that exist.
     assert consolidations and consolidations[-1]["scope"]["kind"] == "summary"
     assert "Direct answer for" in outcome.summary_markdown
     dossier = outcome.dossier_markdown
-    assert "## Decomposition" in dossier and "Creator fees are still missing" in dossier
+    assert "## Planning" in dossier and "Round 1: planned" in dossier
     assert "Report synthesis: Summary consolidation" in dossier
     assert "## Searches in this execution\n\n- none" in dossier
     assert "Other executions of this project ran" in dossier
+    assert "## Outstanding research" in outcome.report_markdown
+    assert "awaiting approval" in outcome.report_markdown
     top, _ = await tasks(harness, nxt)
     summary = (tmp_path / "pipeline" / f"programme-{top.id}.md").read_text()
     assert "Continuation suggested by execution" in summary
-    assert "no proposal: The remaining gaps need web searching." in summary
+    assert "Open gaps in the latest research plan" in summary
     for name in [
         n
         for line in summary.splitlines()
@@ -297,11 +300,17 @@ async def test_a_retained_only_programme_tells_the_assessor_what_it_can_do(harne
 
 
 @INTEGRATION
-async def test_an_unexplained_empty_proposal_result_is_reported(harness):
+async def test_gaps_the_planner_leaves_without_work_are_recorded(harness):
     b = await first_execution(harness)
     decide = deciding(continue_child=False)
-    outcome = await run(retained_propose(b), harness.deps(model(assessor=decide), web()))
-    assert "the assessor gave no reason for proposing nothing" in outcome.dossier_markdown
+    outcome = await run(retained_propose(b), harness.deps(model(planner=decide), web()))
+    programme_requests = [r for r in decide.requests if "c1" in [c["id"] for c in r["criteria"]]]
+    # One correction attempt names the missing gaps; then a planning limitation.
+    assert len(programme_requests) == 2
+    assert programme_requests[1]["correction"]["missing_gaps"]
+    assert "left without work (planning limitation)" in outcome.dossier_markdown
+    assert outcome.stop is StopReason.EXHAUSTED  # never "sufficient"
+    assert outcome.coverage != "sufficient"
 
 
 @INTEGRATION
@@ -309,8 +318,8 @@ async def test_a_full_programme_execution_offers_searching(harness):
     decide = deciding(continue_child=False)
     b = brief(harness, CHILD_K, max_rounds=1, max_searches=7)
     b = replace(b, programme=replace(b.programme, decomposition="propose"))
-    await run(b, harness.deps(model(assessor=decide), web()))
-    first = next(r for r in decide.requests if "execution" in r)
+    await run(b, harness.deps(model(planner=decide), web()))
+    first = next(r for r in decide.requests if "c1" in [c["id"] for c in r["criteria"]])
     execution = first["execution"]
     assert execution["mode"] == "full"
     assert {"search", "fetch", "follow_links"} <= set(execution["available_actions"])
@@ -320,11 +329,14 @@ async def test_a_full_programme_execution_offers_searching(harness):
 
 
 @INTEGRATION
-async def test_simple_investigations_get_no_execution_context(harness):
+async def test_simple_investigations_plan_with_their_own_capabilities(harness):
     scripted = model()
     await run(replace(brief(harness), programme=None), harness.deps(scripted, web()))
-    requests = [r for role, r in scripted.calls if role == "assessor"]
-    assert requests and all("execution" not in r for r in requests)
+    plans = [r for role, r in scripted.calls if role == "planner"]
+    assert plans and all("investigations" not in r for r in plans)
+    assert all("propose_investigations" not in r["execution"]["available_actions"] for r in plans)
+    assessed = [r for role, r in scripted.calls if role == "assessor"]
+    assert assessed and all("execution" not in r for r in assessed)
 
 
 @INTEGRATION
@@ -337,7 +349,7 @@ async def test_earlier_executions_records_are_untouched(harness):
         }
         calls_before = len(list(await session.scalars(select(AgentExecution.id))))
     outcome = await run(
-        retained_propose(b), harness.deps(model(assessor=deciding(continue_child=True)), web())
+        retained_propose(b), harness.deps(model(planner=deciding(continue_child=True)), web())
     )
     async with harness.database.transaction() as session:
         after = {
@@ -353,4 +365,4 @@ async def test_earlier_executions_records_are_untouched(harness):
         calls_after = len(list(await session.scalars(select(AgentExecution.id))))
     assert after == before
     assert calls_after == calls_before + len(new_calls)
-    assert set(new_calls) <= {"assessor", "writer"}
+    assert set(new_calls) <= {"planner", "writer"}

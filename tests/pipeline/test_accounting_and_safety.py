@@ -12,7 +12,6 @@ from pipeline_fakes import (
     Page,
     ScriptedModel,
     SimulatedCrash,
-    assess_from_evidence,
     html,
     http_error,
     invalid_json,
@@ -93,13 +92,13 @@ async def test_a_denied_host_is_never_fetched(harness):
         pages={url: html("Loan", "Rate 3% [c1] [c2]")},
         results_by_language={"en": [url], "hu": [url]},
     )
-    model = ScriptedModel(handlers(assessor=assess_from_evidence([("loan terms", "en")])))
+    model = ScriptedModel(handlers())
 
     outcome = await run(harness.brief(), harness.deps(model, web))
 
     assert web.fetches == []
     assert model.count("extractor") == 0
-    assert outcome.stop is StopReason.NO_USEFUL_ACTION
+    assert outcome.stop is StopReason.EXHAUSTED  # no permitted source; nothing new to try
     assert outcome.report is ReportKind.NO_EVIDENCE
     assert DENIED in outcome.dossier_markdown and DENIED not in outcome.report_markdown
     assert outcome.review_reason is None

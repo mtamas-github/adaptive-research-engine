@@ -36,11 +36,11 @@ from research_engine.pipeline.loop import run
 
 INTEGRATION = PHASE_3[0]
 PRICE = 10.0  # USD per million tokens
-# The programme's first verification reports 100,000 tokens ($1.00 of the $1.50
-# research share); its child still runs, and what is left after it cannot admit an
-# assessor whose output is priced at $80 per million tokens.
-VERIFIER_TOKENS = 100_000
-ASSESSOR_OUTPUT_PRICE = 60.0  # the first assessment fits, the final one does not
+# Authorised children run first. The child's verification is cheap; the
+# programme's own verification then reports 130,000 tokens ($1.30 of the $1.50
+# research share), so no assessment of the programme fits afterwards.
+VERIFIER_TOKENS = 130_000
+ASSESSOR_OUTPUT_PRICE = 60.0
 
 
 def shared_web() -> FakeWeb:
@@ -77,6 +77,9 @@ def labelled_extractor(reuse: str = "Creator view"):
 @INTEGRATION
 async def test_a_child_claim_on_an_already_processed_passage_reaches_the_programme(harness):
     seen: list[str] = []
+    # An earlier execution of the same programme, before the child was authorised,
+    # processed the shared page for c1 (children run first within an execution).
+    await run(brief(harness), harness.deps(model(seen), shared_web()))
     extractor = labelled_extractor()
     b = brief(harness, CHILD_K)
     await run(b, harness.deps(model(seen, extractor=extractor), shared_web()))
@@ -158,9 +161,10 @@ async def test_a_declined_child_claim_is_recorded_and_not_offered_again(harness)
 
 
 @INTEGRATION
-async def test_child_findings_are_assessed_before_the_report(harness):
-    """A child admitted in the last round changes the programme's evidence after its
-    last assessment; the existing assessor runs once more, with no discovery."""
+async def test_child_findings_are_assessed_in_the_round_that_ran_the_child(harness):
+    """Authorised children run at the start of the round, before the programme's own
+    work, so the round's assessment already covers their reintegrated findings: no
+    extra assessment is needed and coverage is current."""
     scripted, w = model(), web()
     b = brief(harness, CHILD_K, max_rounds=1)
     outcome = await run(b, harness.deps(scripted, w))
@@ -171,19 +175,27 @@ async def test_child_findings_are_assessed_before_the_report(harness):
     assert latest is not None and latest.signature == signature(evidence)
     assert all(not s.stale for s in outcome.criteria.values())
     assert outcome.coverage != "stale"
-    calls = [role for role, r in scripted.calls if "c1" in [c["id"] for c in r.get("criteria", [])]]
-    assert calls.count("assessor") == 2 and calls.count("planner") == 1
-    assert (TERMS["c1"], "en") in w.searches and len(
-        [q for q in w.searches if q[0] in (TERMS["c1"], TERMS["c2"])]
-    ) == 2  # no discovery after the child
+    roles = [role for role, _ in scripted.calls]
+    programme = [
+        role for role, r in scripted.calls if "c1" in [c["id"] for c in r.get("criteria", [])]
+    ]
+    assert programme.count("assessor") == 1 and programme.count("planner") == 1
+    # The child (k1) researched before the programme planned anything.
+    first_programme_plan = next(
+        i
+        for i, (role, r) in enumerate(scripted.calls)
+        if role == "planner" and "c1" in [c["id"] for c in r["criteria"]]
+    )
+    assert "planner" in roles[:first_programme_plan] and (TERMS["k1"], "en") in w.searches
 
 
 @INTEGRATION
 async def test_coverage_is_marked_stale_when_the_final_assessment_does_not_fit(harness):
-    # After the child, the research share left cannot admit another assessment;
-    # the report reserve is not used for it, and the report is still written.
+    # The research share runs out after the child's findings were reintegrated and
+    # before the programme could assess them; the final assessment does not fit
+    # either. The report reserve is not used for it, and the report is still written.
     scripted = model()
-    scripted.tokens_by_role = {"verifier": [(VERIFIER_TOKENS, 0), (1_000, 200)]}
+    scripted.tokens_by_role = {"verifier": [(1_000, 200), (VERIFIER_TOKENS, 0), (1_000, 200)]}
     b = brief(harness, replace(CHILD_K, max_usd=Decimal("1")), max_rounds=1)
     expensive = {"assessor": {"output_per_million": ASSESSOR_OUTPUT_PRICE}}
     outcome = await run(b, harness.deps(scripted, web(), price=PRICE, profiles=expensive))
@@ -194,7 +206,10 @@ async def test_coverage_is_marked_stale_when_the_final_assessment_does_not_fit(h
     assert outcome.coverage == "stale"
     assert "overall: stale" in outcome.report_markdown
     roles = [role for role, _ in scripted.calls]
-    assert roles[-1] == "writer" and roles.count("assessor") == 1  # the programme's first only
+    programme = [
+        role for role, r in scripted.calls if "c1" in [c["id"] for c in r.get("criteria", [])]
+    ]
+    assert roles[-1] == "writer" and programme.count("assessor") == 0
     assert outcome.spend_usd <= b.limits.max_usd
 
 

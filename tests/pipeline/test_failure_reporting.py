@@ -37,9 +37,9 @@ def staged_web() -> FakeWeb:
 
 
 def staged_handlers(**overrides):
+    """Round 1 plans the English search; c2's gap is planned again in round 2."""
     return handlers(
-        planner=plan_queries(("loans", "en")),
-        assessor=assess_from_evidence([("hitel kamat", "hu")]),
+        planner=[plan_queries(("loans", "en")), plan_queries(("hitel kamat", "hu"))],
         **overrides,
     )
 

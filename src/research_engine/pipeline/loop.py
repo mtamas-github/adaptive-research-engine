@@ -1,19 +1,28 @@
-"""The research loop (plan §4.4).
+"""The research loop (plan §4.4; docs/deterministic-execution-audit.md §8).
 
 ``run`` opens or resumes a run, researches within the brief's mode, saves how
 research ended, checks integrity, reloads the corpus and writes the report.
-Each round: process retained work, acquire (full mode only: known URLs, links the
-assessor selected, search), assess when the verified evidence changed, save the
-round, stop when answered or nothing is left. Selected links not yet fetched are
-work: a round that fetches any has done something, so the run does not stop while
-feasible link work remains (``pipeline.follow``).
+
+Code controls every step; models only extract, verify, assess, plan and write.
+Each round, in a fixed order:
+
+1. a programme runs its authorised children first (``programme.investigate``),
+   then processes retained work and reintegrates child findings;
+2. the planner runs when gaps of the research plan need planning, or new unread
+   links could serve open gaps (``pipeline.plan``); proposals and continuations
+   are recorded for a person;
+3. full mode only: known URLs, selected links and the plan's queued searches;
+4. the assessor assesses when evidence changed or work ran; the plan opens,
+   restates and resolves gaps and records progress (``pipeline.work``);
+5. the round and its plan are saved, and the stop is derived from the gaps'
+   statuses: research continues while any gap has runnable work or can be planned.
 """
 
 from __future__ import annotations
 
 import uuid
 from collections.abc import Mapping
-from dataclasses import asdict, dataclass, field, replace
+from dataclasses import dataclass, field, replace
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -28,15 +37,15 @@ from research_engine.pipeline.caller import Caller
 from research_engine.pipeline.corpus import Corpus
 from research_engine.pipeline.discovery import (
     Candidate,
-    Query,
     known_candidates,
+    query_identity,
     required_language_queries,
     search,
     unattempted,
 )
 from research_engine.pipeline.errors import IntegrityViolation, ProviderUnavailable, ResourceLimit
 from research_engine.pipeline.extract import ExtractSummary, extract
-from research_engine.pipeline.follow import pending, pending_count, settle
+from research_engine.pipeline.follow import offers, pending, pending_count, settle
 from research_engine.pipeline.investigations import derive_coverage
 from research_engine.pipeline.knowledge import Assessment, EvidenceItem, Knowledge, signature
 from research_engine.pipeline.ledger import Ledger
@@ -49,12 +58,23 @@ from research_engine.pipeline.outcome import (
     from_json,
     to_json,
 )
-from research_engine.pipeline.plan import plan
+from research_engine.pipeline.plan import due, research_plan
 from research_engine.pipeline.policy import policy_digest
 from research_engine.pipeline.repository import Repository, Scope
 from research_engine.pipeline.retain import retain
 from research_engine.pipeline.stage import Stage
 from research_engine.pipeline.verify import verify
+from research_engine.pipeline.work import (
+    Context,
+    Plan,
+    Status,
+    classify,
+    limit_reached,
+    observe,
+    outstanding,
+    seed,
+    stop_reason,
+)
 from research_engine.pipeline.write import Facts, render_dossier, write
 
 PROMPTS = Path(__file__).parent / "prompts"
@@ -108,7 +128,7 @@ async def run(
         addendum = PROGRAMME_ADDENDUM
         if brief.programme.decomposition == "propose":
             addendum += "\n\n" + PROPOSALS_ADDENDUM
-        prompts = {**prompts, "assessor": prompts["assessor"] + "\n\n" + addendum}
+        prompts = {**prompts, "planner": prompts["planner"] + "\n\n" + addendum}
     caller = Caller(deps.model, deps.profiles, prompts, ledger, repo, state, policy_hash(brief))
     stage = Stage(
         brief,
@@ -158,8 +178,8 @@ def save_files(outcome: RunOutcome, artifact_dir: Path | None) -> RunOutcome:
     return outcome
 
 
-PROGRAMME_ADDENDUM = (PROMPTS / "assessor_programme.txt").read_text()
-PROPOSALS_ADDENDUM = (PROMPTS / "assessor_proposals.txt").read_text()
+PROGRAMME_ADDENDUM = (PROMPTS / "planner_programme.txt").read_text()
+PROPOSALS_ADDENDUM = (PROMPTS / "planner_proposals.txt").read_text()
 
 
 def policy_hash(brief: Brief) -> str:
@@ -177,22 +197,10 @@ async def research(stage: Stage, knowledge: Knowledge) -> tuple[StopReason, int,
     try:
         if run_state.current_child:
             await programme.recover(stage)
-        queries = [_query(q) for q in run_state.carried_queries]
-        if brief.mode is Mode.FULL and round_no == 0:
-            # A continuation also keeps what the previous run proposed last; queries
-            # already sent are dropped when the round chooses (``unattempted``).
-            earlier = [_query(q) for q in await stage.repo.previous_carried(run_state)]
-            _, view = await programme.refresh(stage) if brief.programme else (stage, stage)
-            queries = (await plan(view) if view is not None else []) + earlier
+        plan = await load_plan(stage, knowledge)
         while round_no < brief.limits.max_rounds:
             round_no += 1
-            stop, queries = await _round(stage, knowledge, round_no, queries)
-            if stop is StopReason.NO_USEFUL_ACTION:
-                # Nothing left to do: say "sufficient" when that is why.
-                latest = await knowledge.latest_assessment(brief)
-                if latest and await _sufficient(stage, knowledge, latest, None):
-                    stop = StopReason.SUFFICIENT
-                return stop, round_no - 1, None
+            stop = await _round(stage, knowledge, round_no, plan)
             if stop is not None:
                 return stop, round_no, None
         return StopReason.MAX_ROUNDS, round_no, None
@@ -204,103 +212,233 @@ async def research(stage: Stage, knowledge: Knowledge) -> tuple[StopReason, int,
         return StopReason.INTEGRITY_FAILURE, round_no, f"Integrity failure: {breach}"
 
 
+async def load_plan(stage: Stage, knowledge: Knowledge) -> Plan:
+    """The run's own plan when resuming (or reporting); else the plan of the
+    previous run of the same investigation (or project), continued; seeded so every
+    incomplete criterion has a gap."""
+    saved = await stage.repo.saved_plan(stage.run)
+    if saved is not None:
+        plan = Plan.from_wire(saved)
+    else:
+        plan = Plan.from_wire(await stage.repo.previous_plan(stage.run), new_execution=True)
+    seed(plan, stage.brief, await knowledge.latest_assessment(stage.brief))
+    return plan
+
+
+async def views(stage: Stage) -> tuple[Stage, Stage | None]:
+    """The stage over the whole brief, with what this execution can do now, and the
+    research view: the criteria it researches itself (``programme.refresh``)."""
+    if stage.brief.programme is not None:
+        return await programme.refresh(stage)
+    context = programme.execution_context(stage, [], {}, set(), owns=True)
+    stage = replace(stage, execution=context)
+    return stage, stage
+
+
 async def _round(
-    stage: Stage, knowledge: Knowledge, round_no: int, queries: list[Query]
-) -> tuple[StopReason | None, list[Query]]:
+    stage: Stage, knowledge: Knowledge, round_no: int, plan: Plan
+) -> StopReason | None:
     brief = stage.brief
-    # A programme researches only the criteria it still owns (``work``, None when all
-    # are taken over by open children) and assesses all of them (``stage``).
-    stage, work = await programme.refresh(stage) if brief.programme else (stage, stage)
-    worked = await _process(stage, work)
+    worked = False
+    if brief.programme is not None:
+        # Authorised children first: nothing planned or proposed in this round can
+        # pre-empt them, and the programme's own work cannot spend their allocation.
+        stage, _ = await views(stage)
+        worked = bool(await programme.investigate(stage))
+    stage, work = await views(stage)
+    worked = await _process(stage, work) or worked
     if brief.programme is not None:
         worked = await programme.reintegrate(stage) or worked
     previous = await knowledge.latest_assessment(brief)
+    statuses = await _statuses(stage, work, plan, previous)
+    if due(statuses) or await _fresh_links(work, statuses):
+        planned = await research_plan(stage, work, plan, statuses, previous, round_no)
+        if planned.proposals:
+            created = await programme.consider(
+                stage,
+                [p for p, _ in planned.proposals],
+                _gap_states(brief, plan, previous),
+                round_no,
+            )
+            for (_, gaps), task in zip(planned.proposals, created, strict=True):
+                if task is not None:
+                    plan.children[task] = {"kind": "proposal", "gaps": gaps}
+        if planned.continuations:
+            await programme.suggest_continuations(stage, planned.continuations, round_no)
+            for task, _, gaps in planned.continuations:
+                plan.children[task] = {"kind": "continuation", "gaps": gaps}
+        await stage.repo.save_plan(stage.run, plan.wire())
+        stage, work = await views(stage)
     if brief.mode is Mode.FULL and work is not None:
-        if work is not stage:
-            queries = programme.owned_queries(queries, work)
-        known = await known_candidates(work)
-        if known:
-            await retain(work, known)
-            await _process(stage, work)
-            worked = True
-        states = {cid: s.status for cid, s in previous.states.items()} if previous else {}
-        values = {cid: s.search_value for cid, s in previous.states.items()} if previous else {}
-        todo = await unattempted(
-            work, queries + required_language_queries(work.brief), states, values
-        )
-        slots, links = brief.limits.documents_per_round, await pending(work)
-        # Scheduling, not a quota: with searches to run, selected links start with half
-        # the round's documents, and any slot search leaves unused goes back to links.
-        first = links[: slots // 2 if todo else slots]
-        followed = await _follow(work, first)
-        if todo:
-            chosen = await search(work, todo, slots - len(first))
-            await retain(work, chosen)
-            spare = slots - len(first) - len(chosen)
-            followed += await _follow(work, links[len(first) : len(first) + max(spare, 0)])
-        if followed or todo:
-            await _process(stage, work)
-            worked = True
+        worked = await _discover(stage, work, plan, previous) or worked
+        await stage.repo.save_plan(stage.run, plan.wire())
     evidence = await knowledge.evidence(brief)
     changed = bool(evidence) and (previous is None or previous.signature != signature(evidence))
-    children_waiting = brief.programme is not None and await programme.runnable(stage)
-    # Decomposition is decided in assessment: a propose-mode programme execution
-    # assesses once even when nothing changed since an earlier execution's assessment.
-    reconsider = (
-        brief.programme is not None
-        and brief.programme.decomposition == "propose"
-        and not await knowledge.assessed_by(stage.run.run_id)
-    )
-    if not worked and not changed and not children_waiting and not reconsider:
-        return StopReason.NO_USEFUL_ACTION, []
-    carried: list[Query] = []
     answered = False
-    stop: StopReason | None = None
-    # Action-driven: any round that did work is assessed, so discovery can adapt even
-    # before anything is verified. The run stops once a round has nothing left to do.
-    if changed or worked or reconsider:
-        result = await assess(stage, knowledge, previous)
+    if changed or worked:
+        result = await assess(stage, knowledge, previous, _open_gaps(plan))
         await knowledge.save_assessment(stage.run, brief, round_no, result.assessment)
-        carried = result.next_queries if brief.mode is Mode.FULL else []
+        observe(plan, brief, result.assessment, result.gaps, evidence)
         answered = await _complete(stage, knowledge, result.assessment)
-        if not answered and await _sufficient(stage, knowledge, result.assessment, round_no):
-            stop = StopReason.SUFFICIENT
-        accepted = (
-            await programme.consider(stage, result.proposals, result.assessment.states, round_no)
-            if result.proposals
-            else 0
-        )
-        if brief.programme is not None and brief.programme.decomposition == "propose":
-            await programme.record_decomposition(stage, result, accepted, round_no)
-        if accepted:
-            # A person decides on the proposals before more is spent (§7).
-            answered, stop = False, StopReason.CHILDREN_PROPOSED
-    await stage.repo.save_round(
-        stage.run, round_no, [asdict(q) for q in carried], stage.ledger.active_seconds
+        previous = result.assessment
+    stage, work = await views(stage)
+    statuses = await _statuses(stage, work, plan, previous)
+    limit_reached(plan, statuses)
+    await stage.repo.save_round(stage.run, round_no, plan.wire(), stage.ledger.active_seconds)
+    if answered:
+        return StopReason.ANSWERED
+    stop = stop_reason(statuses, _all_answered(brief, previous))
+    if stop is StopReason.DEFERRED and brief.mode is Mode.FULL and work is not None:
+        return StopReason.RESOURCE_LIMIT  # searches and fetches are used up
+    return stop
+
+
+async def _discover(stage: Stage, work: Stage, plan: Plan, previous: Assessment | None) -> bool:
+    """Known URLs, selected links and the plan's queued searches, within the round's
+    document slots; the gaps whose work ran are marked."""
+    worked = False
+    known = await known_candidates(work)
+    if known:
+        await retain(work, known)
+        await _process(stage, work)
+        worked = True
+    queued = programme.owned_queries(plan.queries, work) if work is not stage else plan.queries
+    states = {cid: s.status for cid, s in previous.states.items()} if previous else {}
+    values = {cid: s.search_value for cid, s in previous.states.items()} if previous else {}
+    todo = await unattempted(work, queued + required_language_queries(work.brief), states, values)
+    slots, links = stage.brief.limits.documents_per_round, await pending(work)
+    # Scheduling, not a quota: with searches to run, selected links start with half
+    # the round's documents, and any slot search leaves unused goes back to links.
+    first = links[: slots // 2 if todo else slots]
+    # The gaps are marked worked before any dispatch and the plan saved, so a run
+    # resumed after a crash waits for the assessment instead of planning them again.
+    for query in todo:
+        _mark(plan, query.gap_ids)
+    for candidate in first:
+        _mark(plan, plan.links.get(candidate.url, ()))
+    if todo or first:
+        await stage.repo.save_plan(stage.run, plan.wire())
+    followed = await _follow(work, first)
+    if todo:
+        chosen = await search(work, todo, slots - len(first))
+        await retain(work, chosen)
+        spare = slots - len(first) - len(chosen)
+        more = links[len(first) : len(first) + max(spare, 0)]
+        for candidate in more:
+            _mark(plan, plan.links.get(candidate.url, ()))
+        followed += await _follow(work, more)
+        sent = {query_identity(work.brief, q) for q in todo}
+        plan.queries = [q for q in plan.queries if query_identity(work.brief, q) not in sent]
+    if followed or todo:
+        await _process(stage, work)
+        worked = True
+    return worked
+
+
+def _mark(plan: Plan, gap_ids: Any) -> None:
+    for gap_id in gap_ids:
+        if gap_id in plan.gaps:
+            plan.gaps[gap_id].worked = True
+
+
+async def _statuses(
+    stage: Stage, work: Stage | None, plan: Plan, latest: Assessment | None
+) -> dict[str, Status]:
+    """Each gap's status (``work.classify``) from what this execution can run now:
+    queued searches no longer runnable (sent, or a cooling or exhausted approach)
+    and links no longer pending leave the plan."""
+    actions = set(stage.execution.get("available_actions", ()))
+    full = stage.brief.mode is Mode.FULL and work is not None
+    runnable: set[str] = set()
+    deferred: set[str] = set()
+    if plan.queries:
+        if full and "search" in actions:
+            assert work is not None
+            ready = await unattempted(work, plan.queries, cap=False)
+            keep = {query_identity(work.brief, q) for q in ready}
+            plan.queries = [q for q in plan.queries if query_identity(work.brief, q) in keep]
+            runnable |= {g for q in plan.queries for g in q.gap_ids}
+        else:
+            deferred |= {g for q in plan.queries for g in q.gap_ids}
+    if plan.links:
+        if full and "follow_links" in actions:
+            assert work is not None
+            waiting = {c.url for c in await pending(work)}
+            plan.links = {u: g for u, g in plan.links.items() if u in waiting}
+            runnable |= {g for gaps in plan.links.values() for g in gaps}
+        else:
+            deferred |= {g for gaps in plan.links.values() for g in gaps}
+    children = await programme.gap_children(stage, plan) if stage.brief.programme else {}
+    can_plan = bool(
+        (full and actions & {"search", "follow_links"}) or "propose_investigations" in actions
     )
-    if brief.programme is not None and not answered and stop is None:
-        # After the round is saved, so a crash during a child resumes after it (§6.3).
-        await programme.investigate(stage)
-    return (StopReason.ANSWERED if answered else stop), carried
+    values = {cid: s.search_value for cid, s in latest.states.items()} if latest else {}
+    context = Context(frozenset(runnable), frozenset(deferred), children, values, can_plan)
+    return classify(plan, context)
+
+
+async def _fresh_links(work: Stage | None, statuses: dict[str, Status]) -> bool:
+    """New unread links (never offered) while some gap is still open to research."""
+    if work is None or "follow_links" not in work.execution.get("available_actions", ()):
+        return False
+    if not any(s in {Status.PENDING, Status.NEEDS_PLANNING} for s in statuses.values()):
+        return False
+    return any(o.fresh for o in await offers(work))
+
+
+def _gap_states(brief: Brief, plan: Plan, latest: Assessment | None) -> dict[str, CriterionState]:
+    """The criteria's states as proposals are checked against them: the latest
+    assessment, with the plan's open gaps for criteria not assessed yet."""
+    states = dict(latest.states) if latest else {}
+    for criterion in brief.criteria:
+        cid = criterion.criterion_id
+        gaps = tuple(g.text for g in plan.of(cid))
+        if gaps and cid not in states:
+            states[cid] = CriterionState(
+                cid, CriterionStatus.UNANSWERED, "Not assessed yet", gaps=gaps
+            )
+    return states
+
+
+def _open_gaps(plan: Plan) -> dict[str, list[tuple[str, str]]]:
+    gaps: dict[str, list[tuple[str, str]]] = {}
+    for gap in plan.gaps.values():
+        gaps.setdefault(gap.criterion_id, []).append((gap.id, gap.text))
+    return gaps
+
+
+def _all_answered(brief: Brief, latest: Assessment | None) -> bool:
+    if latest is None:
+        return False
+    return all(
+        (s := latest.states.get(c.criterion_id)) is not None
+        and s.status is CriterionStatus.ANSWERED
+        and not s.stale
+        for c in brief.criteria
+    )
 
 
 # Research ended normally: a final assessment may follow child reintegration.
 REASSESSABLE = frozenset(
     {
         StopReason.MAX_ROUNDS,
-        StopReason.NO_USEFUL_ACTION,
         StopReason.SUFFICIENT,
         StopReason.ANSWERED,
         StopReason.RESOURCE_LIMIT,
+        StopReason.AWAITING_APPROVAL,
+        StopReason.AWAITING_INPUT,
+        StopReason.DEFERRED,
+        StopReason.BLOCKED,
+        StopReason.EXHAUSTED,
     }
 )
 
 
 async def _reassess(stage: Stage, knowledge: Knowledge, round_no: int) -> bool:
     """Programme only: when a child of this execution changed the evidence after the
-    last assessment, the existing assessor assesses coverage once more, within the
-    research allowance and with no discovery. False when that does not fit, so the
-    coverage is reported as stale."""
+    last assessment (research ended inside the round that ran it), the assessor
+    assesses coverage once more, within the research allowance and with no
+    discovery. False when that does not fit, so the coverage is reported as stale."""
     if not await programme.ran_children(stage):
         return True
     previous = await knowledge.latest_assessment(stage.brief)
@@ -347,48 +485,6 @@ async def _complete(stage: Stage, knowledge: Knowledge, assessment: Assessment) 
     return set(stage.brief.required_languages) <= searched
 
 
-SUFFICIENT_FROM_ROUND = 3  # never in the first two rounds
-
-
-async def _sufficient(
-    stage: Stage, knowledge: Knowledge, assessment: Assessment, round_no: int | None
-) -> bool:
-    """Every criterion answered (to the brief's depth) or with no further search value,
-    and no selected link, unextracted passage or unverified link left to process.
-    ``round_no`` None: the run has nothing left to do, so no early-round guard."""
-    early = round_no is not None and round_no < SUFFICIENT_FROM_ROUND
-    if early or stage.brief.mode is not Mode.FULL:
-        return False
-    if stage.brief.programme is not None and await programme.active(stage):
-        return False  # a child still running or eligible: never sufficient
-    if any(
-        s.stale or (s.status is not CriterionStatus.ANSWERED and s.search_value != "none")
-        for s in assessment.states.values()
-    ):
-        return False
-    if await _unprocessed(stage):
-        return False
-    return not await knowledge.unverified_links(stage.brief.project_id, stage.scope_keys)
-
-
-async def _unprocessed(stage: Stage) -> int:
-    """Selected links and passages the run still owns (a programme: its research view)."""
-    work: Stage | None = stage
-    if stage.brief.programme is not None:
-        stage, work = await programme.refresh(stage)
-    if work is None:
-        return 0
-    return await pending_count(work) + len(
-        await stage.corpus.unextracted(work.brief, stage.excluded_documents)
-    )
-
-
-def _query(value: Mapping[str, Any]) -> Query:
-    return Query(
-        value["text"], value["language"], tuple(value["criterion_ids"]), value.get("intent")
-    )
-
-
 # --------------------------------------------------------------------------- report
 
 
@@ -420,6 +516,10 @@ async def report(stage: Stage, knowledge: Knowledge, ended: Mapping[str, Any]) -
         else 0
     )
     searched, earlier = await knowledge.searched(brief.project_id, state.run_id)
+    plan = await load_plan(stage, knowledge)
+    latest = await knowledge.latest_assessment(brief)
+    full, view = await views(stage)
+    statuses = await _statuses(full, view if not problems else None, plan, latest)
     facts = Facts(
         stop=stop.value,
         criteria=criteria,
@@ -434,7 +534,9 @@ async def report(stage: Stage, knowledge: Knowledge, ended: Mapping[str, Any]) -
         coverage=coverage,
         delegated=delegated,
         children=children,
-        decomposition=await programme.decomposition_lines(stage) if brief.programme else (),
+        outstanding=outstanding(plan, statuses, brief),
+        planning=_planning_lines(plan, state.run_id)
+        + (await programme.proposal_lines(stage) if brief.programme else ()),
     )
     written = await write(stage, evidence, facts)
     counts = await knowledge.run_counts(state)
@@ -467,6 +569,24 @@ async def report(stage: Stage, knowledge: Knowledge, ended: Mapping[str, Any]) -
     outcome = replace(outcome, dossier_markdown=render_dossier(brief, facts, lines))
     await stage.repo.finish(state, stop.value, to_json(outcome), ledger.active_seconds)
     return outcome
+
+
+def _planning_lines(plan: Plan, run_id: uuid.UUID) -> tuple[str, ...]:
+    """Dossier lines: each planning in the plan's log, and the gaps without work."""
+    lines = []
+    for entry in plan.log:
+        parts = [
+            f"{entry.get(k, 0)} {k}" for k in ("queries", "links", "dispositions") if entry.get(k)
+        ]
+        line = f"Round {entry['round']}: planned {entry['gaps']} gap(s)" + (
+            "; " + ", ".join(parts) if parts else ""
+        )
+        if entry.get("limitations"):
+            line += f"; {entry['limitations']} gap(s) left without work (planning limitation)"
+        if entry.get("unusable"):
+            line += "; the planner's reply was unusable"
+        lines.append(line)
+    return tuple(lines)
 
 
 def _run_lines(outcome: RunOutcome) -> list[str]:

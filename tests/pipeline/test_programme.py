@@ -21,7 +21,9 @@ from pipeline_fakes import (
     SimulatedCrash,
     assess_from_evidence,
     extract_each_passage,
+    gap_refs,
     html,
+    open_gap,
     verify_all,
 )
 from pipeline_harness import PHASE_3, handlers
@@ -38,7 +40,12 @@ from research_engine.pipeline.errors import ConfigError
 from research_engine.pipeline.investigations import cancel, programme_key
 from research_engine.pipeline.ledger import Ledger, Totals
 from research_engine.pipeline.loop import run
-from research_engine.pipeline.schemas import PlannedQuery, QueryPlan, RoundAssessment
+from research_engine.pipeline.schemas import (
+    GapReport,
+    PlannedQuery,
+    ResearchPlan,
+    RoundAssessment,
+)
 
 INTEGRATION = PHASE_3[0]
 
@@ -78,11 +85,12 @@ def _ids(request: dict[str, Any]) -> list[str]:
 
 
 def planner(request: dict[str, Any]) -> BaseModel:
-    return QueryPlan(
+    """One search per criterion researched here that has a gap to plan now."""
+    return ResearchPlan(
         queries=[
-            PlannedQuery(text=TERMS[i], language="en", criterion_ids=[i])
-            for i in _ids(request)
-            if i in TERMS
+            PlannedQuery(text=TERMS[i], language="en", criterion_ids=[i], gap_refs=refs)
+            for i in request["researched_here"]
+            if i in TERMS and (refs := gap_refs(request, i))
         ]
     )
 
@@ -97,7 +105,17 @@ def assessor(partial: tuple[str, ...] = ("c1",)):
         value = inner(request)
         assert isinstance(value, RoundAssessment)
         rows = [
-            r.model_copy(update={"state": "partial", "gaps": ["Named opportunities missing"]})
+            r.model_copy(
+                update={
+                    "state": "partial",
+                    "gaps": [
+                        GapReport(
+                            text="Named opportunities missing",
+                            continues=open_gap(request, r.criterion_id),
+                        )
+                    ],
+                }
+            )
             if r.criterion_id in partial and r.state == "answered"
             else r
             for r in value.criteria
@@ -334,7 +352,7 @@ async def test_takeover_keeps_the_programme_out_of_the_childs_criterion(harness)
 
     plans = [r for role, r in scripted.calls if role == "planner"]
     programme_plans = [r for r in plans if "k1" not in _ids(r)]
-    assert programme_plans and all(_ids(r) == ["c1"] for r in programme_plans)
+    assert programme_plans and all(r["researched_here"] == ["c1"] for r in programme_plans)
     assert (TERMS["c2"], "en") not in w.searches  # nobody owns c2 but the child
     extractions = [r for role, r in scripted.calls if role == "extractor"]
     for request in extractions:
@@ -342,10 +360,10 @@ async def test_takeover_keeps_the_programme_out_of_the_childs_criterion(harness)
         if "$200" in texts and "k1" not in _ids(request):
             # The child's document reaches the programme only by reintegration.
             assert _ids(request) == ["c2"] and request.get("verified_claims")
-    # The programme still assesses c2, with the child named as its owner.
+    # The programme still assesses c2; its planner sees the child that owns it.
     assessed = [r for role, r in scripted.calls if role == "assessor" and "c1" in _ids(r)]
     assert all("c2" in _ids(r) for r in assessed)
-    assert any(r.get("investigations") for r in assessed)
+    assert all(r.get("investigations") for r in programme_plans)
     assert "researched by the child investigation" in outcome.report_markdown
 
 
@@ -359,7 +377,7 @@ async def test_a_programme_whose_criteria_are_all_taken_over_does_no_discovery(h
     scripted, w = model(), web()
     outcome = await run(brief(harness, everything), harness.deps(scripted, w))
     plans = [r for role, r in scripted.calls if role == "planner"]
-    assert all(_ids(r) == ["k1"] for r in plans)  # only the child planned
+    assert all(r["researched_here"] in (["k1"], []) for r in plans)  # only the child searched
     searched = {q for q, _ in w.searches}
     assert TERMS["c1"] not in searched and TERMS["c2"] not in searched
     assert "What agricultural financing" not in " ".join(searched)  # programme question
@@ -497,7 +515,7 @@ async def test_crash_after_admission_resumes_the_saved_child(harness):
 async def test_crash_during_the_child_resumes_the_same_child_run(harness):
     b = brief(harness, CHILD_K)
     scripted = model()
-    scripted.crash_on = ("planner", 2)  # the programme plans first, then the child
+    scripted.crash_on = ("planner", 1)  # authorised children run first: the child plans first
     with pytest.raises(SimulatedCrash):
         await run(b, harness.deps(scripted, web()))
     parent = await _parent_run(harness, b)
@@ -540,7 +558,7 @@ async def test_crash_before_closing_does_not_rerun_the_finished_child(harness):
 async def test_cancelling_a_waiting_programme_cancels_its_child(harness):
     b = brief(harness, CHILD_K)
     scripted = model()
-    scripted.crash_on = ("planner", 2)
+    scripted.crash_on = ("planner", 1)  # the child's planning
     with pytest.raises(SimulatedCrash):
         await run(b, harness.deps(scripted, web()))
     parent = await _parent_run(harness, b)

@@ -5,7 +5,9 @@ are reintegrated into the programme after every child execution.
 Design: docs/hierarchical-investigations-assessment.md §3 (ownership), §4
 (reuse, reintegration, isolation) and §6 (allocation, durable transitions T1–T3,
 guards, invariants I1–I10). There is no separate scheduler: the programme's own
-round loop calls ``investigate`` after its assessment.
+round loop calls ``investigate`` at the start of every round, before any planning or
+discovery of its own, so authorised children are never pre-empted by newly proposed
+work and the programme's own research cannot spend their allocation first.
 
 - **Ownership:** a child owns its question and criteria. ``takes_over`` parent
   criteria are not researched by the programme while that child is open; the
@@ -43,7 +45,6 @@ from research_engine.db.models import (
     UsageRecord,
 )
 from research_engine.db.session import Database
-from research_engine.pipeline.assess import AssessmentOutcome
 from research_engine.pipeline.brief import Brief, Criterion, Limits, Mode
 from research_engine.pipeline.corpus import criterion_key
 from research_engine.pipeline.discovery import Query
@@ -62,6 +63,7 @@ from research_engine.pipeline.outcome import CriterionState, CriterionStatus
 from research_engine.pipeline.schemas import ProposedInvestigation
 from research_engine.pipeline.stage import Stage
 from research_engine.pipeline.verify import verify
+from research_engine.pipeline.work import Plan
 from research_engine.services.tasks import transition
 
 # Each allocation leaves this share free in the programme's research allowance for
@@ -252,8 +254,9 @@ def execution_context(
     owns: bool,
 ) -> dict[str, Any]:
     """What this execution can do now, kept apart from what further research is
-    worth: the assessor otherwise plans searches that a retained-only execution
-    cannot run. Deterministic, from the brief, the ledger and the run's settings."""
+    worth: the planner's request, and the loop's gap statuses (work this execution
+    can run, or only a later one). Deterministic, from the brief, the ledger and the
+    run's settings."""
     brief, totals, limits = stage.brief, stage.ledger.totals, stage.brief.limits
     full = brief.mode is Mode.FULL
     unavailable: dict[str, str] = {}
@@ -343,11 +346,6 @@ async def ran_children(stage: Stage) -> bool:
 async def awaiting_approval(stage: Stage) -> bool:
     _, kids = await load(stage)
     return any(c.proposal for c in kids)
-
-
-async def runnable(stage: Stage) -> bool:
-    """An eligible child whose allocation would fit now."""
-    return any(allocate(stage, c) is not None for c in await eligible(stage))
 
 
 async def active(stage: Stage) -> bool:
@@ -712,24 +710,25 @@ async def consider(
     proposals: list[ProposedInvestigation],
     states: Mapping[str, CriterionState],
     round_no: int,
-) -> int:
+) -> list[str | None]:
     """Accept or refuse each proposal; accepted ones become child tasks awaiting a
-    person. Returns how many were accepted in this call."""
+    person. Returns the new task id for each proposal (None when refused)."""
     settings = stage.brief.programme
+    created: list[str | None] = [None] * len(proposals)
     if not proposals or settings is None or settings.decomposition != "propose":
-        return 0
+        return created
     accepted = 0
     async with stage.corpus.db.transaction() as session:
         task = await find(session, stage.brief.project_id, programme_key(stage.brief))
         parent = await session.get(ResearchRun, stage.run.run_id, with_for_update=True)
         if task is None or parent is None:
-            return 0
+            return created
         rows = await children(session, task)
         kids = [Child(r.id, r.status, {**r.provenance, "key": r.canonical_key}) for r in rows]
         made = len(parent.settings.get("proposals_accepted") or [])
         rejected = list(task.provenance.get("rejected_proposals") or [])
         new: list[dict[str, Any]] = []
-        for proposal in proposals:
+        for index, proposal in enumerate(proposals):
             reason, key = check(stage.brief, proposal, states, kids, task.id)
             if reason is None and made + accepted >= settings.max_proposals:
                 reason = "the proposal limit for this execution is reached"
@@ -767,40 +766,23 @@ async def consider(
             await session.flush()
             kids.append(Child(child.id, child.status, {**child.provenance, "key": key}))
             new.append({"task": str(child.id), "question": proposal.question})
+            created[index] = str(child.id)
             accepted += 1
         task.provenance = {**task.provenance, "rejected_proposals": rejected[-REJECTIONS_SHOWN:]}
         parent.settings = {
             **parent.settings,
             "proposals_accepted": [*(parent.settings.get("proposals_accepted") or []), *new],
         }
-    return accepted
+    return created
 
 
-async def record_decomposition(
-    stage: Stage, result: AssessmentOutcome, accepted: int, round_no: int
+async def suggest_continuations(
+    stage: Stage, suggestions: list[tuple[str, str, list[str]]], round_no: int
 ) -> None:
-    """Each propose-mode assessment's decomposition outcome, on the programme run:
-    proposals made and accepted, continuations suggested and the assessor's note on
-    why it proposed nothing. A suggested continuation is also noted on the child; it
-    authorises nothing."""
-    gaps = sum(s.status is not CriterionStatus.ANSWERED for s in result.assessment.states.values())
-    entry = {
-        "round": round_no,
-        "proposed": len(result.proposals),
-        "accepted": accepted,
-        "continuations": [{"task": t, "reason": r} for t, r in result.continuations],
-        "note": " ".join(result.proposal_notes),
-        "criteria_not_answered": gaps,
-    }
+    """Note on each child that the planner suggests running it again; this
+    authorises nothing (a person decides)."""
     async with stage.corpus.db.transaction() as session:
-        parent = await session.get(ResearchRun, stage.run.run_id, with_for_update=True)
-        if parent is None:
-            return
-        parent.settings = {
-            **parent.settings,
-            "decomposition": [*(parent.settings.get("decomposition") or []), entry],
-        }
-        for task_id, reason in result.continuations:
+        for task_id, reason, _ in suggestions:
             task = await session.get(ResearchTask, uuid.UUID(task_id), with_for_update=True)
             if task is None:
                 continue
@@ -816,33 +798,38 @@ async def record_decomposition(
             task.provenance = {**task.provenance, "continuation_suggested": noted[-5:]}
 
 
-async def decomposition_lines(stage: Stage) -> tuple[str, ...]:
-    """Dossier lines: each propose-mode assessment's outcome in this execution, the
-    proposals it refused and the continuations it suggested."""
-    settings = await _run_settings(stage)
+async def gap_children(stage: Stage, plan: Plan) -> dict[str, tuple[str, ...]]:
+    """Per gap, the states (``child_state``) of the children serving it: those the
+    planner proposed or suggested continuing for it, and open children taking over
+    its criterion. A suggested continuation of a child that is not researching waits
+    for a person."""
     _, kids = await load(stage)
-    questions = {str(c.task_id): c.question for c in kids}
-    lines = []
-    for entry in settings.get("decomposition") or []:
-        line = (
-            f"Round {entry['round']}: {entry['proposed']} proposed, {entry['accepted']} accepted"
-            f", {len(entry['continuations'])} continuations suggested;"
-            f" {entry['criteria_not_answered']} criteria not answered"
-        )
-        if entry["note"]:
-            line += f"; assessor's note: {entry['note']}"
-        elif (
-            not entry["proposed"] and not entry["continuations"] and entry["criteria_not_answered"]
-        ):
-            line += "; the assessor gave no reason for proposing nothing"
-        lines.append(line)
-        lines += [
-            f"Round {entry['round']}: continue \u201c{questions.get(c['task'], c['task'])}\u201d: "
-            f"{c['reason']}"
-            for c in entry["continuations"]
-        ]
+    done = {d["task"] for d in (await _run_settings(stage)).get("children_done") or []}
+    states = {str(c.task_id): child_state(c, done) for c in kids}
+    result: dict[str, list[str]] = {}
+    for task, link in plan.children.items():
+        state = states.get(task)
+        if state is None:
+            continue
+        if link.get("kind") == "continuation" and state not in {"running", "authorised"}:
+            state = "awaiting_authorisation"
+        for gap in link.get("gaps") or ():
+            result.setdefault(gap, []).append(state)
+    for child in kids:
+        if not child.open:
+            continue
+        for gap in plan.gaps.values():
+            if gap.key in (child.record.get("takes_over") or ()):
+                result.setdefault(gap.id, []).append(states[str(child.task_id)])
+    return {g: tuple(v) for g, v in result.items()}
+
+
+async def proposal_lines(stage: Stage) -> tuple[str, ...]:
+    """Dossier lines: proposals this execution refused, and those accepted that
+    await a person."""
+    settings = await _run_settings(stage)
     run = str(stage.run.run_id)
-    lines += [
+    lines = [
         f"Round {r.get('round')}: refused \u201c{r['question']}\u201d: {r['reason']}"
         for r in await rejected(stage)
         if r.get("run_id") == run
@@ -918,6 +905,7 @@ async def write_summary(db: Database, brief: Brief, artifact_dir: Path | None) -
                 )
         own = [e for e in record.get("executions", []) if e.get("run_id")]
         latest_summary = ""
+        latest_plan: dict[str, Any] = {}
         for execution in own:
             run_id = execution["run_id"]
             row_run = runs.get(run_id)
@@ -929,12 +917,22 @@ async def write_summary(db: Database, brief: Brief, artifact_dir: Path | None) -
                 + f": {execution.get('stop', row_run.status if row_run else 'unknown')}"
                 + f"; spend ${spend.get(run_id, Decimal(0))}; files {files}"
             )
-            for entry in (row_run.settings or {}).get("decomposition") or [] if row_run else []:
-                if entry.get("note"):
-                    out.append(f"  - Round {entry['round']}, no proposal: {entry['note']}")
             if row_run is not None:
                 outcome = (row_run.settings or {}).get("outcome") or {}
                 latest_summary = outcome.get("summary_markdown") or latest_summary
+                latest_plan = (row_run.settings or {}).get("plan") or latest_plan
+        gaps = (latest_plan.get("gaps") or {}).values()
+        if gaps:
+            out += ["", "Open gaps in the latest research plan:", ""]
+            out += [
+                f"- {g['text']}"
+                + (
+                    f" ({g['disposition'].replace('_', ' ')}: {g['reason']})"
+                    if g.get("disposition")
+                    else ""
+                )
+                for g in gaps
+            ]
         if latest_summary:
             body = latest_summary.split("## Executive summary", 1)[-1].split("## Sources")[0]
             out += ["", "Latest executive summary:", "", body.strip()]

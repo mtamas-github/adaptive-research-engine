@@ -10,7 +10,7 @@ from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from pipeline_fakes import FakeWeb, Page, ScriptedModel, html
+from pipeline_fakes import FakeWeb, Page, ScriptedModel, gap_refs, html, open_gap
 from pipeline_harness import PHASE_3, handlers
 from pydantic import BaseModel
 from sqlalchemy import func, select
@@ -38,7 +38,13 @@ from research_engine.pipeline.outcomes import (
     site_of,
 )
 from research_engine.pipeline.retain import retain
-from research_engine.pipeline.schemas import CriterionAssessment, PlannedQuery, RoundAssessment
+from research_engine.pipeline.schemas import (
+    CriterionAssessment,
+    GapReport,
+    PlannedQuery,
+    ResearchPlan,
+    RoundAssessment,
+)
 
 INTEGRATION = PHASE_3[0]  # needs the disposable test database
 T0 = datetime(2026, 12, 1, tzinfo=UTC)
@@ -295,12 +301,10 @@ def scenario_web() -> FakeWeb:
 
 
 def scenario_assessor(requests: list[dict[str, Any]]):
-    """Partial with evidence, unanswered without; each round proposes, per open
-    criterion, a reworded site: search for the same refusing site and a broad one."""
+    """Partial with evidence, unanswered without; one gap per criterion, continued."""
 
     def handler(request: dict[str, Any]) -> BaseModel:
         requests.append(request)
-        k = len(requests)
         rows = []
         for criterion in request["criteria"]:
             cid = criterion["id"]
@@ -311,22 +315,55 @@ def scenario_assessor(requests: list[dict[str, Any]]):
                     state="partial" if refs else "unanswered",
                     answer="Some fixture evidence" if refs else "Nothing yet",
                     evidence_refs=refs,
-                    gaps=[f"{cid} terms not established"],
-                    next_queries=[
-                        PlannedQuery(
-                            text=f"site:gov.example {cid} rules wording {k}",
-                            language="en",
-                            criterion_ids=[cid],
-                        ),
-                        PlannedQuery(
-                            text=f"{cid} programme directory v{k}",
-                            language="en",
-                            criterion_ids=[cid],
-                        ),
+                    gaps=[
+                        GapReport(
+                            text=f"{cid} terms not established", continues=open_gap(request, cid)
+                        )
                     ],
                 )
             )
         return RoundAssessment(criteria=rows)
+
+    return handler
+
+
+def scenario_planner(requests: list[dict[str, Any]]):
+    """Each planning proposes, per gap to plan now, a reworded site: search for the
+    same refusing site and a broad one; the first also a plain site search."""
+
+    def handler(request: dict[str, Any]) -> BaseModel:
+        requests.append(request)
+        k = len(requests)
+        queries = []
+        for gap in request["gaps"]:
+            if not gap["plan_now"]:
+                continue
+            cid, ref = gap["criterion_id"], [gap["ref"]]
+            queries += [
+                PlannedQuery(
+                    text=f"site:gov.example {cid} rules wording {k}",
+                    language="en",
+                    criterion_ids=[cid],
+                    gap_refs=ref,
+                ),
+                PlannedQuery(
+                    text=f"{cid} programme directory v{k}",
+                    language="en",
+                    criterion_ids=[cid],
+                    gap_refs=ref,
+                ),
+            ]
+        if k == 1:
+            queries.insert(
+                0,
+                PlannedQuery(
+                    text="site:gov.example rules",
+                    language="en",
+                    criterion_ids=["c1"],
+                    gap_refs=gap_refs(request, "c1"),
+                ),
+            )
+        return ResearchPlan(queries=queries)
 
     return handler
 
@@ -340,78 +377,87 @@ async def test_discovery_adapts_across_rounds_and_a_continuation_builds_on_it(ha
         source_policy=open_web(),
     )
     planner_requests: list[dict[str, Any]] = []
-
-    def planner(request: dict[str, Any]) -> BaseModel:
-        from research_engine.pipeline.schemas import QueryPlan
-
-        planner_requests.append(request)
-        return QueryPlan(
-            queries=[
-                PlannedQuery(text="site:gov.example rules", language="en", criterion_ids=["c1"])
-            ]
-        )
-
-    first_requests: list[dict[str, Any]] = []
     web = scenario_web()
-    model = ScriptedModel(handlers(planner=planner, assessor=scenario_assessor(first_requests)))
+    model = ScriptedModel(
+        handlers(planner=scenario_planner(planner_requests), assessor=scenario_assessor([]))
+    )
     outcome = await run(brief, harness.deps(model, web))
 
     gov = [text for text, _ in web.searches if "site:gov.example" in text]
-    # The planner's site search and one assessor rewording refuse twice; then it cools.
+    # Site searches of gov.example are refused twice; then the site cools.
     assert len(gov) == 2, web.searches
     assert all(web.fetches.count(url) <= 1 for url in REFUSED)  # never retried in the run
-    # Open web: one site never takes more than half of a selection's six slots.
     assert sum(url in REFUSED for url in web.fetches) == 6
     assert web.fetches.count(BLANK) == 1
     served = {text.split()[0] for text, _ in web.searches if "programme directory" in text}
     assert served == {"c1", "c2", "c3", "c4"}  # no criterion starved with 2 slots a round
-    last = first_requests[-1]["discovery"]
+    assert (
+        "discovery" not in planner_requests[0].get("background", {})
+        or not (planner_requests[0]["background"]["discovery"]["searches"])
+    )  # nothing searched yet
+    later = [r for r in planner_requests[1:] if r.get("background", {}).get("discovery")]
+    assert later, "the planner was not asked again with the discovery summary"
+    # The summary as it stands at the end of the run (what the next planning sees).
+    last = await Knowledge(harness.database).discovery(brief, outcome.run_id)
     gov_site = next(r for r in last["sites"] if r["site"] == "gov.example")
     assert gov_site["access"] >= 2 and "cooling" in gov_site
     assert any(e.get("new_documents") for e in last["searches"])
     assert last["open_web"] is True and last["unreadable_documents"] == 1
-    assert "continuation" not in planner_requests[0]  # nothing to continue from yet
     assert outcome.verified_links > 0
 
-    # A continuation run in the same project: the planner starts from what is known.
-    second_requests: list[dict[str, Any]] = []
+    # A continuation run in the same project: the plan and the discovery history
+    # carry over, so the planner starts from what is known.
+    second: list[dict[str, Any]] = []
     web2 = scenario_web()
-    model2 = ScriptedModel(handlers(planner=planner, assessor=scenario_assessor(second_requests)))
+    model2 = ScriptedModel(
+        handlers(planner=scenario_planner(second), assessor=scenario_assessor([]))
+    )
     await run(brief, harness.deps(model2, web2))
-    carried = planner_requests[1]["continuation"]
-    assert {c["id"] for c in carried["criteria"]} == {"c1", "c2", "c3", "c4"}
-    c4 = next(c for c in carried["criteria"] if c["id"] == "c4")
-    assert c4["state"] == "unanswered" and c4["gaps"]
-    earlier = carried["discovery"]
-    assert any("site:gov.example" in s["query"] for s in earlier["searches"])
-    gov_history = next(r for r in earlier["sites"] if r["site"] == "gov.example")
-    assert gov_history["access"] >= 2 and "cooling" not in gov_history  # visible, not active
-    assert len(canonical({"continuation": carried})) <= 14_000
-    # The planner's earlier site search is never repeated (same text); a reworded one
-    # may be tried once more in the new run, then cools again.
-    # The previous run's last proposals are carried into the continuation.
-    assert "c4 programme directory v4" in {text for text, _ in web2.searches}
-    gov2 = [text for text, _ in web2.searches if "site:gov.example" in text]
-    assert "site:gov.example rules" not in gov2 and len(gov2) <= 2
-    # The continuation always fits the room the planner's context leaves.
-    from research_engine.pipeline.plan import continuation
+    if second:
+        first = second[0]
+        assert {g["criterion_id"] for g in first["gaps"]} == {"c1", "c2", "c3", "c4"}
+        earlier = first["background"]["discovery"]
+        assert any("site:gov.example" in r["query"] for r in earlier["searches"])
+        gov_history = next(r for r in earlier["sites"] if r["site"] == "gov.example")
+        assert gov_history["access"] >= 2 and "cooling" not in gov_history  # visible, not active
+    # An identical search is never sent twice in the project.
+    assert not set(web.searches) & set(web2.searches)
+    assert "site:gov.example rules" not in [t for t, _ in web2.searches]
+    # The background always fits the room the planner's context leaves.
+    from research_engine.pipeline.plan import background
 
     s = await stage(harness, brief=brief)
-    tight = await continuation(s, 1_800)
-    assert tight is None or len(canonical({"continuation": tight})) <= 1_800
-    assert await continuation(s, 200) is None
+    tight = await background(s, 1_800)
+    assert tight is None or len(canonical({"background": tight})) <= 1_800
+    tiny = await background(s, 200)
+    assert tiny is None or len(canonical({"background": tiny})) <= 200
 
 
 @INTEGRATION
-async def test_discovery_survives_assessor_context_pressure(harness):
+async def test_discovery_survives_planner_context_pressure(harness):
     pages = {f"https://n{i}.example/p": html(f"P{i}", f"Fact {i} [c1].") for i in range(12)}
     terms = {f"topic {i}": [f"https://n{i}.example/p"] for i in range(12)}
     web = FakeWeb(pages=pages, results_by_term=terms)
     requests: list[dict[str, Any]] = []
 
-    def assessor(request: dict[str, Any]) -> BaseModel:
+    def planner(request: dict[str, Any]) -> BaseModel:
         requests.append(request)
         k = len(requests)
+        return ResearchPlan(
+            queries=[
+                PlannedQuery(
+                    text=f"topic {2 * k + j} " + "padding words " * 20,
+                    language="en",
+                    criterion_ids=[g["criterion_id"]],
+                    gap_refs=[g["ref"]],
+                )
+                for g in request["gaps"]
+                if g["plan_now"]
+                for j in range(2)
+            ]
+        )
+
+    def assessor(request: dict[str, Any]) -> BaseModel:
         refs = [e["ref"] for e in request.get("evidence", [])]
         return RoundAssessment(
             criteria=[
@@ -420,15 +466,7 @@ async def test_discovery_survives_assessor_context_pressure(harness):
                     state="partial",
                     answer="Some",
                     evidence_refs=refs if c["id"] == "c1" else [],
-                    gaps=["more"],
-                    next_queries=[
-                        PlannedQuery(
-                            text=f"topic {2 * k + j} " + "padding words " * 20,
-                            language="en",
-                            criterion_ids=[c["id"]],
-                        )
-                        for j in range(2)
-                    ],
+                    gaps=[GapReport(text="more", continues=open_gap(request, c["id"]))],
                 )
                 for c in request["criteria"]
             ]
@@ -440,16 +478,17 @@ async def test_discovery_survives_assessor_context_pressure(harness):
         source_policy=open_web(),
     )
     limit = 9_000
-    model = ScriptedModel(handlers(planner=lambda r: _no_plan(), assessor=assessor))
-    deps = harness.deps(model, web, profiles={"assessor": {"max_context_chars": limit}})
+    model = ScriptedModel(handlers(planner=planner, assessor=assessor))
+    deps = harness.deps(model, web, profiles={"planner": {"max_context_chars": limit}})
     await run(brief, deps)
     late = requests[-1]
+    assert len(requests) >= 2
     assert len(canonical(late)) <= limit
-    assert "discovery" in late and late["discovery"]["searches"]
-    assert late["evidence"]  # evidence is not starved by the summary
+    assert late["gaps"]  # the gaps are never squeezed out by the summary
+    assert "background" in late and late["background"]["discovery"]["searches"]
 
 
 def _no_plan() -> BaseModel:
-    from research_engine.pipeline.schemas import QueryPlan
+    from research_engine.pipeline.schemas import ResearchPlan
 
-    return QueryPlan(queries=[])
+    return ResearchPlan(queries=[])

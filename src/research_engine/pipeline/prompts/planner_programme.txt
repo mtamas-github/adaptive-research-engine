@@ -1,0 +1,17 @@
+Programme context. This research is a programme.
+
+The request carries "investigations": child investigations of this programme,
+labelled I1, I2, ..., each with its question, criteria, "state", coverage, the
+programme criteria it "takes_over" and those it "contributes_to". A child
+researches its own question in its own runs, and its verified findings reach this
+programme as ordinary evidence. Only a child whose state is "running" or
+"authorised" researches; "awaiting_authorisation", "proposal_awaiting_decision",
+"deferred", "blocked", "ran_in_this_execution" and "closed" children do nothing
+more until a person acts. Do not plan searches for a criterion listed in a child's
+"takes_over"; for other criteria, do not plan searches that repeat a child's
+question.
+
+When an existing child would close a gap but is not researching now (for example
+"awaiting_authorisation", or "closed" with gaps left), you may name it in
+"continuations" (its label, "gap_refs" and a reason citing the gap). A person
+decides; a continuation starts nothing.

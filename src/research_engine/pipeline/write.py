@@ -77,8 +77,10 @@ class Facts:
     children: tuple[str, ...] = ()
     # Dossier only: distinct searches run by the project's other executions.
     earlier_searches: int = 0
-    # Dossier only: the programme's decomposition outcome per assessment.
-    decomposition: tuple[str, ...] = ()
+    # Open gaps of the research plan: (criterion, gap, status, what it waits for).
+    outstanding: tuple[tuple[str, str, str, str], ...] = ()
+    # Dossier only: each planning of this execution, and proposals refused or waiting.
+    planning: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -709,6 +711,8 @@ def _render(
         limitations = _limitations(brief, facts)
         if limitations:
             out += ["", "## Research limitations", "", *limitations]
+        if facts.outstanding:
+            out += ["", "## Outstanding research", "", *_outstanding(facts)]
         for table in narrative.tables:
             out += ["", f"### {table.title}", ""]
             out.append("| " + " | ".join(_cell(c) for c in [*table.columns, "Sources"]) + " |")
@@ -743,6 +747,15 @@ def _coverage_line(brief: Brief, facts: Facts) -> str:
     elif facts.coverage:
         line += f" (overall: {facts.coverage.replace('_', ' ')})"
     return line + "."
+
+
+def _outstanding(facts: Facts) -> list[str]:
+    """Every open gap with what it waits for: the next dependency, task or decision."""
+    rows = [
+        f"| {_cell(criterion)} | {_cell(gap)} | {status.replace('_', ' ')} | {_cell(waits)} |"
+        for criterion, gap, status, waits in facts.outstanding
+    ]
+    return ["| Criterion | Gap | Status | Waits for |", "|---|---|---|---|", *rows]
 
 
 def _limitations(brief: Brief, facts: Facts) -> list[str]:
@@ -785,9 +798,9 @@ def render_dossier(brief: Brief, facts: Facts, run_lines: list[str]) -> str:
     if facts.children:
         out += ["", "## Child executions", ""]
         out += [f"- {line}" for line in facts.children]
-    if facts.decomposition:
-        out += ["", "## Decomposition", ""]
-        out += [f"- {line}" for line in facts.decomposition]
+    if facts.planning:
+        out += ["", "## Planning", ""]
+        out += [f"- {line}" for line in facts.planning]
     out += _appendix(facts)
     return "\n".join(out) + "\n"
 

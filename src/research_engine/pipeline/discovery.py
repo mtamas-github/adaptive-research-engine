@@ -14,8 +14,7 @@
   ids; a query serving several criteria counts for each and is placed by its most
   open one, not its lowest-numbered). So when a round has fewer slots than open
   criteria, the slots rotate to the least-searched criteria across rounds, while
-  the assessor's proposals (made only for unanswered criteria) decide what is
-  needed. Within a tie a language not yet used this round is preferred. A query restricted to a host the policy does not
+  the research plan's queued searches (``pipeline.work``) decide what is needed. Within a tie a language not yet used this round is preferred. A query restricted to a host the policy does not
   review (``site:``) is never sent, nor one for a site cooling in this run
   (``pipeline.outcomes``), and a round sends at most one ``site:`` search per site,
   so rewordings of one restricted search are not sent together.
@@ -38,13 +37,13 @@ from decimal import Decimal
 from typing import Any
 from urllib.parse import urlsplit
 
+from research_engine.pipeline.approaches import approach, keys_of, record_keys
+from research_engine.pipeline.approaches import states as approach_states
 from research_engine.pipeline.boundary import SearchHit
 from research_engine.pipeline.brief import Brief
 from research_engine.pipeline.caller import digest
 from research_engine.pipeline.corpus import criterion_key
 from research_engine.pipeline.errors import ProviderError, ProviderUnavailable
-from research_engine.pipeline.intents import keys_of, record_keys, resolve
-from research_engine.pipeline.intents import states as intent_states
 from research_engine.pipeline.ledger import Bound, Kind
 from research_engine.pipeline.outcome import CriterionStatus
 from research_engine.pipeline.outcomes import (
@@ -69,7 +68,7 @@ class Query:
     text: str
     language: str
     criterion_ids: tuple[str, ...]
-    intent: str | None = None  # as proposed; resolved by ``intents``
+    gap_ids: tuple[str, ...] = ()  # the research plan's gaps it serves (``pipeline.work``)
 
 
 @dataclass(frozen=True)
@@ -114,20 +113,23 @@ async def unattempted(
     queries: list[Query],
     states: Mapping[str, CriterionStatus] | None = None,
     values: Mapping[str, str] | None = None,
+    *,
+    cap: bool = True,
 ) -> list[Query]:
     """Queries not yet sent in this project, without duplicates, ordered across
-    criteria (see the module notes) and capped per round. Queries of a cooling or
-    exhausted intent are held back, as are queries serving only criteria with no
-    further search value; at most one query per intent is chosen per round."""
+    criteria (see the module notes). Queries of a cooling or exhausted approach
+    (``pipeline.approaches``) are held back, as are queries serving only criteria
+    with no further search value. With ``cap``, at most one query per approach and
+    one ``site:`` query per site are chosen, up to the round's query limit; without
+    it, every runnable query is returned (the plan's queue)."""
     sent = await stage.corpus.attempted_queries(stage.brief.project_id)
     history = await load(stage.corpus.db, stage.brief.project_id)
     cool = cooling(history, stage.run.run_id)
-    intents = resolve(history, stage.brief)
-    intent_state = intent_states(history, intents, stage.run.run_id)
+    held = approach_states(history, stage.brief, stage.run.run_id)
     values = values or {}
     spent = _spent(stage, history)
     fresh: dict[str, Query] = {}
-    intent_of: dict[str, str] = {}
+    approach_of: dict[str, str] = {}
     for query in queries:
         identity = query_identity(stage.brief, query)
         site = site_of(query.text)
@@ -136,23 +138,24 @@ async def unattempted(
         if query.criterion_ids and all(values.get(c) == "none" for c in query.criterion_ids):
             continue  # every criterion it serves has no further search value
         keys = keys_of(stage.brief, query.criterion_ids)
-        found = intents.match(query.text, query.intent, keys, query.language)
-        if found is not None and intent_state.get(found) in {"cooling", "exhausted"}:
+        key = approach(query.gap_ids, keys, query.text, query.language)
+        if held.get(key) in {"cooling", "exhausted"}:
             continue
-        found = found or intents.new_query_id(query.text, query.intent, query.language, keys)
-        intent_of[identity] = f"{found}:{query.language}"  # one per intent and language
+        approach_of[identity] = key
         fresh.setdefault(identity, query)
     ordered = order_queries(stage.brief, list(fresh.values()), states or {}, spent, values)
+    if not cap:
+        return ordered
     sites: set[str] = set()
     taken: set[str] = set()
     chosen: list[Query] = []
-    for query in ordered:  # one site-restricted search per site, one search per intent
+    for query in ordered:  # one site-restricted search per site, one search per approach
         site = site_of(query.text)
-        intent = intent_of[query_identity(stage.brief, query)]
-        if (site and site in sites) or intent in taken:
+        key = approach_of[query_identity(stage.brief, query)]
+        if (site and site in sites) or key in taken:
             continue
         sites.add(site or "")
-        taken.add(intent)
+        taken.add(key)
         chosen.append(query)
     return chosen[: stage.brief.limits.queries_per_round]
 
@@ -273,7 +276,7 @@ async def _search_one(stage: Stage, query: Query) -> tuple[SearchHit, ...]:
                 "language": query.language,
                 "criterion_ids": list(query.criterion_ids),
                 "criterion_keys": sorted(keys_of(stage.brief, query.criterion_ids)),
-                **({"intent": query.intent} if query.intent else {}),
+                **({"gap_ids": list(query.gap_ids)} if query.gap_ids else {}),
             },
         )
         await stage.repo.begin(stage.run, dispatch)

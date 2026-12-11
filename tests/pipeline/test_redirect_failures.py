@@ -12,7 +12,7 @@ from typing import Any
 
 import httpx
 import pytest
-from pipeline_fakes import FakeWeb, ScriptedModel, html
+from pipeline_fakes import FakeWeb, ScriptedModel, html, plan_queries
 from pipeline_harness import PHASE_3, handlers
 from sqlalchemy import select
 from test_open_web_policy import open_web
@@ -158,7 +158,7 @@ async def test_research_continues_past_a_malformed_redirect_and_writes_its_repor
         pages={url: html("Kit", "Rates [c1] [c2].") for url in hits},
         results_by_term={"kit": hits},
     )
-    model = ScriptedModel(handlers(planner=lambda r: _plan("media kit")))
+    model = ScriptedModel(handlers(planner=plan_queries(("media kit", "en"))))
     brief = replace(
         harness.brief(max_rounds=3), required_languages=("en",), source_policy=open_web()
     )
@@ -172,9 +172,3 @@ async def test_research_continues_past_a_malformed_redirect_and_writes_its_repor
     history = await load(harness.database, brief.project_id)
     for url in hits[:2]:
         assert [a.kind for a in history.attempts if a.url == url] == ["unreadable"]  # once
-
-
-def _plan(text: str) -> Any:
-    from research_engine.pipeline.schemas import PlannedQuery, QueryPlan
-
-    return QueryPlan(queries=[PlannedQuery(text=text, language="en", criterion_ids=["c1", "c2"])])

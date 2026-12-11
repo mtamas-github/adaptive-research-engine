@@ -109,7 +109,7 @@ class SearchRecord:
     run_id: uuid.UUID
     at: datetime
     outcome: dict[str, Any] | None  # the search_outcome event, when recorded
-    intent: str | None = None  # as declared by the proposer, when it gave one
+    gap_ids: tuple[str, ...] = ()  # the research plan's gaps it served, when recorded
     criterion_keys: tuple[str, ...] = ()  # stable criterion keys, when recorded
 
     @property
@@ -275,7 +275,7 @@ async def load(db: Database, project_id: uuid.UUID) -> History:
                 run_id=run_id,
                 at=at,
                 outcome=outcomes.get(output.get("identity")),
-                intent=output.get("intent") or None,
+                gap_ids=tuple(output.get("gap_ids") or ()),
                 criterion_keys=tuple(output.get("criterion_keys") or ()),
             )
         )
@@ -315,9 +315,9 @@ def _normal(text: str) -> str:
 
 
 def _proposed_criteria(outputs: Any) -> dict[str, tuple[str, ...]]:
-    """Criterion ids of queries the planner or assessor proposed, by query text.
-
-    Searches recorded before criterion ids were stored get theirs from here."""
+    """Criterion ids of queries the planner (or, in earlier runs, the assessor)
+    proposed, by query text. Searches recorded before criterion ids were stored get
+    theirs from here; ``next_queries`` exists only in those earlier records."""
     tags: dict[str, tuple[str, ...]] = {}
     for output in outputs:
         try:
@@ -424,7 +424,7 @@ def summary(
     denied_hosts: dict[str, int],
     passages_not_extracted: int,
 ) -> dict[str, Any]:
-    """The discovery summary the assessor and the continuation planner receive."""
+    """The discovery summary the planner receives."""
     policy = brief.source_policy
     open_web = policy.default is not None
     reviewed = sorted({r.domain for r in policy.rules} | set(policy.permitted_hosts))
@@ -445,15 +445,8 @@ def summary(
         "denied_hosts": denied_hosts,
         "searches": [_search_entry(history, s, run_id) for s in history.searches],
         "sites": _sites(history, cool),
-        "intents": _intents(history, brief, run_id),
         "unreachable": _unreachable_entries(history, run_id),
     }
-
-
-def _intents(history: History, brief: Brief, run_id: uuid.UUID | None) -> list[dict[str, Any]]:
-    from research_engine.pipeline.intents import intent_entries  # intents builds on History
-
-    return intent_entries(history, brief, run_id)
 
 
 def _unreachable_entries(history: History, run_id: uuid.UUID | None) -> list[dict[str, Any]]:
@@ -545,9 +538,8 @@ def fit(discovery: dict[str, Any], max_chars: int) -> dict[str, Any]:
     left out is counted."""
     value = {**discovery, "searches": list(discovery.get("searches", []))}
     value["sites"] = list(discovery.get("sites", []))
-    value["intents"] = list(discovery.get("intents", []))
     value["unreachable"] = list(discovery.get("unreachable", []))
-    absent = [k for k in ("intents", "unreachable") if k not in discovery]
+    absent = [k for k in ("unreachable",) if k not in discovery]
     omitted: Counter[str] = Counter()
 
     def size() -> int:
@@ -565,10 +557,6 @@ def fit(discovery: dict[str, Any], max_chars: int) -> dict[str, Any]:
         index = max(i for i, s in enumerate(sites) if "cooling" not in s or i >= 5)
         sites.pop(index)
         omitted["sites"] += 1
-    intents = value["intents"]  # cooling and exhausted intents come first and stay
-    while size() > max_chars and len(intents) > 10:
-        intents.pop()
-        omitted["intents"] += 1
     gone = value["unreachable"]
     while size() > max_chars and len(gone) > 10:
         gone.pop()
@@ -576,11 +564,6 @@ def fit(discovery: dict[str, Any], max_chars: int) -> dict[str, Any]:
     if size() > max_chars and value.get("reviewed_publishers"):
         omitted["reviewed_publishers"] = len(value["reviewed_publishers"])
         value["reviewed_publishers"] = []
-    if size() > max_chars and any("recent" in i for i in intents):
-        intents[:] = [{k: v for k, v in i.items() if k != "recent"} for i in intents]
-    while size() > max_chars and len(intents) > 5:
-        intents.pop()
-        omitted["intents"] += 1
     while size() > max_chars and searches:
         searches.pop(0)
         omitted["searches"] += 1
@@ -590,9 +573,6 @@ def fit(discovery: dict[str, Any], max_chars: int) -> dict[str, Any]:
     while size() > max_chars and gone:
         gone.pop()
         omitted["unreachable"] += 1
-    while size() > max_chars and intents:
-        intents.pop()
-        omitted["intents"] += 1
     if omitted:
         value["omitted"] = dict(omitted)
     for key in absent:
