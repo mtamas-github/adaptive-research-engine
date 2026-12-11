@@ -26,7 +26,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from research_engine.pipeline.brief import Brief, Criterion
@@ -40,7 +40,12 @@ from research_engine.pipeline.outcome import NOT_ASSESSED, CriterionState, Crite
 from research_engine.pipeline.outcomes import fit
 from research_engine.pipeline.packing import batches
 from research_engine.pipeline.plan import to_query, usable
-from research_engine.pipeline.schemas import CriterionAssessment, RoundAssessment
+from research_engine.pipeline.schemas import (
+    CriterionAssessment,
+    ProgrammeAssessment,
+    ProposedInvestigation,
+    RoundAssessment,
+)
 from research_engine.pipeline.stage import Stage
 
 SUPPORT_CAP = 12
@@ -51,6 +56,8 @@ LINK_FLOOR = 10  # links are guaranteed at most 1/LINK_FLOOR of the assessor con
 class AssessmentOutcome:
     assessment: Assessment
     next_queries: list[Query]
+    # Programme briefs in propose mode: child investigations the assessor proposed.
+    proposals: list[ProposedInvestigation] = field(default_factory=list)
 
 
 def ranked(evidence: list[EvidenceItem], criterion_id: str) -> list[EvidenceItem]:
@@ -158,8 +165,14 @@ async def assess(
         body = assessment_request(stage.brief, group, selected, evidence, reference_date(stage))
         if stage.investigations:  # programme runs only
             body["investigations"] = [dict(i) for i in stage.investigations]
+        if propose and stage.rejected_proposals:
+            body["rejected_proposals"] = [dict(r) for r in stage.rejected_proposals]
         return body
 
+    programme = stage.brief.programme
+    propose = programme is not None and programme.decomposition == "propose"
+    schema: type[RoundAssessment] = ProgrammeAssessment if propose else RoundAssessment
+    proposals: list[ProposedInvestigation] = []
     groups, oversized = batches(list(stage.brief.criteria), build, limit)
     states = {c.criterion_id: stale_state(previous, c.criterion_id) for c in oversized}
     next_queries: list[Query] = []
@@ -175,11 +188,13 @@ async def assess(
         shown.update((o.url, o) for o in links.values())
         try:
             result = await stage.caller.call(
-                "assessor", body, RoundAssessment, _validator(ids, set(labels), set(links))
+                "assessor", body, schema, _validator(ids, set(labels), set(links))
             )
         except ModelOutputInvalid:
             states.update({i: stale_state(previous, i) for i in ids})
             continue
+        if isinstance(result.value, ProgrammeAssessment):
+            proposals.extend(result.value.investigations)
         for choice in [c for c in result.value.follow_links if c.ref in links][:SELECT_LIMIT]:
             picked = link_choices.setdefault(links[choice.ref].url, [])
             picked.extend(i for i in choice.criterion_ids if i in ids)
@@ -196,7 +211,7 @@ async def assess(
     if shown:
         await record_choices(stage, shown.values(), link_choices)
     ordered = {c.criterion_id: states[c.criterion_id] for c in stage.brief.criteria}
-    return AssessmentOutcome(Assessment(ordered, signature(evidence)), next_queries)
+    return AssessmentOutcome(Assessment(ordered, signature(evidence)), next_queries, proposals)
 
 
 def link_wire(unread: list[Offer]) -> list[dict[str, Any]]:

@@ -26,6 +26,8 @@ class StopReason(StrEnum):
     PROVIDER_UNAVAILABLE = "provider_unavailable"
     INTEGRITY_FAILURE = "integrity_failure"
     REPORT_ONLY = "report_only"
+    # A programme accepted proposed child investigations; a person decides next.
+    CHILDREN_PROPOSED = "children_proposed"
 
 
 class ReportKind(StrEnum):

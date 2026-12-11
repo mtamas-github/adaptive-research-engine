@@ -39,6 +39,7 @@ from research_engine.db.models import (
 )
 from research_engine.db.session import Database
 from research_engine.observability import configure_logging
+from research_engine.pipeline.errors import ConfigError
 from research_engine.providers.openai import StructuredProvider
 from research_engine.services.documentation import DocumentationService, DocumentGenerationError
 from research_engine.services.documents import DocumentStore
@@ -63,6 +64,7 @@ for group_name in (
     "domain",
     "plan",
     "assessment",
+    "investigation",
 ):
     group = typer.Typer(no_args_is_help=True)
     app.add_typer(group, name=group_name)
@@ -1198,3 +1200,108 @@ async def _pipeline_run(
     console.print(f"Report: {report}")
     if outcome.dossier_markdown:
         console.print(f"Dossier: {report.with_suffix('.dossier.md')}")
+
+
+# --------------------------------------------------------------------------- investigations
+# A person's actions on persistent investigations (programmes and their children).
+# Automation never closes, defers, cancels, blocks or reopens one.
+
+
+async def _investigation_action(task_id: str, action: str, *args: str) -> None:
+    from research_engine.pipeline import investigations
+
+    database = Database(Settings().database_url)
+    try:
+        async with database.transaction() as session:
+            task = await getattr(investigations, action)(session, identifier(task_id), *args)
+            console.print(f"Investigation {task.id}: {task.status}")
+    except ConfigError as error:
+        console.print(f"[red]{error}[/red]")
+        raise typer.Exit(2) from None
+    finally:
+        await database.close()
+
+
+@for_group["investigation"].command("list")
+def investigation_list(project_id: str) -> None:
+    async def work() -> None:
+        database = Database(Settings().database_url)
+        try:
+            async with database.transaction() as session:
+                rows = await session.scalars(
+                    select(ResearchTask)
+                    .where(
+                        ResearchTask.project_id == identifier(project_id),
+                        ResearchTask.reason == "investigation",
+                    )
+                    .order_by(ResearchTask.depth, ResearchTask.created_at)
+                )
+                for task in rows:
+                    record = task.provenance
+                    reason = record.get("blocked_reason")
+                    console.print(
+                        f"{task.id}  {record.get('role')}  {task.status}"
+                        + (f" ({reason})" if task.status == "blocked" and reason else "")
+                        + f"  coverage {record.get('coverage', 'not_assessed')}  {task.text}"
+                    )
+        finally:
+            await database.close()
+
+    execute(work())
+
+
+@for_group["investigation"].command("show")
+def investigation_show(task_id: str) -> None:
+    async def work() -> None:
+        database = Database(Settings().database_url)
+        try:
+            async with database.transaction() as session:
+                task = await session.get(ResearchTask, identifier(task_id))
+                if task is None or task.provenance.get("kind") != "investigation":
+                    raise ConfigError(f"No investigation {task_id}")
+                console.print(json.dumps({"status": task.status, **task.provenance}, indent=2))
+        except ConfigError as error:
+            console.print(f"[red]{error}[/red]")
+            raise typer.Exit(2) from None
+        finally:
+            await database.close()
+
+    execute(work())
+
+
+@for_group["investigation"].command("approve")
+def investigation_approve(task_id: str, usd: str = typer.Option(...)) -> None:
+    """Approve a proposed child and authorise one execution of it."""
+    execute(_investigation_action(task_id, "approve", usd))
+
+
+@for_group["investigation"].command("reject")
+def investigation_reject(task_id: str) -> None:
+    execute(_investigation_action(task_id, "reject"))
+
+
+@for_group["investigation"].command("defer")
+def investigation_defer(task_id: str) -> None:
+    execute(_investigation_action(task_id, "defer"))
+
+
+@for_group["investigation"].command("authorise")
+def investigation_authorise(task_id: str, usd: str = typer.Option(...)) -> None:
+    """Authorise one more execution of a child investigation."""
+    execute(_investigation_action(task_id, "authorise", usd))
+
+
+@for_group["investigation"].command("close")
+def investigation_close(task_id: str) -> None:
+    execute(_investigation_action(task_id, "close"))
+
+
+@for_group["investigation"].command("reopen")
+def investigation_reopen(task_id: str) -> None:
+    execute(_investigation_action(task_id, "reopen"))
+
+
+@for_group["investigation"].command("block")
+def investigation_block(task_id: str, reason: str = typer.Option(...)) -> None:
+    """Block an investigation: awaiting_input or access_blocked."""
+    execute(_investigation_action(task_id, "block", reason))

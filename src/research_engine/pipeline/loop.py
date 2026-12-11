@@ -105,7 +105,10 @@ async def run(
     ledger = Ledger(brief.limits, totals=state.totals, active_seconds=state.active_seconds)
     prompts = deps.prompts
     if brief.programme is not None:  # programme runs only; simple runs are unchanged
-        prompts = {**prompts, "assessor": prompts["assessor"] + "\n\n" + PROGRAMME_ADDENDUM}
+        addendum = PROGRAMME_ADDENDUM
+        if brief.programme.decomposition == "propose":
+            addendum += "\n\n" + PROPOSALS_ADDENDUM
+        prompts = {**prompts, "assessor": prompts["assessor"] + "\n\n" + addendum}
     caller = Caller(deps.model, deps.profiles, prompts, ledger, repo, state, policy_hash(brief))
     stage = Stage(
         brief,
@@ -121,7 +124,9 @@ async def run(
     if brief.programme is not None:
 
         async def runner(child: Brief, child_run: uuid.UUID) -> RunOutcome:
-            return await run(child, deps, run_id=child_run)
+            outcome = await run(child, deps, run_id=child_run)
+            await programme.write_summary(deps.db, brief, deps.artifact_dir)
+            return outcome
 
         stage = replace(stage, isolated=True, runner=runner)
     elif state.programme_run:  # a child works on its own criteria only
@@ -133,7 +138,9 @@ async def run(
         await repo.save_research(state, ended, ledger.active_seconds)
     else:
         ended = state.research
-    return save_files(await report(stage, knowledge, ended), deps.artifact_dir)
+    outcome = save_files(await report(stage, knowledge, ended), deps.artifact_dir)
+    await programme.write_summary(deps.db, brief, deps.artifact_dir)
+    return outcome
 
 
 def save_files(outcome: RunOutcome, artifact_dir: Path | None) -> RunOutcome:
@@ -150,6 +157,7 @@ def save_files(outcome: RunOutcome, artifact_dir: Path | None) -> RunOutcome:
 
 
 PROGRAMME_ADDENDUM = (PROMPTS / "assessor_programme.txt").read_text()
+PROPOSALS_ADDENDUM = (PROMPTS / "assessor_proposals.txt").read_text()
 
 
 def policy_hash(brief: Brief) -> str:
@@ -248,6 +256,11 @@ async def _round(
         answered = await _complete(stage, knowledge, result.assessment)
         if not answered and await _sufficient(stage, knowledge, result.assessment, round_no):
             stop = StopReason.SUFFICIENT
+        if result.proposals and await programme.consider(
+            stage, result.proposals, result.assessment.states, round_no
+        ):
+            # A person decides on the proposals before more is spent (§7).
+            answered, stop = False, StopReason.CHILDREN_PROPOSED
     await stage.repo.save_round(
         stage.run, round_no, [asdict(q) for q in carried], stage.ledger.active_seconds
     )
@@ -346,10 +359,13 @@ async def report(stage: Stage, knowledge: Knowledge, ended: Mapping[str, Any]) -
     delegated: tuple[tuple[str, str, str], ...] = ()
     children: tuple[str, ...] = ()
     coverage = ""
+    blocked_reason: str | None = None
     if brief.programme is not None:
         stage, work = await programme.refresh(stage)
         delegated, children, active = await programme.report_context(stage)
         coverage = derive_coverage(criteria, children_active=active)
+        if await programme.awaiting_approval(stage):
+            blocked_reason = "proposal"
     unprocessed = (
         len(await stage.corpus.unextracted(work.brief, stage.excluded_documents))
         if not problems and work is not None
@@ -393,6 +409,7 @@ async def report(stage: Stage, knowledge: Knowledge, ended: Mapping[str, Any]) -
         searched_languages=counts.languages,
         review_reason=review,
         coverage=coverage or derive_coverage(criteria),
+        blocked_reason=blocked_reason,
         summary_markdown=written.summary,
     )
     outcome = replace(outcome, dossier_markdown=render_dossier(brief, facts, _run_lines(outcome)))

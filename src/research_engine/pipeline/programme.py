@@ -25,23 +25,40 @@ round loop calls ``investigate`` after its assessment.
 
 from __future__ import annotations
 
+import re
 import uuid
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from decimal import ROUND_FLOOR, Decimal
+from pathlib import Path
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 
-from research_engine.db.models import AcquisitionDocument, ResearchRun, ResearchTask
+from research_engine.db.models import (
+    AcquisitionDocument,
+    ResearchRun,
+    ResearchTask,
+    UsageRecord,
+)
+from research_engine.db.session import Database
 from research_engine.pipeline.brief import Brief, Criterion, Limits, Mode
 from research_engine.pipeline.corpus import criterion_key
 from research_engine.pipeline.discovery import Query
 from research_engine.pipeline.errors import ConfigError
 from research_engine.pipeline.extract import extract
-from research_engine.pipeline.investigations import OPEN, children, find, programme_key
+from research_engine.pipeline.investigations import (
+    OPEN,
+    children,
+    create_proposal,
+    find,
+    investigation_key,
+    programme_key,
+)
 from research_engine.pipeline.ledger import CENT_FRACTION, Bound, Kind, Purpose
+from research_engine.pipeline.outcome import CriterionState, CriterionStatus
+from research_engine.pipeline.schemas import ProposedInvestigation
 from research_engine.pipeline.stage import Stage
 from research_engine.pipeline.verify import verify
 from research_engine.services.tasks import transition
@@ -182,8 +199,17 @@ async def refresh(stage: Stage) -> tuple[Stage, Stage | None]:
         for c in kids
         if c.open
     )
+    settings = stage.brief.programme
     full = replace(
-        stage, isolated=True, excluded_documents=frozenset(excluded), investigations=context
+        stage,
+        isolated=True,
+        excluded_documents=frozenset(excluded),
+        investigations=context,
+        rejected_proposals=(
+            await rejected(stage)
+            if settings is not None and settings.decomposition == "propose"
+            else ()
+        ),
     )
     active = tuple(c for c in stage.brief.criteria if criterion_key(c) not in taken)
     if not active:
@@ -216,6 +242,11 @@ async def eligible(stage: Stage) -> list[Child]:
         and c.authorisation is not None
         and str(c.task_id) not in done
     ]
+
+
+async def awaiting_approval(stage: Stage) -> bool:
+    _, kids = await load(stage)
+    return any(c.proposal for c in kids)
 
 
 async def runnable(stage: Stage) -> bool:
@@ -499,3 +530,221 @@ async def report_context(
         for c in kids
     )
     return delegated, lines, await active(stage)
+
+
+# --------------------------------------------------------------------------- proposals (P3)
+
+WORD = re.compile(r"[a-z0-9]+")
+SIMILAR = 0.6
+REJECTIONS_SHOWN = 10
+
+
+def _words(text: str) -> set[str]:
+    return {w for w in WORD.findall(text.lower()) if len(w) > 2}
+
+
+def overlap(a: str, b: str) -> float:
+    left, right = _words(a), _words(b)
+    union = left | right
+    return len(left & right) / len(union) if union else 1.0
+
+
+def _texts(child: Child) -> list[str]:
+    return [v["text"] for v in (child.record.get("criteria") or {}).values()]
+
+
+def check(
+    brief: Brief,
+    proposal: ProposedInvestigation,
+    states: Mapping[str, CriterionState],
+    kids: list[Child],
+    programme: uuid.UUID,
+) -> tuple[str | None, str]:
+    """§7: the reason a proposal is refused (None when accepted) and its identity.
+    Deterministic; shared vocabulary alone never refuses a proposal."""
+    by_id = {c.criterion_id: criterion_key(c) for c in brief.criteria}
+    named = {i for c in proposal.criteria for i in c.contributes_to} | set(proposal.takes_over)
+    criteria = tuple(
+        Criterion(c.id, c.text, tuple(by_id[i] for i in c.contributes_to if i in by_id))
+        for c in proposal.criteria
+    )
+    key = investigation_key(
+        role="child",
+        parent=programme,
+        question=proposal.question,
+        criterion_keys=(criterion_key(c) for c in criteria),
+        jurisdiction=brief.jurisdiction,
+        languages=brief.required_languages,
+    )
+    if len({c.id for c in proposal.criteria}) != len(proposal.criteria):
+        return "its criterion ids repeat", key
+    if named - set(by_id):
+        return f"unknown programme criteria {sorted(named - set(by_id))}", key
+    for criterion_id in sorted(named):
+        state = states.get(criterion_id)
+        if state is None or state.status is CriterionStatus.ANSWERED:
+            return f"criterion {criterion_id} has no open gap", key
+        if state.search_value == "none" or not state.gaps:
+            return f"criterion {criterion_id} has no recorded gap worth researching", key
+    taken = {by_id[i] for i in proposal.takes_over}
+    if taken & taken_over(kids):
+        return "a criterion it would take over is held by another open child", key
+    contributes = {k for c in criteria for k in c.parents}
+    for kid in kids:
+        if kid.record.get("key") == key or str(kid.task_id) == key:
+            return f"it duplicates investigation {kid.task_id}", key
+        if (
+            set(kid.record.get("takes_over") or ()) == taken
+            and set(kid.record.get("contributes_to") or ()) == contributes
+            and overlap(kid.question, proposal.question) >= SIMILAR
+            and all(
+                any(overlap(c.text, existing) >= SIMILAR for existing in _texts(kid))
+                for c in criteria
+            )
+        ):
+            return f"it is equivalent to investigation {kid.task_id}", key
+    return None, key
+
+
+async def consider(
+    stage: Stage,
+    proposals: list[ProposedInvestigation],
+    states: Mapping[str, CriterionState],
+    round_no: int,
+) -> int:
+    """Accept or refuse each proposal; accepted ones become child tasks awaiting a
+    person. Returns how many were accepted in this call."""
+    settings = stage.brief.programme
+    if not proposals or settings is None or settings.decomposition != "propose":
+        return 0
+    accepted = 0
+    async with stage.corpus.db.transaction() as session:
+        task = await find(session, stage.brief.project_id, programme_key(stage.brief))
+        parent = await session.get(ResearchRun, stage.run.run_id, with_for_update=True)
+        if task is None or parent is None:
+            return 0
+        rows = await children(session, task)
+        kids = [Child(r.id, r.status, {**r.provenance, "key": r.canonical_key}) for r in rows]
+        made = len(parent.settings.get("proposals_accepted") or [])
+        rejected = list(task.provenance.get("rejected_proposals") or [])
+        new: list[dict[str, Any]] = []
+        for proposal in proposals:
+            reason, key = check(stage.brief, proposal, states, kids, task.id)
+            if reason is None and made + accepted >= settings.max_proposals:
+                reason = "the proposal limit for this execution is reached"
+            if reason is not None:
+                rejected.append({"question": proposal.question, "reason": reason})
+                continue
+            by_id = {c.criterion_id: criterion_key(c) for c in stage.brief.criteria}
+            criteria = tuple(
+                Criterion(c.id, c.text, tuple(by_id[i] for i in c.contributes_to))
+                for c in proposal.criteria
+            )
+            child = create_proposal(
+                stage.brief,
+                task,
+                key=key,
+                question=proposal.question,
+                criteria=criteria,
+                takes_over=[by_id[i] for i in proposal.takes_over],
+                proposal={
+                    "reason": proposal.reason,
+                    "requested_usd": str(proposal.requested_usd),
+                    "run_id": str(stage.run.run_id),
+                    "round": round_no,
+                    "at": _now(),
+                },
+            )
+            session.add(child)
+            await session.flush()
+            kids.append(Child(child.id, child.status, {**child.provenance, "key": key}))
+            new.append({"task": str(child.id), "question": proposal.question})
+            accepted += 1
+        task.provenance = {**task.provenance, "rejected_proposals": rejected[-REJECTIONS_SHOWN:]}
+        parent.settings = {
+            **parent.settings,
+            "proposals_accepted": [*(parent.settings.get("proposals_accepted") or []), *new],
+        }
+    return accepted
+
+
+async def rejected(stage: Stage) -> tuple[dict[str, Any], ...]:
+    async with stage.corpus.db.transaction() as session:
+        task = await find(session, stage.brief.project_id, programme_key(stage.brief))
+        return tuple(task.provenance.get("rejected_proposals") or ()) if task else ()
+
+
+# --------------------------------------------------------------------------- programme summary
+
+
+async def write_summary(db: Database, brief: Brief, artifact_dir: Path | None) -> Path | None:
+    """The living programme summary, regenerated after every programme and child
+    execution: each investigation's lifecycle, coverage, authorisations, spend,
+    executive summary, files and open work. Deterministic."""
+    if artifact_dir is None or brief.programme is None:
+        return None
+    async with db.transaction() as session:
+        task = await find(session, brief.project_id, programme_key(brief))
+        if task is None:
+            return None
+        rows = [task, *await children(session, task)]
+        runs: dict[str, ResearchRun] = {}
+        spend: dict[str, Decimal] = {}
+        ids = [
+            e["run_id"] for t in rows for e in t.provenance.get("executions", []) if e.get("run_id")
+        ]
+        for found in await session.scalars(
+            select(ResearchRun).where(ResearchRun.id.in_([uuid.UUID(i) for i in ids]))
+        ):
+            runs[str(found.id)] = found
+        for run_id, total in await session.execute(
+            select(UsageRecord.run_id, func.coalesce(func.sum(UsageRecord.cost), 0))
+            .where(UsageRecord.run_id.in_([uuid.UUID(i) for i in ids]))
+            .group_by(UsageRecord.run_id)
+        ):
+            spend[str(run_id)] = Decimal(total)
+    folder = artifact_dir / "pipeline"
+    out = [f"# Programme: {task.text}", "", f"Updated {_now()}", ""]
+    for i, row in enumerate(rows):
+        record = row.provenance
+        role = "Programme" if i == 0 else "Child"
+        out += [f"## {role}: {row.text}", ""]
+        status = row.status + (
+            f" ({record.get('blocked_reason')})" if row.status == "blocked" else ""
+        )
+        out.append(
+            f"- Investigation {row.id}: {status}; coverage {record.get('coverage', 'not_assessed')}"
+        )
+        if record.get("ready_to_close"):
+            out.append("- Ready for a person to close")
+        if i:
+            open_usd = [a["usd"] for a in record.get("authorisations", []) if not a.get("run_id")]
+            out.append(
+                "- Authorised, not yet run: " + (", ".join(f"${u}" for u in open_usd) or "none")
+            )
+            if record.get("proposal"):
+                p = record["proposal"]
+                out.append(f"- Proposed (${p['requested_usd']} requested): {p['reason']}")
+        own = [e for e in record.get("executions", []) if e.get("run_id")]
+        latest_summary = ""
+        for execution in own:
+            run_id = execution["run_id"]
+            row_run = runs.get(run_id)
+            files = f"{run_id}.md, {run_id}.dossier.md"
+            out.append(
+                f"- Execution {run_id}"
+                + (" (adopted)" if execution.get("adopted") else "")
+                + f": {execution.get('stop', row_run.status if row_run else 'unknown')}"
+                + f"; spend ${spend.get(run_id, Decimal(0))}; files {files}"
+            )
+            if row_run is not None:
+                outcome = (row_run.settings or {}).get("outcome") or {}
+                latest_summary = outcome.get("summary_markdown") or latest_summary
+        if latest_summary:
+            body = latest_summary.split("## Executive summary", 1)[-1].split("## Sources")[0]
+            out += ["", "Latest executive summary:", "", body.strip()]
+        out.append("")
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / f"programme-{task.id}.md"
+    path.write_text("\n".join(out))
+    return path

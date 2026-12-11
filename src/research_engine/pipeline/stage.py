@@ -37,6 +37,8 @@ class Stage:
     excluded_documents: frozenset[uuid.UUID] = frozenset()
     # Programme only: open child investigations, shown to the assessor as context.
     investigations: tuple[Mapping[str, Any], ...] = field(default_factory=tuple)
+    # Programme only, propose mode: proposals refused earlier, with their reasons.
+    rejected_proposals: tuple[Mapping[str, Any], ...] = field(default_factory=tuple)
     # Programme only: runs a child brief as its own pipeline run (``loop.run``).
     runner: Callable[[Brief, uuid.UUID], Awaitable[Any]] | None = None
 

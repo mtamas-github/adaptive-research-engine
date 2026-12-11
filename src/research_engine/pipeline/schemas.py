@@ -53,6 +53,28 @@ class RoundAssessment(StrictModel):
     follow_links: list[LinkChoice] = Field(default_factory=list, max_length=6)
 
 
+class ProposedCriterion(StrictModel):
+    id: str = Field(min_length=1, max_length=20)
+    text: str = Field(min_length=1, max_length=400)
+    # Programme criterion ids this child criterion informs.
+    contributes_to: list[str] = Field(min_length=1, max_length=8)
+
+
+class ProposedInvestigation(StrictModel):
+    """A bounded child investigation the assessor proposes (programme briefs in
+    propose mode only); a person approves it before anything is spent on it."""
+
+    question: str = Field(min_length=1, max_length=500)
+    criteria: list[ProposedCriterion] = Field(min_length=1, max_length=4)
+    takes_over: list[str] = Field(default_factory=list, max_length=8)
+    reason: str = Field(min_length=1, max_length=800)
+    requested_usd: float = Field(gt=0, le=100)
+
+
+class ProgrammeAssessment(RoundAssessment):
+    investigations: list[ProposedInvestigation] = Field(default_factory=list, max_length=4)
+
+
 Classification = Literal["verified_fact", "supported_inference", "provisional", "contradictory"]
 
 

@@ -1,0 +1,8 @@
+Proposals. You may also propose up to the allowed number of bounded child
+investigations in "investigations", only when a programme criterion has a specific
+gap that a narrower question with its own criteria would close. Each proposal gives
+its question, 1–4 criteria (each naming the programme criterion ids it informs in
+"contributes_to"), optional "takes_over" programme criterion ids it would research
+instead of this programme, a reason citing the gap, and "requested_usd". Do not
+propose an investigation that repeats an existing child or one listed in
+"rejected_proposals". Most rounds need no proposal; leave the list empty then.

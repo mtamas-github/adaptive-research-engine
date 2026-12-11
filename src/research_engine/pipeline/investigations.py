@@ -20,6 +20,7 @@ import json
 import uuid
 from collections.abc import Iterable, Mapping
 from datetime import UTC, datetime
+from decimal import Decimal
 from typing import Any
 
 from sqlalchemy import select
@@ -405,3 +406,138 @@ async def cancel(session: AsyncSession, run: ResearchRun) -> None:
             if task is not None and task.status == "running":
                 transition(task, "pending")
     await release(session, run, "cancelled")
+
+
+# --------------------------------------------------------------------------- proposals
+
+
+def create_proposal(
+    brief: Brief,
+    programme: ResearchTask,
+    *,
+    key: str,
+    question: str,
+    criteria: tuple[Criterion, ...],
+    takes_over: list[str],
+    proposal: dict[str, Any],
+) -> ResearchTask:
+    """A proposed child: ``blocked`` with ``blocked_reason=proposal``. It holds no
+    ownership and no authorisation until a person approves it."""
+    child = _task(
+        brief.project_id,
+        key,
+        question,
+        _record(
+            role="child",
+            question=question,
+            criteria=criteria,
+            jurisdiction=brief.jurisdiction,
+            languages=brief.required_languages,
+            contributes_to=sorted({k for c in criteria for k in c.parents}),
+            takes_over=takes_over,
+            max_rounds=None,
+            proposal=proposal,
+            blocked_reason="proposal",
+        ),
+    )
+    child.parent_id, child.depth, child.status = programme.id, 1, "blocked"
+    return child
+
+
+# --------------------------------------------------------------------------- a person's actions
+
+
+async def _get(session: AsyncSession, task_id: uuid.UUID) -> ResearchTask:
+    task = await session.get(ResearchTask, task_id, with_for_update=True)
+    if task is None or task.provenance.get("kind") != KIND:
+        raise ConfigError(f"No investigation {task_id}")
+    return task
+
+
+def _authorise(task: ResearchTask, usd: str, source: str) -> None:
+    if Decimal(usd) <= 0:
+        raise ConfigError("An authorisation must be a positive amount")
+    if task.provenance.get("role") != "child":
+        raise ConfigError("Only child investigations take authorisations")
+    task.provenance = {
+        **task.provenance,
+        "authorisations": [
+            *task.provenance.get("authorisations", []),
+            {"usd": usd, "source": source, "at": _now(), "run_id": None},
+        ],
+    }
+
+
+async def _settle_programme(session: AsyncSession, child: ResearchTask) -> None:
+    """When no proposal awaits a person any more, its programme is open again."""
+    if child.parent_id is None:
+        return
+    programme = await _get(session, child.parent_id)
+    if programme.status != "blocked" or programme.provenance.get("blocked_reason") != "proposal":
+        return
+    for other in await children(session, programme):
+        if other.status == "blocked" and other.provenance.get("blocked_reason") == "proposal":
+            return
+    transition(programme, "pending")
+    programme.provenance = {**programme.provenance, "blocked_reason": None}
+
+
+async def approve(session: AsyncSession, task_id: uuid.UUID, usd: str) -> ResearchTask:
+    task = await _get(session, task_id)
+    if task.status != "blocked" or task.provenance.get("blocked_reason") != "proposal":
+        raise ConfigError(f"Investigation {task_id} is not a proposal awaiting approval")
+    transition(task, "pending")
+    task.provenance = {**task.provenance, "blocked_reason": None, "approved_at": _now()}
+    _authorise(task, usd, "approved")
+    await _settle_programme(session, task)
+    return task
+
+
+async def reject(session: AsyncSession, task_id: uuid.UUID) -> ResearchTask:
+    task = await _get(session, task_id)
+    if task.status != "blocked" or task.provenance.get("blocked_reason") != "proposal":
+        raise ConfigError(f"Investigation {task_id} is not a proposal awaiting approval")
+    transition(task, "cancelled")
+    await _settle_programme(session, task)
+    return task
+
+
+async def defer(session: AsyncSession, task_id: uuid.UUID) -> ResearchTask:
+    task = await _get(session, task_id)
+    transition(task, "deferred")
+    await _settle_programme(session, task)
+    return task
+
+
+async def authorise(session: AsyncSession, task_id: uuid.UUID, usd: str) -> ResearchTask:
+    """One more execution of a child; nothing reruns without one."""
+    task = await _get(session, task_id)
+    if task.status not in RUNNABLE:
+        raise ConfigError(f"Investigation {task_id} is {task.status}; reopen or approve it first")
+    _authorise(task, usd, "authorised")
+    return task
+
+
+async def close(session: AsyncSession, task_id: uuid.UUID) -> ResearchTask:
+    task = await _get(session, task_id)
+    if task.status == "running":
+        raise ConfigError(f"Investigation {task_id} has an execution in progress")
+    transition(task, "completed")
+    task.provenance = {**task.provenance, "closed_at": _now()}
+    return task
+
+
+async def reopen(session: AsyncSession, task_id: uuid.UUID) -> ResearchTask:
+    task = await _get(session, task_id)
+    transition(task, "pending")
+    task.provenance = {**task.provenance, "blocked_reason": None}
+    return task
+
+
+async def block(session: AsyncSession, task_id: uuid.UUID, reason: str) -> ResearchTask:
+    if reason not in {"awaiting_input", "access_blocked"}:
+        raise ConfigError("The reason must be awaiting_input or access_blocked")
+    task = await _get(session, task_id)
+    transition(task, "blocked")
+    task.provenance = {**task.provenance, "blocked_reason": reason}
+    return task

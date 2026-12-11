@@ -158,15 +158,13 @@ def counting_verifier(seen: list[str]):
 
 
 def model(seen: list[str] | None = None, **overrides: Any) -> ScriptedModel:
-    return ScriptedModel(
-        handlers(
-            planner=planner,
-            assessor=assessor(),
-            extractor=reusing_extractor(),
-            verifier=counting_verifier(seen if seen is not None else []),
-            **overrides,
-        )
-    )
+    roles = {
+        "planner": planner,
+        "assessor": assessor(),
+        "extractor": reusing_extractor(),
+        "verifier": counting_verifier(seen if seen is not None else []),
+    }
+    return ScriptedModel(handlers(**{**roles, **overrides}))
 
 
 CHILD_K = ChildSpec(
