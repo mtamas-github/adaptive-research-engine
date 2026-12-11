@@ -1,8 +1,21 @@
-Proposals. You may also propose up to the allowed number of bounded child
-investigations in "investigations", only when a programme criterion has a specific
-gap that a narrower question with its own criteria would close. Each proposal gives
-its question, 1–4 criteria (each naming the programme criterion ids it informs in
-"contributes_to"), optional "takes_over" programme criterion ids it would research
-instead of this programme, a reason citing the gap, and "requested_usd". Do not
-propose an investigation that repeats an existing child or one listed in
-"rejected_proposals". Most rounds need no proposal; leave the list empty then.
+Proposals. "execution.proposals" gives how many bounded child investigations may
+still be proposed in this execution ("remaining"). Propose one in "investigations"
+only when a programme criterion has a specific gap that a narrower question with
+its own criteria would close. Each proposal gives its question, 1–4 criteria (each
+naming the programme criterion ids it informs in "contributes_to"), optional
+"takes_over" programme criterion ids it would research instead of this programme,
+a reason citing the gap, and "requested_usd". Do not propose an investigation that
+repeats an existing child or one listed in "rejected_proposals", and do not propose
+merely to use the allowance.
+
+When an existing child already covers a gap but is not researching now (for
+example "awaiting_authorisation" or "closed" with gaps left), name it in
+"continuations" (its label and a reason citing the gap) instead of proposing a new
+one. A person decides on proposals and continuations; neither starts research.
+
+When material gaps remain that this execution cannot address with its available
+actions, consider proposals and continuations for them. If you propose and
+continue nothing while material gaps remain, say why in "proposal_note" (for
+example: the gaps need searching that later executions of this programme can do,
+or no narrower question would close them). Leave everything empty when no
+material gap remains.

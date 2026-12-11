@@ -244,23 +244,35 @@ async def _round(
     evidence = await knowledge.evidence(brief)
     changed = bool(evidence) and (previous is None or previous.signature != signature(evidence))
     children_waiting = brief.programme is not None and await programme.runnable(stage)
-    if not worked and not changed and not children_waiting:
+    # Decomposition is decided in assessment: a propose-mode programme execution
+    # assesses once even when nothing changed since an earlier execution's assessment.
+    reconsider = (
+        brief.programme is not None
+        and brief.programme.decomposition == "propose"
+        and not await knowledge.assessed_by(stage.run.run_id)
+    )
+    if not worked and not changed and not children_waiting and not reconsider:
         return StopReason.NO_USEFUL_ACTION, []
     carried: list[Query] = []
     answered = False
     stop: StopReason | None = None
     # Action-driven: any round that did work is assessed, so discovery can adapt even
     # before anything is verified. The run stops once a round has nothing left to do.
-    if changed or worked:
+    if changed or worked or reconsider:
         result = await assess(stage, knowledge, previous)
         await knowledge.save_assessment(stage.run, brief, round_no, result.assessment)
         carried = result.next_queries if brief.mode is Mode.FULL else []
         answered = await _complete(stage, knowledge, result.assessment)
         if not answered and await _sufficient(stage, knowledge, result.assessment, round_no):
             stop = StopReason.SUFFICIENT
-        if result.proposals and await programme.consider(
-            stage, result.proposals, result.assessment.states, round_no
-        ):
+        accepted = (
+            await programme.consider(stage, result.proposals, result.assessment.states, round_no)
+            if result.proposals
+            else 0
+        )
+        if brief.programme is not None and brief.programme.decomposition == "propose":
+            await programme.record_decomposition(stage, result, accepted, round_no)
+        if accepted:
             # A person decides on the proposals before more is spent (§7).
             answered, stop = False, StopReason.CHILDREN_PROPOSED
     await stage.repo.save_round(
@@ -407,10 +419,12 @@ async def report(stage: Stage, knowledge: Knowledge, ended: Mapping[str, Any]) -
         if not problems and work is not None
         else 0
     )
+    searched, earlier = await knowledge.searched(brief.project_id, state.run_id)
     facts = Facts(
         stop=stop.value,
         criteria=criteria,
-        searched=await knowledge.searched(brief.project_id),
+        searched=searched,
+        earlier_searches=earlier,
         denials=await stage.corpus.denials(brief.project_id),
         unprocessed_passages=unprocessed,
         unverified_links=await knowledge.unverified_links(brief.project_id, stage.scope_keys),
@@ -420,6 +434,7 @@ async def report(stage: Stage, knowledge: Knowledge, ended: Mapping[str, Any]) -
         coverage=coverage,
         delegated=delegated,
         children=children,
+        decomposition=await programme.decomposition_lines(stage) if brief.programme else (),
     )
     written = await write(stage, evidence, facts)
     counts = await knowledge.run_counts(state)
@@ -448,7 +463,8 @@ async def report(stage: Stage, knowledge: Knowledge, ended: Mapping[str, Any]) -
         blocked_reason=blocked_reason,
         summary_markdown=written.summary,
     )
-    outcome = replace(outcome, dossier_markdown=render_dossier(brief, facts, _run_lines(outcome)))
+    lines = [*_run_lines(outcome), *(f"Report synthesis: {n}" for n in written.notes)]
+    outcome = replace(outcome, dossier_markdown=render_dossier(brief, facts, lines))
     await stage.repo.finish(state, stop.value, to_json(outcome), ledger.active_seconds)
     return outcome
 

@@ -1,7 +1,21 @@
-Programme context. This research is a programme. The request may carry
-"investigations": child investigations of this programme, each with its question,
-criteria, status, coverage and the programme criteria it "takes_over". A child
+Programme context. This research is a programme.
+
+"execution" says what this execution can do now: its mode, "available_actions"
+and "unavailable_actions" with the reason. next_queries are run only when "search"
+is available and follow_links only when "follow_links" is; otherwise they are kept
+as a record of what later research could do. Judge further_search_value as the
+value of further research in general, not of this execution: a criterion can have
+high future value in an execution that cannot search. Never state that searching
+is under way when "search" is unavailable.
+
+The request may carry "investigations": child investigations of this programme,
+labelled I1, I2, ..., each with its question, criteria, "state", coverage, the
+programme criteria it "takes_over" and those it "contributes_to". A child
 researches its own question in its own runs, and its verified findings reach this
-programme as ordinary evidence. Assess every criterion from the evidence given, as
-usual. Do not propose searches for a criterion listed in a child's "takes_over";
-for other criteria, do not propose searches that would repeat a child's question.
+programme as ordinary evidence. Only a child whose state is "running" or
+"authorised" researches during this execution; "awaiting_authorisation",
+"proposal_awaiting_decision", "deferred", "blocked", "ran_in_this_execution" and
+"closed" children do nothing more until a person acts. Assess every criterion from
+the evidence given, as usual. Do not propose searches for a criterion listed in a
+child's "takes_over"; for other criteria, do not propose searches that would repeat
+a child's question.

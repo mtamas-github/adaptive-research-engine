@@ -40,7 +40,7 @@ PRICE = 10.0  # USD per million tokens
 # research share); its child still runs, and what is left after it cannot admit an
 # assessor whose output is priced at $80 per million tokens.
 VERIFIER_TOKENS = 100_000
-ASSESSOR_OUTPUT_PRICE = 80.0
+ASSESSOR_OUTPUT_PRICE = 60.0  # the first assessment fits, the final one does not
 
 
 def shared_web() -> FakeWeb:

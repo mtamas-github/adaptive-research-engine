@@ -56,8 +56,12 @@ LINK_FLOOR = 10  # links are guaranteed at most 1/LINK_FLOOR of the assessor con
 class AssessmentOutcome:
     assessment: Assessment
     next_queries: list[Query]
-    # Programme briefs in propose mode: child investigations the assessor proposed.
+    # Programme briefs in propose mode: child investigations the assessor proposed,
+    # existing children it suggests continuing (task id, reason), and why it proposed
+    # nothing when it says so.
     proposals: list[ProposedInvestigation] = field(default_factory=list)
+    continuations: list[tuple[str, str]] = field(default_factory=list)
+    proposal_notes: list[str] = field(default_factory=list)
 
 
 def ranked(evidence: list[EvidenceItem], criterion_id: str) -> list[EvidenceItem]:
@@ -163,8 +167,14 @@ async def assess(
 
     def request(group: list[Criterion], selected: list[EvidenceItem]) -> dict[str, Any]:
         body = assessment_request(stage.brief, group, selected, evidence, reference_date(stage))
-        if stage.investigations:  # programme runs only
-            body["investigations"] = [dict(i) for i in stage.investigations]
+        if stage.execution:  # programme runs only
+            body["execution"] = dict(stage.execution)
+        if stage.investigations:
+            body["investigations"] = [
+                {k: v for k, v in i.items() if k != "task"} for i in stage.investigations
+            ]
+            labels = {str(i["ref"]): "investigation" for i in stage.investigations if "ref" in i}
+            body["refs"] = {**body["refs"], **labels}
         if propose and stage.rejected_proposals:
             body["rejected_proposals"] = [dict(r) for r in stage.rejected_proposals]
         return body
@@ -173,6 +183,9 @@ async def assess(
     propose = programme is not None and programme.decomposition == "propose"
     schema: type[RoundAssessment] = ProgrammeAssessment if propose else RoundAssessment
     proposals: list[ProposedInvestigation] = []
+    tasks = {str(i["ref"]): str(i["task"]) for i in stage.investigations if "task" in i}
+    continuations: dict[str, str] = {}
+    notes: list[str] = []
     groups, oversized = batches(list(stage.brief.criteria), build, limit)
     states = {c.criterion_id: stale_state(previous, c.criterion_id) for c in oversized}
     next_queries: list[Query] = []
@@ -195,6 +208,11 @@ async def assess(
             continue
         if isinstance(result.value, ProgrammeAssessment):
             proposals.extend(result.value.investigations)
+            for suggestion in result.value.continuations:
+                if suggestion.ref in tasks:  # unknown labels are ignored
+                    continuations.setdefault(tasks[suggestion.ref], suggestion.reason.strip())
+            if result.value.proposal_note.strip():
+                notes.append(result.value.proposal_note.strip())
         for choice in [c for c in result.value.follow_links if c.ref in links][:SELECT_LIMIT]:
             picked = link_choices.setdefault(links[choice.ref].url, [])
             picked.extend(i for i in choice.criterion_ids if i in ids)
@@ -211,7 +229,13 @@ async def assess(
     if shown:
         await record_choices(stage, shown.values(), link_choices)
     ordered = {c.criterion_id: states[c.criterion_id] for c in stage.brief.criteria}
-    return AssessmentOutcome(Assessment(ordered, signature(evidence)), next_queries, proposals)
+    return AssessmentOutcome(
+        Assessment(ordered, signature(evidence)),
+        next_queries,
+        proposals,
+        list(continuations.items()),
+        notes,
+    )
 
 
 def link_wire(unread: list[Offer]) -> list[dict[str, Any]]:

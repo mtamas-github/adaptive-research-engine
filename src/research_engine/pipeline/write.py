@@ -75,6 +75,10 @@ class Facts:
     delegated: tuple[tuple[str, str, str], ...] = ()
     # Dossier only: child executions of a programme, one line each.
     children: tuple[str, ...] = ()
+    # Dossier only: distinct searches run by the project's other executions.
+    earlier_searches: int = 0
+    # Dossier only: the programme's decomposition outcome per assessment.
+    decomposition: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -83,6 +87,8 @@ class Report:
     markdown: str
     rejected: int
     summary: str = ""
+    # How the report was synthesised, and any degradation with its reason (dossier).
+    notes: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -115,6 +121,9 @@ class Narrative:
     answer: list[Line] = field(default_factory=list)
     tables: list[Table] = field(default_factory=list)
     rejected: int = 0
+    # How it was synthesised (dossier), and why there is no direct answer if so.
+    notes: list[str] = field(default_factory=list)
+    no_answer: str = ""
 
 
 # One claim with one stance, and every verified link that carries it.
@@ -146,7 +155,15 @@ async def write(stage: Stage, evidence: list[EvidenceItem], facts: Facts) -> Rep
         written = await _write_group(stage, group, stated, part)
         parts.append(written)
         stated.extend(line.text for section in written.sections for line in section.lines)
-    narrative = parts[0] if len(parts) == 1 else await consolidate(stage, parts)
+    if len(parts) == 1:
+        narrative = parts[0]
+        narrative.notes.insert(0, "Report written in one writer call.")
+    else:
+        narrative = await consolidate(stage, parts)
+    if not narrative.answer and not narrative.no_answer:
+        narrative.no_answer = "the writer gave no direct answer"
+    if narrative.no_answer:
+        narrative.notes.append(f"Degraded: no direct answer ({narrative.no_answer}).")
     answered = all(
         s.status is CriterionStatus.ANSWERED and not s.stale for s in facts.criteria.values()
     )
@@ -162,6 +179,7 @@ async def write(stage: Stage, evidence: list[EvidenceItem], facts: Facts) -> Rep
         render(stage.brief, narrative, facts),
         narrative.rejected,
         render_summary(stage.brief, narrative, facts),
+        tuple(narrative.notes),
     )
 
 
@@ -229,8 +247,15 @@ async def _write_group(
             _validator(labels, last_rejected),
             purpose=Purpose.REPORT,
         )
-    except (ResourceLimit, ProviderUnavailable, ModelOutputInvalid, ConfigError):
-        return Narrative([_fallback(group)], rejected=last_rejected[0])
+    except (ResourceLimit, ProviderUnavailable, ModelOutputInvalid, ConfigError) as error:
+        failed = f"writer call failed ({type(error).__name__}: {error})"
+        where = f"part {part[0]} of {part[1]}" if part else "the report"
+        return Narrative(
+            [_fallback(group)],
+            rejected=last_rejected[0],
+            notes=[f"Degraded: {where} is listed as cited evidence; {failed}."],
+            no_answer="" if part else failed,
+        )
     sections, rejected = sections_from(result.value, labels)
     if part:  # a partial view of the evidence: answer and tables come from consolidation
         return Narrative(sections, rejected=rejected)
@@ -302,10 +327,16 @@ async def consolidate(stage: Stage, parts: list[Narrative]) -> Narrative:
     """Merge the parts' statements into one report with one more writer call.
 
     Bound to the parts' statements by label, so it can reorder, merge and drop but
-    never cite anything new. Falls back to the parts as written.
+    never cite anything new. When every statement does not fit one writer request,
+    the parts' sections are kept as written and the same call writes only the direct
+    answer and comparison tables from statements chosen across all criteria
+    (``summary_selection``). Every outcome is recorded in ``notes``; a failure keeps
+    the parts as written and says why there is no direct answer.
     """
     appended = Narrative(
-        [s for p in parts for s in p.sections], rejected=sum(p.rejected for p in parts)
+        [s for p in parts for s in p.sections],
+        rejected=sum(p.rejected for p in parts),
+        notes=[n for p in parts for n in p.notes],
     )
     written = [
         (section.title, line)
@@ -319,9 +350,66 @@ async def consolidate(stage: Stage, parts: list[Narrative]) -> Narrative:
         for n, (title, line) in enumerate(written, 1)
     ]
     if len(statements) < 2:
+        appended.no_answer = "fewer than two statements were written, so nothing was consolidated"
         return appended
-    by_ref = {s.ref: s for s in statements}
-    request = {
+    limit = stage.caller.profiles["writer"].max_context_chars
+    request = _consolidation_request(stage, statements)
+    summary_only = len(canonical(request)) > limit
+    if summary_only:
+        chosen = summary_selection(stage, statements, limit)
+        if len(chosen) < 2:
+            appended.no_answer = (
+                "the question and criteria leave no room for statements in one writer request"
+            )
+            return appended
+        request = _consolidation_request(stage, chosen, scope=(len(chosen), len(statements)))
+        by_ref = {s.ref: s for s in chosen}
+    else:
+        by_ref = {s.ref: s for s in statements}
+    try:
+        result = await stage.caller.call(
+            "writer",
+            request,
+            ConsolidatedReport,
+            _consolidation_validator(by_ref),
+            purpose=Purpose.REPORT,
+        )
+    except (ResourceLimit, ProviderUnavailable, ModelOutputInvalid, ConfigError) as error:
+        appended.no_answer = f"the consolidation call failed ({type(error).__name__}: {error})"
+        appended.notes.append(
+            f"Degraded: the {len(parts)} parts are kept as written, not consolidated."
+        )
+        return appended
+    if summary_only:
+        # Only the answer and tables are taken; every section stays as written.
+        bound = bind_consolidation(
+            result.value.model_copy(update={"sections": [], "dropped": []}), by_ref
+        )
+        appended.answer, appended.tables = bound.answer, bound.tables
+        appended.rejected += bound.rejected
+        appended.notes.append(
+            f"Summary consolidation: all {len(statements)} statements from {len(parts)} parts "
+            f"({len(canonical(_consolidation_request(stage, statements)))} characters) exceed "
+            f"the writer's request limit ({limit}); the direct answer and comparison tables "
+            f"were written from {len(chosen)} statements chosen across all criteria, and the "
+            "sections are kept as the parts wrote them."
+        )
+        return appended
+    merged = bind_consolidation(result.value, by_ref)
+    fallback = [s for p in parts for s in p.sections if s.fallback]
+    merged.sections.extend(fallback)
+    merged.rejected += appended.rejected
+    merged.notes = [
+        *appended.notes,
+        f"Consolidated {len(statements)} statements from {len(parts)} parts in one writer call.",
+    ]
+    return merged
+
+
+def _consolidation_request(
+    stage: Stage, statements: list[_Statement], scope: tuple[int, int] | None = None
+) -> dict[str, Any]:
+    request: dict[str, Any] = {
         "question": stage.brief.question,
         "reference_date": reference_date(stage),
         "criteria": [{"id": c.criterion_id, "text": c.text} for c in stage.brief.criteria],
@@ -332,28 +420,47 @@ async def consolidate(stage: Stage, parts: list[Narrative]) -> Narrative:
                 "text": s.line.text,
                 "classification": s.classification,
                 "qualifications": list(s.line.qualifications),
+                **({"criterion_ids": statement_criteria(s)} if scope else {}),
             }
             for s in statements
         ],
-        "refs": dict.fromkeys(by_ref, "statement"),
+        "refs": dict.fromkeys((s.ref for s in statements), "statement"),
     }
-    if len(canonical(request)) > stage.caller.profiles["writer"].max_context_chars:
-        return appended
-    try:
-        result = await stage.caller.call(
-            "writer",
-            request,
-            ConsolidatedReport,
-            _consolidation_validator(by_ref),
-            purpose=Purpose.REPORT,
-        )
-    except (ResourceLimit, ProviderUnavailable, ModelOutputInvalid, ConfigError):
-        return appended
-    merged = bind_consolidation(result.value, by_ref)
-    fallback = [s for p in parts for s in p.sections if s.fallback]
-    merged.sections.extend(fallback)
-    merged.rejected += appended.rejected
-    return merged
+    if scope:
+        request["scope"] = {"kind": "summary", "statements_shown": scope[0], "of": scope[1]}
+    return request
+
+
+def statement_criteria(statement: _Statement) -> list[str]:
+    return list(dict.fromkeys(i for e in statement.line.cited for i in e.criterion_ids))
+
+
+def summary_selection(stage: Stage, statements: list[_Statement], limit: int) -> list[_Statement]:
+    """Statements for a summary consolidation: one criterion at a time in brief order,
+    each criterion's statements with the most documents behind them first, while the
+    whole request fits ``limit`` characters. Report order is kept."""
+    queues = []
+    for criterion in stage.brief.criteria:
+        own = [s for s in statements if criterion.criterion_id in statement_criteria(s)]
+        own.sort(key=lambda s: -len({e.document_id for e in s.line.cited}))
+        queues.append(own)
+    queues.append([s for s in statements if not statement_criteria(s)])
+    chosen: list[_Statement] = []
+    taken: set[str] = set()
+    total = len(statements)
+    while any(queues):
+        for queue in queues:
+            while queue and queue[0].ref in taken:
+                queue.pop(0)
+            if not queue:
+                continue
+            candidate = queue.pop(0)
+            trial = sorted([*chosen, candidate], key=lambda s: int(s.ref[1:]))
+            request = _consolidation_request(stage, trial, scope=(len(trial), total))
+            if len(canonical(request)) <= limit:
+                chosen, taken = trial, taken | {candidate.ref}
+        queues = [q for q in queues if q]
+    return chosen
 
 
 def bind_consolidation(value: ConsolidatedReport, by_ref: dict[str, _Statement]) -> Narrative:
@@ -588,6 +695,12 @@ def _render(
     out += ["", "## Executive summary", ""]
     if not sections and not narrative.answer:
         out.append("No verified evidence is available for this question yet.")
+    elif not narrative.answer:
+        out.append(
+            f"No direct answer was written: {narrative.no_answer or 'none was produced'}. "
+            + ("The detailed report lists the findings." if summary_only else "")
+            + ("" if summary_only else "The findings below are reported as written.")
+        )
     for line in narrative.answer:
         out.append(f"- {line.text} {cite(line.cited)}".rstrip())
         out += [f"  - {q}" for q in line.qualifications]
@@ -672,6 +785,9 @@ def render_dossier(brief: Brief, facts: Facts, run_lines: list[str]) -> str:
     if facts.children:
         out += ["", "## Child executions", ""]
         out += [f"- {line}" for line in facts.children]
+    if facts.decomposition:
+        out += ["", "## Decomposition", ""]
+        out += [f"- {line}" for line in facts.decomposition]
     out += _appendix(facts)
     return "\n".join(out) + "\n"
 
@@ -707,8 +823,14 @@ def _policy_limit(facts: Facts) -> list[str]:
 
 
 def _appendix(facts: Facts) -> list[str]:
-    out = ["", "## Searches", ""]
+    out = ["", "## Searches in this execution", ""]
     out += [f"- {query} ({language})" for query, language in facts.searched] or ["- none"]
+    if facts.earlier_searches:
+        out += [
+            "",
+            f"Other executions of this project ran {facts.earlier_searches} further distinct "
+            "searches (listed in their own dossiers).",
+        ]
     if facts.denials:
         out += ["", "## Sources not used", ""]
         out += [f"- {url}: {reason}" for url, reason in facts.denials.items()]

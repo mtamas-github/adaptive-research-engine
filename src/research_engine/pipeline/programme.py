@@ -43,6 +43,7 @@ from research_engine.db.models import (
     UsageRecord,
 )
 from research_engine.db.session import Database
+from research_engine.pipeline.assess import AssessmentOutcome
 from research_engine.pipeline.brief import Brief, Criterion, Limits, Mode
 from research_engine.pipeline.corpus import criterion_key
 from research_engine.pipeline.discovery import Query
@@ -186,30 +187,35 @@ async def refresh(stage: Stage) -> tuple[Stage, Stage | None]:
             )
             excluded = {d for d, r in docs if r and uuid.UUID(str(r)) in run_ids}
     by_key = {criterion_key(c): c.criterion_id for c in stage.brief.criteria}
+    settings = await _run_settings(stage)
+    done = {d["task"] for d in settings.get("children_done") or []}
     context = tuple(
         {
+            "ref": f"I{n}",
+            "task": str(c.task_id),
             "question": c.question,
             "criteria": [v["text"] for v in (c.record.get("criteria") or {}).values()],
-            "status": c.status,
+            "state": child_state(c, done),
+            **({"blocked_reason": c.record.get("blocked_reason")} if c.status == "blocked" else {}),
             "coverage": c.record.get("coverage", "not_assessed"),
             "takes_over": sorted(
-                by_key[k] for k in c.record.get("takes_over") or () if k in by_key
+                by_key[k] for k in c.record.get("takes_over") or () if k in by_key and c.open
+            ),
+            "contributes_to": sorted(
+                by_key[k] for k in c.record.get("contributes_to") or () if k in by_key
             ),
         }
-        for c in kids
-        if c.open
+        for n, c in enumerate(kids, 1)
     )
-    settings = stage.brief.programme
+    programme = stage.brief.programme
+    propose = programme is not None and programme.decomposition == "propose"
     full = replace(
         stage,
         isolated=True,
         excluded_documents=frozenset(excluded),
         investigations=context,
-        rejected_proposals=(
-            await rejected(stage)
-            if settings is not None and settings.decomposition == "propose"
-            else ()
-        ),
+        execution=execution_context(stage, kids, settings, done, owns=len(taken) < len(by_key)),
+        rejected_proposals=await rejected(stage) if propose else (),
     )
     active = tuple(c for c in stage.brief.criteria if criterion_key(c) not in taken)
     if not active:
@@ -217,6 +223,91 @@ async def refresh(stage: Stage) -> tuple[Stage, Stage | None]:
     if len(active) == len(stage.brief.criteria):
         return full, full
     return full, replace(full, brief=replace(stage.brief, criteria=active, programme=None))
+
+
+def child_state(child: Child, done: set[str]) -> str:
+    """What a child is doing, for the assessor: only "running" and "authorised"
+    children research during this execution; every other state needs a person."""
+    if child.status == "running":
+        return "running"
+    if child.proposal:
+        return "proposal_awaiting_decision"
+    if child.status in {"deferred", "blocked"}:
+        return child.status
+    if child.status in {"pending", "failed"}:
+        if str(child.task_id) in done:
+            return "ran_in_this_execution"
+        if child.authorisation is not None:
+            return "authorised"
+        return "awaiting_authorisation" + ("_after_failure" if child.status == "failed" else "")
+    return "closed"
+
+
+def execution_context(
+    stage: Stage,
+    kids: list[Child],
+    settings: Mapping[str, Any],
+    done: set[str],
+    *,
+    owns: bool,
+) -> dict[str, Any]:
+    """What this execution can do now, kept apart from what further research is
+    worth: the assessor otherwise plans searches that a retained-only execution
+    cannot run. Deterministic, from the brief, the ledger and the run's settings."""
+    brief, totals, limits = stage.brief, stage.ledger.totals, stage.brief.limits
+    full = brief.mode is Mode.FULL
+    unavailable: dict[str, str] = {}
+    available = ["assess", "process_retained_documents"]
+
+    def offer(action: str, ok: bool, reason: str) -> None:
+        if ok:
+            available.append(action)
+        else:
+            unavailable[action] = reason
+
+    mode_reason = f"this execution runs in {brief.mode.value} mode: no web searching or fetching"
+    left = {
+        "searches": limits.max_searches - totals.searches,
+        "fetches": limits.max_fetches - totals.fetches,
+    }
+    if not full:
+        for action in ("search", "fetch", "follow_links"):
+            unavailable[action] = mode_reason
+    else:
+        offer(
+            "search",
+            owns and left["searches"] > 0,
+            "every criterion is held by an open child" if not owns else "no searches left",
+        )
+        offer("fetch", left["fetches"] > 0, "no fetches left")
+        offer(
+            "follow_links",
+            left["fetches"] > 0 and limits.max_link_depth > 0,
+            "no fetches left or link following is off",
+        )
+    runnable = [c for c in kids if child_state(c, done) == "authorised"]
+    offer(
+        "run_authorised_children",
+        bool(runnable),
+        "no child holds an unused authorisation (only a person authorises a child run)",
+    )
+    context: dict[str, Any] = {
+        "mode": brief.mode.value,
+        "available_actions": available,
+        "unavailable_actions": unavailable,
+        **({"searches_left": left["searches"], "fetches_left": left["fetches"]} if full else {}),
+    }
+    programme = brief.programme
+    if programme is not None and programme.decomposition == "propose":
+        accepted = len(settings.get("proposals_accepted") or [])
+        remaining = max(programme.max_proposals - accepted, 0)
+        offer("propose_investigations", remaining > 0, "the proposal limit is reached")
+        context["proposals"] = {
+            "permitted": programme.max_proposals,
+            "accepted_in_this_execution": accepted,
+            "remaining": remaining,
+        }
+    return context
 
 
 def owned_queries(queries: list[Query], view: Stage) -> list[Query]:
@@ -643,7 +734,14 @@ async def consider(
             if reason is None and made + accepted >= settings.max_proposals:
                 reason = "the proposal limit for this execution is reached"
             if reason is not None:
-                rejected.append({"question": proposal.question, "reason": reason})
+                rejected.append(
+                    {
+                        "question": proposal.question,
+                        "reason": reason,
+                        "run_id": str(stage.run.run_id),
+                        "round": round_no,
+                    }
+                )
                 continue
             by_id = {c.criterion_id: criterion_key(c) for c in stage.brief.criteria}
             criteria = tuple(
@@ -676,6 +774,84 @@ async def consider(
             "proposals_accepted": [*(parent.settings.get("proposals_accepted") or []), *new],
         }
     return accepted
+
+
+async def record_decomposition(
+    stage: Stage, result: AssessmentOutcome, accepted: int, round_no: int
+) -> None:
+    """Each propose-mode assessment's decomposition outcome, on the programme run:
+    proposals made and accepted, continuations suggested and the assessor's note on
+    why it proposed nothing. A suggested continuation is also noted on the child; it
+    authorises nothing."""
+    gaps = sum(s.status is not CriterionStatus.ANSWERED for s in result.assessment.states.values())
+    entry = {
+        "round": round_no,
+        "proposed": len(result.proposals),
+        "accepted": accepted,
+        "continuations": [{"task": t, "reason": r} for t, r in result.continuations],
+        "note": " ".join(result.proposal_notes),
+        "criteria_not_answered": gaps,
+    }
+    async with stage.corpus.db.transaction() as session:
+        parent = await session.get(ResearchRun, stage.run.run_id, with_for_update=True)
+        if parent is None:
+            return
+        parent.settings = {
+            **parent.settings,
+            "decomposition": [*(parent.settings.get("decomposition") or []), entry],
+        }
+        for task_id, reason in result.continuations:
+            task = await session.get(ResearchTask, uuid.UUID(task_id), with_for_update=True)
+            if task is None:
+                continue
+            noted = [
+                *(task.provenance.get("continuation_suggested") or []),
+                {
+                    "run_id": str(stage.run.run_id),
+                    "round": round_no,
+                    "reason": reason,
+                    "at": _now(),
+                },
+            ]
+            task.provenance = {**task.provenance, "continuation_suggested": noted[-5:]}
+
+
+async def decomposition_lines(stage: Stage) -> tuple[str, ...]:
+    """Dossier lines: each propose-mode assessment's outcome in this execution, the
+    proposals it refused and the continuations it suggested."""
+    settings = await _run_settings(stage)
+    _, kids = await load(stage)
+    questions = {str(c.task_id): c.question for c in kids}
+    lines = []
+    for entry in settings.get("decomposition") or []:
+        line = (
+            f"Round {entry['round']}: {entry['proposed']} proposed, {entry['accepted']} accepted"
+            f", {len(entry['continuations'])} continuations suggested;"
+            f" {entry['criteria_not_answered']} criteria not answered"
+        )
+        if entry["note"]:
+            line += f"; assessor's note: {entry['note']}"
+        elif (
+            not entry["proposed"] and not entry["continuations"] and entry["criteria_not_answered"]
+        ):
+            line += "; the assessor gave no reason for proposing nothing"
+        lines.append(line)
+        lines += [
+            f"Round {entry['round']}: continue \u201c{questions.get(c['task'], c['task'])}\u201d: "
+            f"{c['reason']}"
+            for c in entry["continuations"]
+        ]
+    run = str(stage.run.run_id)
+    lines += [
+        f"Round {r.get('round')}: refused \u201c{r['question']}\u201d: {r['reason']}"
+        for r in await rejected(stage)
+        if r.get("run_id") == run
+    ]
+    lines += [
+        f"Accepted, awaiting a person: \u201c{a['question']}\u201d ({a['task']})"
+        for a in settings.get("proposals_accepted") or []
+    ]
+    return tuple(lines)
 
 
 async def rejected(stage: Stage) -> tuple[dict[str, Any], ...]:
@@ -735,18 +911,27 @@ async def write_summary(db: Database, brief: Brief, artifact_dir: Path | None) -
             if record.get("proposal"):
                 p = record["proposal"]
                 out.append(f"- Proposed (${p['requested_usd']} requested): {p['reason']}")
+            for c in record.get("continuation_suggested") or []:
+                out.append(
+                    f"- Continuation suggested by execution {c['run_id']} (a person decides):"
+                    f" {c['reason']}"
+                )
         own = [e for e in record.get("executions", []) if e.get("run_id")]
         latest_summary = ""
         for execution in own:
             run_id = execution["run_id"]
             row_run = runs.get(run_id)
-            files = f"{run_id}.md, {run_id}.dossier.md"
+            names = [f"{run_id}{suffix}" for suffix in (".md", ".summary.md", ".dossier.md")]
+            files = ", ".join(n for n in names if (folder / n).exists()) or "none"
             out.append(
                 f"- Execution {run_id}"
                 + (" (adopted)" if execution.get("adopted") else "")
                 + f": {execution.get('stop', row_run.status if row_run else 'unknown')}"
                 + f"; spend ${spend.get(run_id, Decimal(0))}; files {files}"
             )
+            for entry in (row_run.settings or {}).get("decomposition") or [] if row_run else []:
+                if entry.get("note"):
+                    out.append(f"  - Round {entry['round']}, no proposal: {entry['note']}")
             if row_run is not None:
                 outcome = (row_run.settings or {}).get("outcome") or {}
                 latest_summary = outcome.get("summary_markdown") or latest_summary

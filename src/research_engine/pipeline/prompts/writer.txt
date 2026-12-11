@@ -59,3 +59,11 @@ evidence, the report was written in parts. Consolidate them into one report:
   replace it. Genuine conflicts between sources are not superseded: keep both, as
   a statement classified "contradictory".
 Use only the supplied statements and their labels; add no facts.
+
+Summary consolidation. When the request also has "scope" with kind "summary", the
+statements are a selection ("statements_shown" of "of") from a report too long
+for one request, each with the criteria it bears on; the report's sections stay as
+they are. Return only answer (two to five statements answering the question
+directly, covering as many criteria as the statements allow) and comparison
+tables; leave sections and dropped empty. Because the statements are a selection,
+never state that something is absent, missing or not found.

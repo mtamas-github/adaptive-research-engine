@@ -35,8 +35,12 @@ class Stage:
     # Programme only: documents retrieved by its child runs, which reach the
     # programme through reintegration instead of its ordinary extraction.
     excluded_documents: frozenset[uuid.UUID] = frozenset()
-    # Programme only: open child investigations, shown to the assessor as context.
+    # Programme only: its child investigations with their state, shown to the
+    # assessor as context; "ref" labels them in the request, "task" is the task id.
     investigations: tuple[Mapping[str, Any], ...] = field(default_factory=tuple)
+    # Programme only: what this execution can do now (mode, available actions,
+    # proposals left), shown to the assessor (``programme.execution_context``).
+    execution: Mapping[str, Any] = field(default_factory=dict)
     # Programme only, propose mode: proposals refused earlier, with their reasons.
     rejected_proposals: tuple[Mapping[str, Any], ...] = field(default_factory=tuple)
     # Programme only: runs a child brief as its own pipeline run (``loop.run``).

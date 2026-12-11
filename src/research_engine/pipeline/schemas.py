@@ -71,8 +71,19 @@ class ProposedInvestigation(StrictModel):
     requested_usd: float = Field(gt=0, le=100)
 
 
+class ContinuationSuggestion(StrictModel):
+    """An existing child investigation (by its request label, for example "I1") the
+    assessor suggests running again for a gap; a person decides and authorises."""
+
+    ref: str = Field(min_length=2, max_length=8)
+    reason: str = Field(min_length=1, max_length=600)
+
+
 class ProgrammeAssessment(RoundAssessment):
     investigations: list[ProposedInvestigation] = Field(default_factory=list, max_length=4)
+    continuations: list[ContinuationSuggestion] = Field(default_factory=list, max_length=4)
+    # Why nothing was proposed or continued while material gaps remain.
+    proposal_note: str = Field(default="", max_length=800)
 
 
 Classification = Literal["verified_fact", "supported_inference", "provisional", "contradictory"]

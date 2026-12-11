@@ -176,6 +176,16 @@ class Knowledge:
                 )
             )
 
+    async def assessed_by(self, run_id: uuid.UUID) -> bool:
+        """Whether this run has saved an assessment yet."""
+        async with self.db.transaction() as session:
+            found = await session.scalar(
+                select(AuditEvent.id)
+                .where(AuditEvent.run_id == run_id, AuditEvent.event == "round_assessed")
+                .limit(1)
+            )
+        return found is not None
+
     async def latest_states(
         self, project_id: uuid.UUID, keys: frozenset[str]
     ) -> dict[str, CriterionState]:
@@ -295,12 +305,18 @@ class Knowledge:
             )
             return RunCounts(documents or 0, verified or 0, frozenset(x for x in languages if x))
 
-    async def searched(self, project_id: uuid.UUID) -> list[tuple[str, str]]:
-        """Every completed search of the project as (query, language), oldest first."""
+    async def searched(
+        self, project_id: uuid.UUID, run_id: uuid.UUID | None = None
+    ) -> tuple[list[tuple[str, str]], int]:
+        """Completed searches as (query, language), oldest first: those of ``run_id``
+        (every search of the project when None), and how many other distinct
+        searches the project's other executions ran."""
         async with self.db.transaction() as session:
             rows = await session.execute(
                 select(
-                    AgentExecution.output["query"].astext, AgentExecution.output["language"].astext
+                    AgentExecution.output["query"].astext,
+                    AgentExecution.output["language"].astext,
+                    AgentExecution.run_id,
                 )
                 .where(
                     AgentExecution.project_id == project_id,
@@ -309,7 +325,10 @@ class Knowledge:
                 )
                 .order_by(AgentExecution.created_at)
             )
-            return list(dict.fromkeys((q, lang) for q, lang in rows if q))
+            found = [(q, lang, r) for q, lang, r in rows if q]
+        own = list(dict.fromkeys((q, lang) for q, lang, r in found if run_id in (None, r)))
+        others = {(q, lang) for q, lang, r in found if r != run_id} - set(own)
+        return own, len(others) if run_id is not None else 0
 
     async def discovery(self, brief: Brief, run_id: uuid.UUID | None = None) -> dict[str, Any]:
         """What discovery has done so far, for the assessor and the continuation planner
@@ -338,7 +357,7 @@ class Knowledge:
         return outcomes.summary(history, brief, run_id, top, unreadable or 0)
 
     async def languages_searched(self, project_id: uuid.UUID) -> set[str]:
-        return {language for _, language in await self.searched(project_id)}
+        return {language for _, language in (await self.searched(project_id))[0]}
 
     async def unverified_links(
         self, project_id: uuid.UUID, keys: frozenset[str] | None = None
