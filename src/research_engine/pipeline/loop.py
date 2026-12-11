@@ -134,7 +134,9 @@ async def run(
     knowledge = Knowledge(deps.db)
     if state.research is None:
         stop, rounds, review = await research(stage, knowledge)
-        ended = {"stop": stop.value, "rounds": rounds, "review_reason": review}
+        ended: dict[str, Any] = {"stop": stop.value, "rounds": rounds, "review_reason": review}
+        if brief.programme is not None and stop in REASSESSABLE:
+            ended["stale"] = not await _reassess(stage, knowledge, rounds)
         await repo.save_research(state, ended, ledger.active_seconds)
     else:
         ended = state.research
@@ -270,6 +272,38 @@ async def _round(
     return (StopReason.ANSWERED if answered else stop), carried
 
 
+# Research ended normally: a final assessment may follow child reintegration.
+REASSESSABLE = frozenset(
+    {
+        StopReason.MAX_ROUNDS,
+        StopReason.NO_USEFUL_ACTION,
+        StopReason.SUFFICIENT,
+        StopReason.ANSWERED,
+        StopReason.RESOURCE_LIMIT,
+    }
+)
+
+
+async def _reassess(stage: Stage, knowledge: Knowledge, round_no: int) -> bool:
+    """Programme only: when a child of this execution changed the evidence after the
+    last assessment, the existing assessor assesses coverage once more, within the
+    research allowance and with no discovery. False when that does not fit, so the
+    coverage is reported as stale."""
+    if not await programme.ran_children(stage):
+        return True
+    previous = await knowledge.latest_assessment(stage.brief)
+    evidence = await knowledge.evidence(stage.brief)
+    if not evidence or (previous is not None and previous.signature == signature(evidence)):
+        return True
+    full, _ = await programme.refresh(stage)
+    try:
+        result = await assess(full, knowledge, previous)
+    except (ResourceLimit, ProviderUnavailable):
+        return False
+    await knowledge.save_assessment(stage.run, stage.brief, round_no, result.assessment)
+    return True
+
+
 async def _follow(stage: Stage, candidates: list[Candidate]) -> int:
     """Fetch selected links through the ordinary retention path; record each outcome."""
     if not candidates:
@@ -366,6 +400,8 @@ async def report(stage: Stage, knowledge: Knowledge, ended: Mapping[str, Any]) -
         coverage = derive_coverage(criteria, children_active=active)
         if await programme.awaiting_approval(stage):
             blocked_reason = "proposal"
+        if ended.get("stale"):
+            coverage = "stale"  # child findings arrived after the last assessment
     unprocessed = (
         len(await stage.corpus.unextracted(work.brief, stage.excluded_documents))
         if not problems and work is not None

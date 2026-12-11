@@ -575,6 +575,96 @@ class Corpus:
             )
         return list(seen.values())
 
+    async def reoffers(self, brief: Brief) -> tuple[list[PassageRow], list[ReusableClaim]]:
+        """Reintegration only (a one-criterion view whose ``parents`` are the
+        contributing child criteria): verified claims for those criteria on passages
+        already extracted for this criterion, not yet copied for it and not yet
+        offered for it (``reuse_offered`` on the passage)."""
+        if not brief.parent_keys:
+            return [], []
+        keys = {criterion_key(c) for c in brief.criteria}
+        async with self.db.transaction() as session:
+            rows = (
+                await session.execute(
+                    select(Claim, SourcePassage)
+                    .join(Evidence, Evidence.claim_id == Claim.id)
+                    .join(SourcePassage, SourcePassage.id == Evidence.passage_id)
+                    .where(
+                        Claim.project_id == brief.project_id,
+                        Evidence.verification_status == "verified",
+                        SourcePassage.text.is_not(None),
+                    )
+                    .order_by(Claim.created_at, Claim.id)
+                )
+            ).all()
+            copied_for = {
+                c.provenance["reused_from"]
+                for c in await session.scalars(
+                    select(Claim).where(
+                        Claim.project_id == brief.project_id,
+                        Claim.provenance.has_key("reused_from"),
+                    )
+                )
+                if set(c.provenance.get("criterion_keys", ())) & keys
+            }
+        passages: dict[uuid.UUID, PassageRow] = {}
+        claims: dict[uuid.UUID, ReusableClaim] = {}
+        for claim, passage in rows:
+            serves = set(claim.provenance.get("criterion_keys", ()))
+            if not serves & brief.parent_keys or serves & keys or claim.id in claims:
+                continue
+            if str(claim.id) in copied_for or not keys <= set(
+                passage.provenance.get("extracted_for", [])
+            ):
+                continue  # already copied; or not yet processed: ordinary extraction offers it
+            offered = passage.provenance.get("reuse_offered", {})
+            if all(str(claim.id) in offered.get(k, []) for k in keys):
+                continue
+            text = passage.text or ""
+            if digest(text) != passage.content_hash:
+                raise IntegrityViolation(f"Passage {passage.id} text no longer matches its hash")
+            passages[passage.id] = PassageRow(
+                passage.id,
+                passage.source_id,
+                passage.acquisition_document_id,
+                passage.locator,
+                text,
+            )
+            claims[claim.id] = ReusableClaim(
+                claim.id, passage.id, claim.text, claim.time_period, claim.units
+            )
+        return list(passages.values()), list(claims.values())
+
+    async def save_reoffer(
+        self,
+        brief: Brief,
+        passages: list[PassageRow],
+        picks: list[tuple[uuid.UUID, tuple[str, ...]]],
+        offered: list[ReusableClaim],
+        *,
+        task_id: uuid.UUID | None = None,
+    ) -> int:
+        """Copy the picked claims (``_reuse``) and record every claim offered on these
+        passages, picked or not, so the same offer is not made again. The passages'
+        ``extracted_for`` is left as it is."""
+        tasks = await self.criterion_tasks(brief, task_id) if picks else {}
+        keys = sorted(criterion_key(c) for c in brief.criteria)
+        ids = {p.passage_id for p in passages}
+        links = 0
+        async with self.db.transaction() as session:
+            if picks:
+                links += await self._reuse(session, brief, picks, tasks)
+            for passage_id in ids:
+                row = await session.get(SourcePassage, passage_id, with_for_update=True)
+                if row is None:
+                    continue
+                mine = [str(c.claim_id) for c in offered if c.passage_id == passage_id]
+                done = dict(row.provenance.get("reuse_offered", {}))
+                for key in keys:
+                    done[key] = sorted({*done.get(key, []), *mine})
+                row.provenance = {**row.provenance, "reuse_offered": done}
+        return links
+
     async def _reuse(
         self,
         session: AsyncSession,

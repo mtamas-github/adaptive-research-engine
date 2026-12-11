@@ -55,18 +55,41 @@ class ExtractSummary:
 
 
 async def extract(stage: Stage) -> ExtractSummary:
-    brief, summary = stage.brief, ExtractSummary()
+    brief = stage.brief
     pending = await stage.corpus.unextracted(brief, stage.excluded_documents)
-    criteria = [{"id": c.criterion_id, "text": c.text} for c in brief.criteria]
-    sources = await source_context(
-        stage.corpus.db, brief.project_id, [p.passage_id for p in pending]
-    )
     # A follow-up sees claims already verified from these passages for other
     # criteria and may reuse them as they are (no new verification).
     reusable = (
         await stage.corpus.verified_claims(brief, [p.passage_id for p in pending])
         if brief.parent_keys
         else []
+    )
+    return await _extract(stage, pending, reusable, keep_new=True)
+
+
+async def reoffer(stage: Stage) -> ExtractSummary:
+    """Reintegration only: claims verified for a contributing criterion after their
+    passage was already processed for this criterion. They are offered for reuse
+    through the same request, with their passages as context; the reply's new claims
+    are not kept (the passages were already extracted for this criterion), and the
+    offer is recorded so it is made once."""
+    passages, reusable = await stage.corpus.reoffers(stage.brief)
+    if not reusable:
+        return ExtractSummary()
+    return await _extract(stage, passages, reusable, keep_new=False)
+
+
+async def _extract(
+    stage: Stage,
+    pending: list[PassageRow],
+    reusable: list[ReusableClaim],
+    *,
+    keep_new: bool,
+) -> ExtractSummary:
+    brief, summary = stage.brief, ExtractSummary()
+    criteria = [{"id": c.criterion_id, "text": c.text} for c in brief.criteria]
+    sources = await source_context(
+        stage.corpus.db, brief.project_id, [p.passage_id for p in pending]
     )
 
     def offered(group: list[PassageRow]) -> dict[str, ReusableClaim]:
@@ -123,7 +146,10 @@ async def extract(stage: Stage) -> ExtractSummary:
     limit = min(profile.max_context_chars, profile.max_output_tokens * CHARS_PER_OUTPUT_TOKEN)
     groups, oversized = batches(pending, build, limit)
     for passage in oversized:
-        await stage.corpus.skip_extraction(brief, passage, "passage exceeds extractor context")
+        if keep_new:
+            await stage.corpus.skip_extraction(brief, passage, "passage exceeds extractor context")
+        else:
+            await stage.corpus.save_reoffer(brief, [passage], [], reusable)
         summary.skipped += 1
     known = {c.criterion_id for c in brief.criteria}
     for group in groups:
@@ -133,8 +159,11 @@ async def extract(stage: Stage) -> ExtractSummary:
         try:
             result = await stage.caller.call("extractor", build(group), ExtractionChoices, validate)
         except ModelOutputInvalid:
-            for passage in group:
-                await stage.corpus.skip_extraction(brief, passage, "extractor output unusable")
+            if keep_new:
+                for passage in group:
+                    await stage.corpus.skip_extraction(brief, passage, "extractor output unusable")
+            else:
+                await stage.corpus.save_reoffer(brief, group, [], reusable)
             summary.skipped += len(group)
             continue
         drafts = [
@@ -149,6 +178,12 @@ async def extract(stage: Stage) -> ExtractSummary:
             if r.ref in claims
             and (ids := tuple(dict.fromkeys(i for i in r.requirement_ids if i in known)))
         ]
+        if not keep_new:
+            summary.links += await stage.corpus.save_reoffer(
+                brief, group, picks, list(claims.values()), task_id=stage.run.task_id
+            )
+            summary.reused += len(picks)
+            continue
         summary.links += await stage.corpus.save_extraction(
             brief, group, drafts, task_id=stage.run.task_id, reused=picks
         )

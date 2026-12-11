@@ -622,7 +622,12 @@ def _coverage_line(brief: Brief, facts: Facts) -> str:
     line = f"Coverage: {answered} of {len(brief.criteria)} criteria answered"
     if exhausted:
         line += f"; {exhausted} incomplete with no further search value"
-    if facts.coverage:
+    if facts.coverage == "stale":
+        line += (
+            " (overall: stale — findings from child investigations arrived after the"
+            " last assessment, which could not run again within the remaining resources)"
+        )
+    elif facts.coverage:
         line += f" (overall: {facts.coverage.replace('_', ' ')})"
     return line + "."
 

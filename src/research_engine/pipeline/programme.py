@@ -47,7 +47,7 @@ from research_engine.pipeline.brief import Brief, Criterion, Limits, Mode
 from research_engine.pipeline.corpus import criterion_key
 from research_engine.pipeline.discovery import Query
 from research_engine.pipeline.errors import ConfigError
-from research_engine.pipeline.extract import extract
+from research_engine.pipeline.extract import extract, reoffer
 from research_engine.pipeline.investigations import (
     OPEN,
     children,
@@ -242,6 +242,11 @@ async def eligible(stage: Stage) -> list[Child]:
         and c.authorisation is not None
         and str(c.task_id) not in done
     ]
+
+
+async def ran_children(stage: Stage) -> bool:
+    """A child ran in this programme execution."""
+    return bool((await _run_settings(stage)).get("children_done"))
 
 
 async def awaiting_approval(stage: Stage) -> bool:
@@ -489,8 +494,13 @@ async def reintegrate(stage: Stage) -> bool:
             criteria=(Criterion(criterion.criterion_id, criterion.text, tuple(sorted(keys))),),
             programme=None,
         )
-        summary = await extract(replace(stage, brief=view, excluded_documents=frozenset()))
-        worked = worked or bool(summary.passages or summary.reused or summary.skipped)
+        work = replace(stage, brief=view, excluded_documents=frozenset())
+        summary = await extract(work)
+        # Child claims verified on passages already processed for this criterion.
+        again = await reoffer(work)
+        worked = worked or bool(
+            summary.passages or summary.reused or summary.skipped or again.reused
+        )
     if worked:
         await verify(replace(stage, isolated=True))
     return worked
