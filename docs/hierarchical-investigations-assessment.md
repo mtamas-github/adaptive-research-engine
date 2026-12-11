@@ -442,3 +442,12 @@ Commits: `a4eb96e` (P1), `56e47d4` (P2), `6e3cbcd` (P3). Validated with simulate
 **Not done:** run mode for proposals; more than one child level; parallel children; live validation; migration of the business or production databases.
 
 **Size:** source +2,178 / −107 lines across the three steps (P1 +716, P2 +893, P3 +569), about twice the §10 estimate; tests +1,278.
+
+### 12.1 Corrections after P1–P3 (offline, before live validation)
+
+- **Final assessment** (`ec71338`): when a child of the execution changed the programme's evidence after its last assessment, the existing assessor assesses all criteria once more before the report, within the research allowance, with no discovery. If it cannot be admitted, overall coverage is reported as stale. Recorded with the research-ended state, so a resume keeps it.
+- **Incremental reintegration** (`ec71338`): claims a child verified on passages already extracted for the programme criterion are offered through the existing reuse request. Only reuse is kept; each offer is recorded per passage and criterion, so it is made once.
+- **Reuse by original fact** (`14ba368`): offers follow `reused_from` to each claim's original. A copy is never offered to a criterion its original, or another copy of it, already serves, and each original is offered once. Found by a dry run on a disposable copy of real data, where about a fifth of the offers were such copies.
+- **Adopted coverage** (`dc7fb37`): an adopted child's coverage is derived from its newest stored assessment, so the assessor and the programme summary don't see a finished child as unassessed.
+
+**Observed, not changed:** an execution dossier's "Searches" section lists the project's discovery history, including earlier runs' searches, even when the execution itself made none.
