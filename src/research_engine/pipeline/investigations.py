@@ -134,7 +134,10 @@ def _record(
         "kind": KIND,
         "role": role,
         "question": question,
-        "criteria": {c.criterion_id: {"key": criterion_key(c), "text": c.text} for c in criteria},
+        "criteria": {
+            c.criterion_id: {"key": criterion_key(c), "text": c.text, "parents": list(c.parents)}
+            for c in criteria
+        },
         "scope": {"jurisdiction": jurisdiction, "languages": sorted(languages)},
         "executions": [],
         "authorisations": [],
@@ -357,3 +360,48 @@ async def close_execution(
         "ready_to_close": coverage in {"sufficient", "exhausted"},
         "blocked_reason": blocked_reason if task.status == "blocked" else None,
     }
+
+
+async def release(session: AsyncSession, run: ResearchRun, stop: str) -> None:
+    """An execution that ends without a report (superseded or cancelled): its
+    investigation returns to ``pending`` so a person or a new execution can go on."""
+    task_id = run.settings.get("investigation_task")
+    if not task_id:
+        return
+    task = await session.get(ResearchTask, uuid.UUID(task_id), with_for_update=True)
+    if task is None or task.status != "running":
+        return
+    transition(task, "pending")
+    task.provenance = {
+        **task.provenance,
+        "executions": [
+            {**e, "stop": stop, "ended_at": _now()} if e.get("run_id") == str(run.id) else e
+            for e in task.provenance.get("executions", [])
+        ],
+    }
+
+
+async def cancel(session: AsyncSession, run: ResearchRun) -> None:
+    """Cancelling a waiting programme also cancels its open child run, charging that
+    run's interrupted dispatches at their bounds; both investigations are released."""
+    from research_engine.pipeline.ledger import Totals
+    from research_engine.pipeline.repository import RunState, charge_interrupted
+
+    current = run.settings.get("current_child") or {}
+    if current.get("run_id"):
+        child = await session.get(ResearchRun, uuid.UUID(current["run_id"]), with_for_update=True)
+        if child is not None and child.status not in FINISHED_RUN:
+            await charge_interrupted(
+                session,
+                RunState(
+                    child.id, child.project_id, child.wave, child.active_seconds or 0.0, Totals()
+                ),
+            )
+            child.status, child.stop_reason = "cancelled", "human_cancelled"
+            child.ended_at, child.active_started_at = datetime.now(UTC), None
+            await release(session, child, "cancelled")
+        else:
+            task = await session.get(ResearchTask, uuid.UUID(current["task"]), with_for_update=True)
+            if task is not None and task.status == "running":
+                transition(task, "pending")
+    await release(session, run, "cancelled")

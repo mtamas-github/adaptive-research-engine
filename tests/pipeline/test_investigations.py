@@ -219,8 +219,8 @@ async def test_static_children_get_one_authorisation_each(harness):
             )
         )
     assert len(kids) == 1 and kids[0].depth == 1
-    assert len(kids[0].provenance["authorisations"]) == 1
-    assert kids[0].provenance["authorisations"][0]["run_id"] is None  # not yet consumed
+    authorisations = kids[0].provenance["authorisations"]
+    assert len(authorisations) == 1 and authorisations[0]["run_id"]  # consumed once (P2)
     assert kids[0].provenance["contributes_to"] == [criterion_key(brief.criteria[0])]
 
 

@@ -20,6 +20,7 @@ from typing import Any
 
 from research_engine.config import ModelProfile
 from research_engine.db.session import Database
+from research_engine.pipeline import programme
 from research_engine.pipeline.assess import assess
 from research_engine.pipeline.boundary import FetchPort, ModelPort, Role, SearchPort
 from research_engine.pipeline.brief import Brief, Mode
@@ -34,7 +35,7 @@ from research_engine.pipeline.discovery import (
     unattempted,
 )
 from research_engine.pipeline.errors import IntegrityViolation, ProviderUnavailable, ResourceLimit
-from research_engine.pipeline.extract import extract
+from research_engine.pipeline.extract import ExtractSummary, extract
 from research_engine.pipeline.follow import pending, pending_count, settle
 from research_engine.pipeline.investigations import derive_coverage
 from research_engine.pipeline.knowledge import Assessment, EvidenceItem, Knowledge, signature
@@ -102,9 +103,10 @@ async def run(
     if state.outcome is not None:
         return save_files(from_json(state.outcome), deps.artifact_dir)
     ledger = Ledger(brief.limits, totals=state.totals, active_seconds=state.active_seconds)
-    caller = Caller(
-        deps.model, deps.profiles, deps.prompts, ledger, repo, state, policy_hash(brief)
-    )
+    prompts = deps.prompts
+    if brief.programme is not None:  # programme runs only; simple runs are unchanged
+        prompts = {**prompts, "assessor": prompts["assessor"] + "\n\n" + PROGRAMME_ADDENDUM}
+    caller = Caller(deps.model, deps.profiles, prompts, ledger, repo, state, policy_hash(brief))
     stage = Stage(
         brief,
         state,
@@ -116,6 +118,14 @@ async def run(
         deps.fetch,
         Decimal(str(deps.search_usd_per_credit)),
     )
+    if brief.programme is not None:
+
+        async def runner(child: Brief, child_run: uuid.UUID) -> RunOutcome:
+            return await run(child, deps, run_id=child_run)
+
+        stage = replace(stage, isolated=True, runner=runner)
+    elif state.programme_run:  # a child works on its own criteria only
+        stage = replace(stage, isolated=True)
     knowledge = Knowledge(deps.db)
     if state.research is None:
         stop, rounds, review = await research(stage, knowledge)
@@ -139,6 +149,9 @@ def save_files(outcome: RunOutcome, artifact_dir: Path | None) -> RunOutcome:
     return outcome
 
 
+PROGRAMME_ADDENDUM = (PROMPTS / "assessor_programme.txt").read_text()
+
+
 def policy_hash(brief: Brief) -> str:
     return policy_digest(brief.source_policy)
 
@@ -152,12 +165,15 @@ async def research(stage: Stage, knowledge: Knowledge) -> tuple[StopReason, int,
     if brief.mode is Mode.SYNTHESIS_ONLY:
         return StopReason.REPORT_ONLY, round_no, None
     try:
+        if run_state.current_child:
+            await programme.recover(stage)
         queries = [_query(q) for q in run_state.carried_queries]
         if brief.mode is Mode.FULL and round_no == 0:
             # A continuation also keeps what the previous run proposed last; queries
             # already sent are dropped when the round chooses (``unattempted``).
             earlier = [_query(q) for q in await stage.repo.previous_carried(run_state)]
-            queries = await plan(stage) + earlier
+            _, view = await programme.refresh(stage) if brief.programme else (stage, stage)
+            queries = (await plan(view) if view is not None else []) + earlier
         while round_no < brief.limits.max_rounds:
             round_no += 1
             stop, queries = await _round(stage, knowledge, round_no, queries)
@@ -182,33 +198,43 @@ async def _round(
     stage: Stage, knowledge: Knowledge, round_no: int, queries: list[Query]
 ) -> tuple[StopReason | None, list[Query]]:
     brief = stage.brief
-    worked = await _process(stage)
+    # A programme researches only the criteria it still owns (``work``, None when all
+    # are taken over by open children) and assesses all of them (``stage``).
+    stage, work = await programme.refresh(stage) if brief.programme else (stage, stage)
+    worked = await _process(stage, work)
+    if brief.programme is not None:
+        worked = await programme.reintegrate(stage) or worked
     previous = await knowledge.latest_assessment(brief)
-    if brief.mode is Mode.FULL:
-        known = await known_candidates(stage)
+    if brief.mode is Mode.FULL and work is not None:
+        if work is not stage:
+            queries = programme.owned_queries(queries, work)
+        known = await known_candidates(work)
         if known:
-            await retain(stage, known)
-            await _process(stage)
+            await retain(work, known)
+            await _process(stage, work)
             worked = True
         states = {cid: s.status for cid, s in previous.states.items()} if previous else {}
         values = {cid: s.search_value for cid, s in previous.states.items()} if previous else {}
-        todo = await unattempted(stage, queries + required_language_queries(brief), states, values)
-        slots, links = brief.limits.documents_per_round, await pending(stage)
+        todo = await unattempted(
+            work, queries + required_language_queries(work.brief), states, values
+        )
+        slots, links = brief.limits.documents_per_round, await pending(work)
         # Scheduling, not a quota: with searches to run, selected links start with half
         # the round's documents, and any slot search leaves unused goes back to links.
         first = links[: slots // 2 if todo else slots]
-        followed = await _follow(stage, first)
+        followed = await _follow(work, first)
         if todo:
-            chosen = await search(stage, todo, slots - len(first))
-            await retain(stage, chosen)
+            chosen = await search(work, todo, slots - len(first))
+            await retain(work, chosen)
             spare = slots - len(first) - len(chosen)
-            followed += await _follow(stage, links[len(first) : len(first) + max(spare, 0)])
+            followed += await _follow(work, links[len(first) : len(first) + max(spare, 0)])
         if followed or todo:
-            await _process(stage)
+            await _process(stage, work)
             worked = True
     evidence = await knowledge.evidence(brief)
     changed = bool(evidence) and (previous is None or previous.signature != signature(evidence))
-    if not worked and not changed:
+    children_waiting = brief.programme is not None and await programme.runnable(stage)
+    if not worked and not changed and not children_waiting:
         return StopReason.NO_USEFUL_ACTION, []
     carried: list[Query] = []
     answered = False
@@ -225,6 +251,9 @@ async def _round(
     await stage.repo.save_round(
         stage.run, round_no, [asdict(q) for q in carried], stage.ledger.active_seconds
     )
+    if brief.programme is not None and not answered and stop is None:
+        # After the round is saved, so a crash during a child resumes after it (§6.3).
+        await programme.investigate(stage)
     return (StopReason.ANSWERED if answered else stop), carried
 
 
@@ -237,8 +266,10 @@ async def _follow(stage: Stage, candidates: list[Candidate]) -> int:
     return len(candidates)
 
 
-async def _process(stage: Stage) -> bool:
-    extracted = await extract(stage)
+async def _process(stage: Stage, work: Stage | None = None) -> bool:
+    """Extract over the research view (``work``; none when a programme owns no
+    criterion) and verify over the stage's scope."""
+    extracted = await extract(work) if work is not None else ExtractSummary()
     verified = await verify(stage)
     return bool(
         extracted.passages
@@ -269,14 +300,28 @@ async def _sufficient(
     early = round_no is not None and round_no < SUFFICIENT_FROM_ROUND
     if early or stage.brief.mode is not Mode.FULL:
         return False
+    if stage.brief.programme is not None and await programme.active(stage):
+        return False  # a child still running or eligible: never sufficient
     if any(
         s.stale or (s.status is not CriterionStatus.ANSWERED and s.search_value != "none")
         for s in assessment.states.values()
     ):
         return False
-    if await pending_count(stage) or await stage.corpus.unextracted(stage.brief):
+    if await _unprocessed(stage):
         return False
-    return not await knowledge.unverified_links(stage.brief.project_id)
+    return not await knowledge.unverified_links(stage.brief.project_id, stage.scope_keys)
+
+
+async def _unprocessed(stage: Stage) -> int:
+    """Selected links and passages the run still owns (a programme: its research view)."""
+    work: Stage | None = stage
+    if stage.brief.programme is not None:
+        stage, work = await programme.refresh(stage)
+    if work is None:
+        return 0
+    return await pending_count(work) + len(
+        await stage.corpus.unextracted(work.brief, stage.excluded_documents)
+    )
 
 
 def _query(value: Mapping[str, Any]) -> Query:
@@ -297,19 +342,32 @@ async def report(stage: Stage, knowledge: Knowledge, ended: Mapping[str, Any]) -
         review = "Integrity failure: " + "; ".join(problems[:3])
     evidence = await knowledge.evidence(brief)
     criteria = await criteria_states(knowledge, brief, evidence)
-    unprocessed = len(await stage.corpus.unextracted(brief)) if not problems else 0
-    coverage = derive_coverage(criteria) if brief.programme is not None else ""
+    work: Stage | None = stage
+    delegated: tuple[tuple[str, str, str], ...] = ()
+    children: tuple[str, ...] = ()
+    coverage = ""
+    if brief.programme is not None:
+        stage, work = await programme.refresh(stage)
+        delegated, children, active = await programme.report_context(stage)
+        coverage = derive_coverage(criteria, children_active=active)
+    unprocessed = (
+        len(await stage.corpus.unextracted(work.brief, stage.excluded_documents))
+        if not problems and work is not None
+        else 0
+    )
     facts = Facts(
         stop=stop.value,
         criteria=criteria,
         searched=await knowledge.searched(brief.project_id),
         denials=await stage.corpus.denials(brief.project_id),
         unprocessed_passages=unprocessed,
-        unverified_links=await knowledge.unverified_links(brief.project_id),
+        unverified_links=await knowledge.unverified_links(brief.project_id, stage.scope_keys),
         review_reason=review,
         retained_documents=len(await stage.corpus.retained_urls(brief.project_id)),
-        pending_link_fetches=await pending_count(stage),
+        pending_link_fetches=await pending_count(work) if work is not None else 0,
         coverage=coverage,
+        delegated=delegated,
+        children=children,
     )
     written = await write(stage, evidence, facts)
     counts = await knowledge.run_counts(state)

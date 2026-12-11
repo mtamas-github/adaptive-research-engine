@@ -117,7 +117,7 @@ def _label(group: list[Unit]) -> _Labels:
 
 async def verify(stage: Stage) -> VerifySummary:
     summary = VerifySummary()
-    pending = await stage.corpus.pending_links(stage.brief.project_id)
+    pending = await stage.corpus.pending_links(stage.brief.project_id, stage.scope_keys)
     sources = await source_context(
         stage.corpus.db,
         stage.brief.project_id,

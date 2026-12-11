@@ -41,12 +41,20 @@ from urllib.parse import urlsplit
 from research_engine.pipeline.boundary import SearchHit
 from research_engine.pipeline.brief import Brief
 from research_engine.pipeline.caller import digest
+from research_engine.pipeline.corpus import criterion_key
 from research_engine.pipeline.errors import ProviderError, ProviderUnavailable
-from research_engine.pipeline.intents import keys_of, resolve
+from research_engine.pipeline.intents import keys_of, record_keys, resolve
 from research_engine.pipeline.intents import states as intent_states
 from research_engine.pipeline.ledger import Bound, Kind
 from research_engine.pipeline.outcome import CriterionStatus
-from research_engine.pipeline.outcomes import cooling, failed_urls, load, site_of, unreachable
+from research_engine.pipeline.outcomes import (
+    History,
+    cooling,
+    failed_urls,
+    load,
+    site_of,
+    unreachable,
+)
 from research_engine.pipeline.policy import UNREVIEWED, decide, policy_digest
 from research_engine.pipeline.repository import Dispatch, Receipt, dispatch_key
 from research_engine.pipeline.stage import Stage
@@ -90,6 +98,17 @@ def required_language_queries(brief: Brief) -> list[Query]:
     return [Query(brief.question, language, ids) for language in brief.required_languages]
 
 
+def _spent(stage: Stage, history: History) -> Counter[str]:
+    """Searches already made per criterion. An isolated run counts by criterion key,
+    because criterion ids repeat across briefs; other runs count by id, as before."""
+    if stage.scope_keys is None:
+        return Counter(c for s in history.searches for c in s.criterion_ids)
+    by_key = {criterion_key(c): c.criterion_id for c in stage.brief.criteria}
+    return Counter(
+        by_key[k] for s in history.searches for k in record_keys(stage.brief, s) if k in by_key
+    )
+
+
 async def unattempted(
     stage: Stage,
     queries: list[Query],
@@ -106,7 +125,7 @@ async def unattempted(
     intents = resolve(history, stage.brief)
     intent_state = intent_states(history, intents, stage.run.run_id)
     values = values or {}
-    spent: Counter[str] = Counter(c for s in history.searches for c in s.criterion_ids)
+    spent = _spent(stage, history)
     fresh: dict[str, Query] = {}
     intent_of: dict[str, str] = {}
     for query in queries:

@@ -423,7 +423,9 @@ class Corpus:
                 tasks[criterion.criterion_id] = task.id
             return tasks
 
-    async def unextracted(self, brief: Brief) -> list[PassageRow]:
+    async def unextracted(
+        self, brief: Brief, exclude: frozenset[uuid.UUID] = frozenset()
+    ) -> list[PassageRow]:
         """Permitted passages not yet extracted for every criterion of the brief.
 
         A follow-up (a brief with parent criteria) only takes passages of eligible
@@ -452,6 +454,8 @@ class Corpus:
             if keys <= set(row.provenance.get("extracted_for", [])):
                 continue
             if eligible is not None and row.acquisition_document_id not in eligible:
+                continue
+            if row.acquisition_document_id in exclude:
                 continue
             text = row.text or ""
             if digest(text) != row.content_hash:
@@ -705,7 +709,11 @@ class Corpus:
 
     # ------------------------------------------------------------------ verification queue
 
-    async def pending_links(self, project_id: uuid.UUID) -> list[LinkRow]:
+    async def pending_links(
+        self, project_id: uuid.UUID, keys: frozenset[str] | None = None
+    ) -> list[LinkRow]:
+        """Unverified evidence links; with ``keys``, only those of claims serving one of
+        these criteria (a verification set is one claim, so sets stay whole)."""
         async with self.db.transaction() as session:
             rows = (
                 await session.execute(
@@ -719,6 +727,7 @@ class Corpus:
                         Evidence.claim_id,
                         SourcePassage.acquisition_document_id,
                         SourcePassage.start_offset,
+                        Claim.provenance,
                     )
                     .join(Claim, Claim.id == Evidence.claim_id)
                     .outerjoin(SourcePassage, SourcePassage.id == Evidence.passage_id)
@@ -742,6 +751,7 @@ class Corpus:
                 start=r[8] or 0,
             )
             for r in rows
+            if keys is None or set((r[9] or {}).get("criterion_keys") or ()) & keys
         ]
 
     async def save_verdicts(

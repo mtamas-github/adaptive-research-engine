@@ -56,7 +56,7 @@ class ExtractSummary:
 
 async def extract(stage: Stage) -> ExtractSummary:
     brief, summary = stage.brief, ExtractSummary()
-    pending = await stage.corpus.unextracted(brief)
+    pending = await stage.corpus.unextracted(brief, stage.excluded_documents)
     criteria = [{"id": c.criterion_id, "text": c.text} for c in brief.criteria]
     sources = await source_context(
         stage.corpus.db, brief.project_id, [p.passage_id for p in pending]

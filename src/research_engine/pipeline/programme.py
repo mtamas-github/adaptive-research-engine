@@ -1,0 +1,501 @@
+"""Programme executions: child investigations run as ordinary pipeline runs, one at a
+time and one level deep, inside a round of their programme; their verified findings
+are reintegrated into the programme after every child execution.
+
+Design: docs/hierarchical-investigations-assessment.md §3 (ownership), §4
+(reuse, reintegration, isolation) and §6 (allocation, durable transitions T1–T3,
+guards, invariants I1–I10). There is no separate scheduler: the programme's own
+round loop calls ``investigate`` after its assessment.
+
+- **Ownership:** a child owns its question and criteria. ``takes_over`` parent
+  criteria are not researched by the programme while that child is open; the
+  research stages work on a view of the brief without them (``refresh``).
+- **Isolation:** the programme's stage is ``isolated``: verification, selected links
+  and search allocation are limited to its own criteria (``Stage.scope_keys``).
+  Documents retrieved by its children are left to reintegration.
+- **Reintegration:** for each programme criterion a child contributes to, the
+  follow-up machinery is used in reverse: documents with verified evidence for the
+  contributing child criteria are extracted for that programme criterion, and the
+  child's verified claims are offered for reuse as they are. ``extracted_for`` makes
+  it incremental and idempotent.
+- **Money:** a child's allocation is admitted on the programme's ledger as one open
+  exposure (``Kind.CHILD``) and closed by rebuilding totals from rows, which include
+  the child run's (``Repository.totals``), so nothing is counted twice.
+"""
+
+from __future__ import annotations
+
+import uuid
+from collections.abc import Mapping
+from dataclasses import dataclass, replace
+from datetime import UTC, datetime
+from decimal import ROUND_FLOOR, Decimal
+from typing import Any
+
+from sqlalchemy import select
+
+from research_engine.db.models import AcquisitionDocument, ResearchRun, ResearchTask
+from research_engine.pipeline.brief import Brief, Criterion, Limits, Mode
+from research_engine.pipeline.corpus import criterion_key
+from research_engine.pipeline.discovery import Query
+from research_engine.pipeline.errors import ConfigError
+from research_engine.pipeline.extract import extract
+from research_engine.pipeline.investigations import OPEN, children, find, programme_key
+from research_engine.pipeline.ledger import CENT_FRACTION, Bound, Kind, Purpose
+from research_engine.pipeline.stage import Stage
+from research_engine.pipeline.verify import verify
+from research_engine.services.tasks import transition
+
+# Each allocation leaves this share free in the programme's research allowance for
+# reintegrating the child's findings (§6.2).
+REINTEGRATION_FACTOR = Decimal("1.15")
+REINTEGRATION_DISPATCHES = 4
+# Below these, a child is not started; it stays eligible and is reported as work left.
+MIN_USD = Decimal("0.05")
+MIN_DISPATCHES = 10
+MIN_SECONDS = 60.0
+
+
+@dataclass(frozen=True)
+class Child:
+    task_id: uuid.UUID
+    status: str
+    record: Mapping[str, Any]
+
+    @property
+    def question(self) -> str:
+        return str(self.record.get("question", ""))
+
+    @property
+    def keys(self) -> set[str]:
+        return {v["key"] for v in (self.record.get("criteria") or {}).values()}
+
+    @property
+    def proposal(self) -> bool:
+        return self.status == "blocked" and self.record.get("blocked_reason") == "proposal"
+
+    @property
+    def open(self) -> bool:
+        """Holds research responsibility: open, and not a proposal awaiting a person."""
+        return self.status in OPEN and not self.proposal
+
+    @property
+    def authorisation(self) -> int | None:
+        """Index of the first unconsumed authorisation, if any."""
+        for i, item in enumerate(self.record.get("authorisations") or []):
+            if not item.get("run_id"):
+                return i
+        return None
+
+    @property
+    def runs(self) -> list[str]:
+        return [e["run_id"] for e in self.record.get("executions") or [] if e.get("run_id")]
+
+
+@dataclass(frozen=True)
+class Allocation:
+    usd: Decimal
+    seconds: float
+    model_dispatches: int
+    report_dispatches: int
+    searches: int
+    fetches: int
+    rounds: int
+
+    def wire(self) -> dict[str, Any]:
+        return {
+            "usd": str(self.usd),
+            "seconds": self.seconds,
+            "model_dispatches": self.model_dispatches,
+            "report_dispatches": self.report_dispatches,
+            "searches": self.searches,
+            "fetches": self.fetches,
+            "rounds": self.rounds,
+        }
+
+    @classmethod
+    def from_wire(cls, value: Mapping[str, Any]) -> Allocation:
+        return cls(
+            Decimal(value["usd"]),
+            float(value["seconds"]),
+            int(value["model_dispatches"]),
+            int(value["report_dispatches"]),
+            int(value["searches"]),
+            int(value["fetches"]),
+            int(value["rounds"]),
+        )
+
+    @property
+    def bound(self) -> Bound:
+        return Bound(self.usd, self.seconds)
+
+
+# --------------------------------------------------------------------------- state
+
+
+async def load(stage: Stage) -> tuple[uuid.UUID | None, list[Child]]:
+    async with stage.corpus.db.transaction() as session:
+        task = await find(session, stage.brief.project_id, programme_key(stage.brief))
+        if task is None:
+            return None, []
+        rows = await children(session, task)
+        return task.id, [Child(r.id, r.status, dict(r.provenance)) for r in rows]
+
+
+async def _run_settings(stage: Stage) -> dict[str, Any]:
+    async with stage.corpus.db.transaction() as session:
+        row = await session.get(ResearchRun, stage.run.run_id)
+        return dict(row.settings) if row is not None else {}
+
+
+def taken_over(kids: list[Child]) -> set[str]:
+    return {k for c in kids if c.open for k in c.record.get("takes_over") or ()}
+
+
+async def refresh(stage: Stage) -> tuple[Stage, Stage | None]:
+    """The programme stage with its children's context, and the research view: the
+    same stage over the criteria the programme still owns (None when every criterion
+    is taken over by an open child, so the programme does no discovery)."""
+    _, kids = await load(stage)
+    taken = taken_over(kids)
+    run_ids = {uuid.UUID(r) for c in kids for r in c.runs}
+    excluded: set[uuid.UUID] = set()
+    if run_ids:
+        async with stage.corpus.db.transaction() as session:
+            docs = await session.execute(
+                select(AcquisitionDocument.id, AcquisitionDocument.provenance["run_id"]).where(
+                    AcquisitionDocument.project_id == stage.brief.project_id
+                )
+            )
+            excluded = {d for d, r in docs if r and uuid.UUID(str(r)) in run_ids}
+    by_key = {criterion_key(c): c.criterion_id for c in stage.brief.criteria}
+    context = tuple(
+        {
+            "question": c.question,
+            "criteria": [v["text"] for v in (c.record.get("criteria") or {}).values()],
+            "status": c.status,
+            "coverage": c.record.get("coverage", "not_assessed"),
+            "takes_over": sorted(
+                by_key[k] for k in c.record.get("takes_over") or () if k in by_key
+            ),
+        }
+        for c in kids
+        if c.open
+    )
+    full = replace(
+        stage, isolated=True, excluded_documents=frozenset(excluded), investigations=context
+    )
+    active = tuple(c for c in stage.brief.criteria if criterion_key(c) not in taken)
+    if not active:
+        return full, None
+    if len(active) == len(stage.brief.criteria):
+        return full, full
+    return full, replace(full, brief=replace(stage.brief, criteria=active, programme=None))
+
+
+def owned_queries(queries: list[Query], view: Stage) -> list[Query]:
+    """Queries serving only criteria the programme no longer owns are dropped."""
+    ids = {c.criterion_id for c in view.brief.criteria}
+    kept = []
+    for query in queries:
+        if query.criterion_ids and not set(query.criterion_ids) & ids:
+            continue
+        kept.append(replace(query, criterion_ids=tuple(i for i in query.criterion_ids if i in ids)))
+    return kept
+
+
+async def eligible(stage: Stage) -> list[Child]:
+    """Children that may run in this execution: pending (or failed), with an
+    unconsumed authorisation, and not yet run in this programme execution."""
+    _, kids = await load(stage)
+    done = {d["task"] for d in (await _run_settings(stage)).get("children_done") or []}
+    return [
+        c
+        for c in kids
+        if c.status in {"pending", "failed"}
+        and c.authorisation is not None
+        and str(c.task_id) not in done
+    ]
+
+
+async def runnable(stage: Stage) -> bool:
+    """An eligible child whose allocation would fit now."""
+    return any(allocate(stage, c) is not None for c in await eligible(stage))
+
+
+async def active(stage: Stage) -> bool:
+    """A child is running or eligible to run: the programme is not yet sufficient."""
+    _, kids = await load(stage)
+    return any(c.status == "running" for c in kids) or bool(await eligible(stage))
+
+
+# --------------------------------------------------------------------------- allocation
+
+
+def allocate(stage: Stage, child: Child) -> Allocation | None:
+    """§6.2: at most the authorised amount and what the programme's research share
+    has left after keeping 15 % for reintegration; never the report reserve or the
+    report dispatch allowance. None when the child would get less than it needs."""
+    limits, ledger = stage.brief.limits, stage.ledger
+    totals = ledger.totals
+    share = 1 - limits.report_reserve_fraction
+    index = child.authorisation
+    if index is None:
+        return None
+    authorised = Decimal(str(child.record["authorisations"][index]["usd"]))
+    remaining = limits.max_usd * share - totals.spent - ledger.exposure
+    usd = min(authorised, remaining / REINTEGRATION_FACTOR).quantize(
+        CENT_FRACTION, rounding=ROUND_FLOOR
+    )
+    seconds = (
+        limits.max_active_seconds * float(share) - ledger.active_seconds - totals.child_seconds
+    ) / float(REINTEGRATION_FACTOR)
+    dispatches = (
+        limits.max_model_dispatches
+        - limits.report_dispatches
+        - totals.model_dispatches
+        - REINTEGRATION_DISPATCHES
+    )
+    searches = limits.max_searches - totals.searches
+    fetches = limits.max_fetches - totals.fetches
+    if usd < MIN_USD or seconds < MIN_SECONDS or dispatches < MIN_DISPATCHES:
+        return None
+    if searches < 1 or fetches < 1:
+        return None
+    rounds = min(limits.max_rounds, int(child.record.get("max_rounds") or limits.max_rounds))
+    return Allocation(
+        usd=usd,
+        seconds=round(seconds, 3),
+        model_dispatches=dispatches,
+        report_dispatches=min(limits.report_dispatches, max(2, dispatches // 4)),
+        searches=searches,
+        fetches=fetches,
+        rounds=rounds,
+    )
+
+
+def child_brief(parent: Brief, record: Mapping[str, Any], allocation: Allocation) -> Brief:
+    """Derived in code from the programme brief, the child's record and the admitted
+    allocation; re-derived on recovery and checked against the saved fingerprint."""
+    limits = parent.limits
+    criteria = sorted((record.get("criteria") or {}).items(), key=lambda i: (len(i[0]), i[0]))
+    return Brief(
+        project_id=parent.project_id,
+        question=str(record["question"]),
+        criteria=tuple(
+            Criterion(cid, v["text"], tuple(sorted(v.get("parents") or ()))) for cid, v in criteria
+        ),
+        required_languages=parent.required_languages,
+        jurisdiction=parent.jurisdiction,
+        source_policy=parent.source_policy,
+        limits=Limits(
+            max_usd=allocation.usd,
+            max_active_seconds=allocation.seconds,
+            max_rounds=allocation.rounds,
+            max_model_dispatches=allocation.model_dispatches,
+            max_searches=allocation.searches,
+            max_fetches=allocation.fetches,
+            report_reserve_fraction=limits.report_reserve_fraction,
+            report_dispatches=allocation.report_dispatches,
+            queries_per_round=limits.queries_per_round,
+            documents_per_round=limits.documents_per_round,
+            max_link_depth=limits.max_link_depth,
+        ),
+        mode=Mode.FULL,
+    )
+
+
+# --------------------------------------------------------------------------- execution
+
+
+def _now() -> str:
+    return datetime.now(UTC).isoformat()
+
+
+async def investigate(stage: Stage) -> int:
+    """Run each eligible child once, one at a time, reintegrating after each.
+    Returns how many children ran."""
+    ran = 0
+    for child in await eligible(stage):
+        allocation = allocate(stage, child)
+        if allocation is None:
+            continue
+        current = await admit(stage, child, allocation)
+        await complete(stage, current)
+        ran += 1
+    return ran
+
+
+async def admit(stage: Stage, child: Child, allocation: Allocation) -> dict[str, Any]:
+    """T1, one transaction before anything is dispatched: the programme run waits
+    with the child's identity, frozen brief fingerprint and allocation; the child's
+    authorisation is consumed by its new run id."""
+    stage.ledger.admit(Kind.CHILD, allocation.bound, Purpose.RESEARCH)
+    run_id = uuid.uuid4()
+    async with stage.corpus.db.transaction() as session:
+        task = await session.get(ResearchTask, child.task_id, with_for_update=True)
+        parent = await session.get(ResearchRun, stage.run.run_id, with_for_update=True)
+        if task is None or parent is None:
+            raise ConfigError("The programme run or the child investigation disappeared")
+        fresh = Child(task.id, task.status, dict(task.provenance))
+        index = fresh.authorisation
+        if index is None or task.status not in {"pending", "failed"}:
+            raise ConfigError(f"Investigation {task.id} is no longer authorised to run")
+        brief = child_brief(stage.brief, task.provenance, allocation)
+        authorisations = list(task.provenance["authorisations"])
+        authorisations[index] = {
+            **authorisations[index],
+            "run_id": str(run_id),
+            "consumed_at": _now(),
+        }
+        transition(task, "running")
+        task.attempt_count += 1
+        task.provenance = {
+            **task.provenance,
+            "authorisations": authorisations,
+            "executions": [
+                *task.provenance.get("executions", []),
+                {
+                    "run_id": str(run_id),
+                    "programme_run": str(parent.id),
+                    "allocation": allocation.wire(),
+                    "started_at": _now(),
+                },
+            ],
+        }
+        current = {
+            "task": str(task.id),
+            "run_id": str(run_id),
+            "fingerprint": brief.fingerprint(),
+            "allocation": allocation.wire(),
+        }
+        stage.ledger.pause()
+        parent.status, parent.active_started_at = "waiting", None
+        parent.active_seconds = stage.ledger.active_seconds
+        parent.settings = {**parent.settings, "current_child": current}
+    return current
+
+
+async def complete(stage: Stage, current: Mapping[str, Any]) -> None:
+    """T2 (the child run, opened or resumed by its saved id), then T3: the programme
+    run resumes, its totals rebuilt from rows, and the child's findings reintegrated."""
+    allocation = Allocation.from_wire(current["allocation"])
+    run_id = uuid.UUID(current["run_id"])
+    async with stage.corpus.db.transaction() as session:
+        task = await session.get(ResearchTask, uuid.UUID(current["task"]))
+        child_run = await session.get(ResearchRun, run_id)
+        record = dict(task.provenance) if task is not None else None
+        ended = child_run is not None and child_run.status in {"cancelled", "failed"}
+    if record is None:
+        raise ConfigError(f"Child investigation {current['task']} disappeared")
+    brief = child_brief(stage.brief, record, allocation)
+    if brief.fingerprint() != current["fingerprint"]:
+        raise ConfigError(f"Child run {run_id} no longer matches its saved brief")
+    outcome = None
+    if not ended:
+        if stage.runner is None:
+            raise ConfigError("This stage cannot run child investigations")
+        outcome = await stage.runner(brief, run_id)
+    await close(stage, current, outcome)
+    stage.ledger.absorb(allocation.bound, await stage.repo.totals(stage.run))
+    stage.ledger.resume()
+    await reintegrate(stage)
+
+
+async def close(stage: Stage, current: Mapping[str, Any], outcome: Any) -> None:
+    """T3, one transaction: the child's execution is recorded on the programme run,
+    which stops waiting. A child run that was cancelled or failed leaves its task
+    ``failed``; it is never rerun without a new authorisation."""
+    async with stage.corpus.db.transaction() as session:
+        parent = await session.get(ResearchRun, stage.run.run_id, with_for_update=True)
+        task = await session.get(ResearchTask, uuid.UUID(current["task"]), with_for_update=True)
+        assert parent is not None and task is not None
+        if task.status == "running":  # the child run was cancelled or failed
+            transition(task, "failed")
+        done = {
+            "task": current["task"],
+            "run_id": current["run_id"],
+            "stop": getattr(getattr(outcome, "stop", None), "value", "cancelled"),
+            "coverage": getattr(outcome, "coverage", task.provenance.get("coverage")),
+        }
+        settings = {k: v for k, v in parent.settings.items() if k != "current_child"}
+        parent.settings = {**settings, "children_done": [*settings.get("children_done", []), done]}
+        parent.status, parent.active_started_at = "running", datetime.now(UTC)
+
+
+async def recover(stage: Stage) -> None:
+    """A programme run resumed while waiting: finish its child (T2/T3)."""
+    current = stage.run.current_child
+    if not current:
+        return
+    stage.ledger.reopen(Allocation.from_wire(current["allocation"]).bound)
+    stage.ledger.pause()
+    await complete(stage, current)
+
+
+# --------------------------------------------------------------------------- reintegration
+
+
+async def reintegrate(stage: Stage) -> bool:
+    """§4.2: for each programme criterion that children contribute to, extract the
+    documents holding their verified evidence for that criterion, reusing their
+    verified claims as they are; then verify any new claims. Idempotent."""
+    _, kids = await load(stage)
+    sources: dict[str, set[str]] = {}
+    for child in kids:
+        for value in (child.record.get("criteria") or {}).values():
+            for parent_key in value.get("parents") or ():
+                sources.setdefault(parent_key, set()).add(value["key"])
+    if not sources:
+        return False
+    worked = False
+    for criterion in stage.brief.criteria:
+        keys = sources.get(criterion_key(criterion))
+        if not keys:
+            continue
+        view = replace(
+            stage.brief,
+            criteria=(Criterion(criterion.criterion_id, criterion.text, tuple(sorted(keys))),),
+            programme=None,
+        )
+        summary = await extract(replace(stage, brief=view, excluded_documents=frozenset()))
+        worked = worked or bool(summary.passages or summary.reused or summary.skipped)
+    if worked:
+        await verify(replace(stage, isolated=True))
+    return worked
+
+
+# --------------------------------------------------------------------------- reporting
+
+
+async def report_context(
+    stage: Stage,
+) -> tuple[tuple[tuple[str, str, str], ...], tuple[str, ...], bool]:
+    """Criteria researched by an open child (text, child question, child state), one
+    dossier line per child, and whether a child is still running or eligible."""
+    _, kids = await load(stage)
+    texts = {criterion_key(c): c.text for c in stage.brief.criteria}
+    delegated = tuple(
+        (texts[k], c.question, f"{c.status}, coverage {c.record.get('coverage', 'not_assessed')}")
+        for c in kids
+        if c.open
+        for k in c.record.get("takes_over") or ()
+        if k in texts
+    )
+    done = {d["task"]: d for d in (await _run_settings(stage)).get("children_done") or []}
+    lines = tuple(
+        f"{c.question}: {c.status}; coverage {c.record.get('coverage', 'not_assessed')}"
+        + (
+            f"; ran in this execution as {done[str(c.task_id)]['run_id']}"
+            f" ({done[str(c.task_id)]['stop']})"
+            if str(c.task_id) in done
+            else ""
+        )
+        + (
+            "; authorised, not started (allocation too small)"
+            if c.authorisation is not None and str(c.task_id) not in done and c.open
+            else ""
+        )
+        for c in kids
+    )
+    return delegated, lines, await active(stage)

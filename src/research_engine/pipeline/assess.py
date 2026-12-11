@@ -155,7 +155,10 @@ async def assess(
         return request(group, minimum(group))
 
     def request(group: list[Criterion], selected: list[EvidenceItem]) -> dict[str, Any]:
-        return assessment_request(stage.brief, group, selected, evidence, reference_date(stage))
+        body = assessment_request(stage.brief, group, selected, evidence, reference_date(stage))
+        if stage.investigations:  # programme runs only
+            body["investigations"] = [dict(i) for i in stage.investigations]
+        return body
 
     groups, oversized = batches(list(stage.brief.criteria), build, limit)
     states = {c.criterion_id: stale_state(previous, c.criterion_id) for c in oversized}

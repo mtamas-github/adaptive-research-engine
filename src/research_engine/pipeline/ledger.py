@@ -33,6 +33,8 @@ class Kind(StrEnum):
     MODEL = "model"
     SEARCH = "search"
     FETCH = "fetch"
+    # A child investigation's allocation, admitted as one open exposure (no count).
+    CHILD = "child"
 
 
 class Purpose(StrEnum):
@@ -57,6 +59,8 @@ class Totals:
     model_dispatches: int = 0
     searches: int = 0
     fetches: int = 0
+    # Programme only: active seconds recorded by its child runs.
+    child_seconds: float = 0.0
 
 
 def usd(value: Decimal | float) -> Decimal:
@@ -97,11 +101,34 @@ class Ledger:
         self._clock = clock
         self._previous_seconds = active_seconds
         self._segment_start = clock()
+        self._paused = False
 
     @property
     def active_seconds(self) -> float:
-        """Time used by this run, counting only while it executes."""
+        """Time used by this run, counting only while it executes (not while a
+        programme waits for its child, whose run records its own time)."""
+        if self._paused:
+            return self._previous_seconds
         return self._previous_seconds + (self._clock() - self._segment_start)
+
+    def pause(self) -> None:
+        self._previous_seconds, self._paused = self.active_seconds, True
+
+    def resume(self) -> None:
+        if self._paused:
+            self._segment_start, self._paused = self._clock(), False
+
+    def reopen(self, bound: Bound) -> None:
+        """A resumed programme whose child is still open: its allocation is exposure
+        again (totals restored from rows already include the child's spend so far,
+        so this over-counts until ``absorb``, never under-counts)."""
+        self.open += bound.usd
+
+    def absorb(self, bound: Bound, totals: Totals) -> None:
+        """Close a child allocation: totals are rebuilt from rows (the child's spend,
+        counts and time included), so nothing is counted twice."""
+        self.open -= bound.usd
+        self.totals = totals
 
     @property
     def exposure(self) -> Decimal:
@@ -113,13 +140,16 @@ class Ledger:
         share = Decimal(1) if purpose is Purpose.REPORT else 1 - limits.report_reserve_fraction
         if self.totals.spent + self.exposure + bound.usd > limits.max_usd * share:
             raise BudgetLimit(f"{kind} call needs ${bound.usd}; {purpose} allowance exhausted")
-        if self.active_seconds + bound.seconds > limits.max_active_seconds * float(share):
+        used = self.active_seconds + self.totals.child_seconds
+        if used + bound.seconds > limits.max_active_seconds * float(share):
             raise TimeLimit(f"{kind} call may take {bound.seconds}s; {purpose} time exhausted")
         self._admit_count(kind, purpose)
         self.open += bound.usd
 
     def _admit_count(self, kind: Kind, purpose: Purpose) -> None:
         limits, totals = self.limits, self.totals
+        if kind is Kind.CHILD:
+            return
         if kind is Kind.MODEL:
             ceiling = limits.max_model_dispatches
             if purpose is Purpose.RESEARCH:

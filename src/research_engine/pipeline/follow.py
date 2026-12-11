@@ -47,6 +47,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from research_engine.db.models import AcquisitionDocument, DocumentLink, LinkState, Source
 from research_engine.pipeline.brief import Mode
+from research_engine.pipeline.corpus import criterion_key
 from research_engine.pipeline.discovery import Candidate, Query
 from research_engine.pipeline.links import unreadable
 from research_engine.pipeline.outcomes import cooling, host_of, load
@@ -292,7 +293,9 @@ async def record_choices(
                 if state.status == "offered":
                     state.status = "selected"
                 state.criterion_ids = list(
-                    dict.fromkeys([*(state.criterion_ids or []), *chosen[offer.url]])
+                    dict.fromkeys(
+                        [*(state.criterion_ids or []), *_stored(stage, chosen[offer.url])]
+                    )
                 )
                 state.provenance = {**(state.provenance or {}), "priority": [seq, rank[offer.url]]}
             elif state.status == "offered":
@@ -323,6 +326,8 @@ async def pending(stage: Stage) -> list[Candidate]:
         for state in sorted(states.values(), key=priority):
             if not actionable(state):
                 continue
+            if not _ours(stage, state):
+                continue
             if state.url in retained:
                 state.status = "fetched"
                 reached.append(state.url)
@@ -337,7 +342,7 @@ async def pending(stage: Stage) -> list[Candidate]:
             if depth > brief.limits.max_link_depth:
                 continue
             first = min(referring, key=lambda r: (r.link.depth, r.link.ordinal))
-            query = Query("followed link", "", tuple(state.criterion_ids))
+            query = Query("followed link", "", _ids(stage, state.criterion_ids or []))
             via = {
                 "kind": "link",
                 "link_ids": sorted(str(r.link.id) for r in referring),
@@ -376,4 +381,24 @@ async def pending_count(stage: Stage) -> int:
     retained = await stage.corpus.retained_urls(stage.brief.project_id)
     async with stage.corpus.db.transaction() as session:
         states = await _states(session, stage.brief.project_id, _policy(stage))
-    return sum(actionable(s) and s.url not in retained for s in states.values())
+    return sum(actionable(s) and s.url not in retained and _ours(stage, s) for s in states.values())
+
+
+def _stored(stage: Stage, criterion_ids: Iterable[str]) -> list[str]:
+    """What a selection records: criterion ids for a project-wide run (as before);
+    stable criterion keys for an isolated one, since ids repeat across briefs."""
+    if stage.scope_keys is None:
+        return list(criterion_ids)
+    by_id = {c.criterion_id: criterion_key(c) for c in stage.brief.criteria}
+    return [by_id[i] for i in criterion_ids if i in by_id]
+
+
+def _ours(stage: Stage, state: LinkState) -> bool:
+    """An isolated run follows only links selected for its own criteria."""
+    keys = stage.scope_keys
+    return keys is None or bool(set(state.criterion_ids or ()) & keys)
+
+
+def _ids(stage: Stage, stored: Iterable[str]) -> tuple[str, ...]:
+    by_key = {criterion_key(c): c.criterion_id for c in stage.brief.criteria}
+    return tuple(dict.fromkeys(by_key.get(v, v) for v in stored))

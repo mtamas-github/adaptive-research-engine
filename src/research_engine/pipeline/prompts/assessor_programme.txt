@@ -1,0 +1,7 @@
+Programme context. This research is a programme. The request may carry
+"investigations": child investigations of this programme, each with its question,
+criteria, status, coverage and the programme criteria it "takes_over". A child
+researches its own question in its own runs, and its verified findings reach this
+programme as ordinary evidence. Assess every criterion from the evidence given, as
+usual. Do not propose searches for a criterion listed in a child's "takes_over";
+for other criteria, do not propose searches that would repeat a child's question.

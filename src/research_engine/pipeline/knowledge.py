@@ -340,7 +340,22 @@ class Knowledge:
     async def languages_searched(self, project_id: uuid.UUID) -> set[str]:
         return {language for _, language in await self.searched(project_id)}
 
-    async def unverified_links(self, project_id: uuid.UUID) -> int:
+    async def unverified_links(
+        self, project_id: uuid.UUID, keys: frozenset[str] | None = None
+    ) -> int:
+        """Unverified evidence links; with ``keys``, only those of claims serving one of
+        these criteria."""
+        if keys is not None:
+            async with self.db.transaction() as session:
+                rows = await session.scalars(
+                    select(Claim.provenance)
+                    .join(Evidence, Evidence.claim_id == Claim.id)
+                    .where(
+                        Evidence.project_id == project_id,
+                        Evidence.verification_status == "unverified",
+                    )
+                )
+                return sum(1 for p in rows if set((p or {}).get("criterion_keys") or ()) & keys)
         async with self.db.transaction() as session:
             return (
                 await session.scalar(

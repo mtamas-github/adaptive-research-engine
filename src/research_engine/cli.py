@@ -455,7 +455,12 @@ async def control_run(run_id: str, status: str) -> None:
                 "waiting",
             }:
                 raise ValueError("Run is not active")
+            if run.status == "waiting" and status != "cancelled":
+                raise ValueError("A programme waiting for its child can only be cancelled")
             if status == "cancelled":
+                from research_engine.pipeline.investigations import cancel as cancel_execution
+
+                await cancel_execution(session, run)
                 from research_engine.services.budgets import BudgetManager
                 from research_engine.services.tasks import transition
 

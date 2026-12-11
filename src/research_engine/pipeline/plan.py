@@ -131,8 +131,12 @@ async def continuation(stage: Stage, limit: int = CONTINUATION_CHARS) -> dict[st
         **({"parent_findings": parent} if parent else {}),
         "pending": {
             "selected_links": await pending_count(stage),
-            "passages_not_extracted": len(await stage.corpus.unextracted(brief)),
-            "evidence_not_verified": await knowledge.unverified_links(brief.project_id),
+            "passages_not_extracted": len(
+                await stage.corpus.unextracted(brief, stage.excluded_documents)
+            ),
+            "evidence_not_verified": await knowledge.unverified_links(
+                brief.project_id, stage.scope_keys
+            ),
         },
     }
     while parent and len(canonical({"continuation": value})) > limit:

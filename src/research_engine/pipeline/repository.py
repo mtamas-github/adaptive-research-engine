@@ -73,6 +73,10 @@ class RunState:
     # Set only for an investigation inside a strategic run (``Scope``).
     task_id: uuid.UUID | None = None
     investigation: str | None = None
+    # A programme run resumed while waiting for its child: the saved T1 record.
+    current_child: dict[str, Any] | None = None
+    # A child investigation's run: the programme run it belongs to.
+    programme_run: str | None = None
 
     @property
     def tags(self) -> dict[str, str]:
@@ -165,11 +169,19 @@ class Repository:
         run_id = run_id or uuid.uuid4()
         async with self.db.transaction() as session:
             run = await session.get(ResearchRun, run_id, with_for_update=True)
+            waiting = await self._waiting(session, brief.project_id)
             if run is None:
                 if brief.parent is not None:
                     await self._check_parent(session, brief)
+                child_of = self._authorised_child(waiting, run_id, brief)
                 await self._supersede_unfinished(session, brief.project_id)
                 run = self._new_run(brief, run_id)
+                if child_of is not None:
+                    run.settings = {
+                        **run.settings,
+                        "programme_run": str(child_of.id),
+                        "investigation_task": child_of.settings["current_child"]["task"],
+                    }
                 session.add(run)
                 await session.flush()
                 if brief.programme is not None:
@@ -180,9 +192,14 @@ class Repository:
                 raise ConfigError(f"Run {run_id} belongs to another project")
             elif run.config_hash != brief.fingerprint():
                 raise ConfigError(f"Run {run_id} was started with a different brief or mode")
+            elif run.status == "waiting":
+                # A programme waiting for its child: nothing of its own was in flight.
+                await charge_interrupted(session, self._state(run))
             elif run.status not in UNFINISHED and "outcome" not in run.settings:
                 raise ConfigError(f"Run {run_id} ended without an outcome ({run.stop_reason})")
             elif run.status in UNFINISHED:
+                if waiting is not None and run.settings.get("programme_run") != str(waiting.id):
+                    raise ConfigError(self._waiting_message(waiting))
                 await self._supersede_unfinished(session, brief.project_id, keep=run_id)
                 await charge_interrupted(session, self._state(run))
                 run.status, run.active_started_at = "running", datetime.now(UTC)
@@ -194,9 +211,47 @@ class Repository:
                 totals=await self._totals(session, self._state(run)),
                 carried_queries=tuple(run.settings.get("carried_queries", ())),
                 research=run.settings.get("research"),
-                outcome=None if run.status in UNFINISHED else run.settings.get("outcome"),
+                outcome=(
+                    None
+                    if run.status in UNFINISHED or run.status == "waiting"
+                    else run.settings.get("outcome")
+                ),
                 reference_date=(run.started_at or datetime.now(UTC)).date(),
+                current_child=run.settings.get("current_child")
+                if run.status == "waiting"
+                else None,
+                programme_run=run.settings.get("programme_run"),
             )
+
+    @staticmethod
+    async def _waiting(session: AsyncSession, project_id: uuid.UUID) -> ResearchRun | None:
+        row: ResearchRun | None = await session.scalar(
+            select(ResearchRun).where(
+                ResearchRun.project_id == project_id, ResearchRun.status == "waiting"
+            )
+        )
+        return row
+
+    @staticmethod
+    def _waiting_message(waiting: ResearchRun) -> str:
+        return (
+            f"Programme run {waiting.id} is waiting for its child investigation; "
+            "resume or cancel it first"
+        )
+
+    def _authorised_child(
+        self, waiting: ResearchRun | None, run_id: uuid.UUID, brief: Brief
+    ) -> ResearchRun | None:
+        """While a programme waits, only its current child (same run id and brief
+        fingerprint) may start; nothing supersedes a waiting programme silently."""
+        if waiting is None:
+            return None
+        current = waiting.settings.get("current_child") or {}
+        if current.get("run_id") != str(run_id) or current.get("fingerprint") != (
+            brief.fingerprint()
+        ):
+            raise ConfigError(self._waiting_message(waiting))
+        return waiting
 
     @staticmethod
     def _state(run: ResearchRun) -> RunState:
@@ -253,16 +308,27 @@ class Repository:
 
     async def previous_carried(self, run: RunState) -> list[dict[str, Any]]:
         """Searches the project's latest earlier run proposed but never sent: its
-        assessment's last proposals, carried into a continuation run."""
+        assessment's last proposals, carried into a continuation run. A programme
+        takes them from its own previous execution; a child takes none."""
         if run.investigation:
             return []
         async with self.db.transaction() as session:
-            row = await session.scalar(
+            this = await session.get(ResearchRun, run.run_id)
+            settings = (this.settings if this else None) or {}
+            if settings.get("programme_run"):
+                return []
+            query = (
                 select(ResearchRun)
                 .where(ResearchRun.project_id == run.project_id, ResearchRun.id != run.run_id)
                 .order_by(ResearchRun.started_at.desc())
                 .limit(1)
             )
+            if settings.get("investigation_task"):
+                query = query.where(
+                    ResearchRun.settings["investigation_task"].astext
+                    == settings["investigation_task"]
+                )
+            row = await session.scalar(query)
             return list((row.settings or {}).get("carried_queries") or []) if row else []
 
     def _new_run(self, brief: Brief, run_id: uuid.UUID) -> ResearchRun:
@@ -311,9 +377,12 @@ class Repository:
                 )
             )
         ).all()
+        from research_engine.pipeline.investigations import release
+
         for run in stale:
             await charge_interrupted(session, self._state(run))
             run.status, run.stop_reason = "cancelled", "superseded"
+            await release(session, run, "superseded")
             run.ended_at, run.active_started_at = datetime.now(UTC), None
             session.add(
                 AuditEvent(
@@ -326,19 +395,44 @@ class Repository:
             )
         await session.flush()
 
+    async def totals(self, run: RunState) -> Totals:
+        async with self.db.transaction() as session:
+            return await self._totals(session, run)
+
     async def _totals(self, session: AsyncSession, run: RunState) -> Totals:
+        """The run's rows; for a programme run also its child runs' rows and active
+        seconds (invariant I3: a run has at most one ``programme_run``)."""
+        kids: list[tuple[uuid.UUID, float | None]] = []
+        if not run.investigation:
+            kids = [
+                (i, s)
+                for i, s in (
+                    await session.execute(
+                        select(ResearchRun.id, ResearchRun.active_seconds).where(
+                            ResearchRun.project_id == run.project_id,
+                            ResearchRun.settings["programme_run"].astext == str(run.run_id),
+                        )
+                    )
+                ).all()
+            ]
+        usage_rows, dispatch_rows = _usage_rows(run), _dispatch_rows(run)
+        if kids:
+            ids = [run.run_id, *(i for i, _ in kids)]
+            usage_rows = [UsageRecord.project_id == run.project_id, UsageRecord.run_id.in_(ids)]
+            dispatch_rows = [
+                AgentExecution.project_id == run.project_id,
+                AgentExecution.run_id.in_(ids),
+            ]
         usage = (
             await session.execute(
                 select(UsageRecord.cost_kind, func.coalesce(func.sum(UsageRecord.cost), 0))
-                .where(*_usage_rows(run))
+                .where(*usage_rows)
                 .group_by(UsageRecord.cost_kind)
             )
         ).all()
         by_kind = {kind: Decimal(total) for kind, total in usage}
         counts: dict[str, int] = {}
-        keys = await session.scalars(
-            select(AgentExecution.operation_key).where(*_dispatch_rows(run))
-        )
+        keys = await session.scalars(select(AgentExecution.operation_key).where(*dispatch_rows))
         for key in keys:
             kind = key.split(":", 1)[0]
             counts[kind] = counts.get(kind, 0) + 1
@@ -348,6 +442,7 @@ class Repository:
             model_dispatches=counts.get(Kind.MODEL.value, 0),
             searches=counts.get(Kind.SEARCH.value, 0),
             fetches=counts.get(Kind.FETCH.value, 0),
+            child_seconds=sum(s or 0.0 for _, s in kids),
         )
 
     async def finish(
