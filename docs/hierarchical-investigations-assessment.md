@@ -402,3 +402,43 @@ Files are written by the pipeline when `Deps.artifact_dir` is set (the CLI sets 
 - **Retirement (separate approval):**
   - **Remove:** graph scheduling, strategic dispatch (`Engine.operation`, `operation_exposure`), reservation budgets (`budgets`, reservation parts of `accounting`), `ActiveRunClock`, Director planning (`strategy`, `planning_context`), strategic assessment and synthesis, strategic reviews, `workflow/investigation.py` and `Scope` (now unused by programmes), and the unused prompts. About 7,000 source and 3,000 test lines, plus LangGraph.
   - **Keep:** project documentation, exports and historical records.
+
+---
+
+## 12. As built (P1–P3, offline only)
+
+Commits: `a4eb96e` (P1), `56e47d4` (P2), `6e3cbcd` (P3). Validated with simulated model, search and fetch only; nothing here is evidence of live model behaviour.
+
+**Code:**
+- `pipeline/investigations.py`: identity, records, lifecycle, adoption, release and cancellation, proposals, a person's actions.
+- `pipeline/programme.py`: views and takeover, eligibility, allocation, T1–T3, recovery, reintegration, proposal checks, programme summary.
+- Changes to existing modules: brief and brief file, loop, repository (waiting runs, guards, programme totals), ledger (child exposure, paused clock), stage (scope), corpus, knowledge, discovery and follow (scoping by criterion key), assess (context and proposal schema), write (report, summary, dossier), CLI (`investigation` group; cancel of waiting runs).
+- One migration (`5b1e7c2d9a40`): `waiting` run status. Applied to `research_test` only.
+
+**Invariants as implemented:**
+
+| # | How it holds |
+|---|---|
+| I1 | A child is its own run; usage rows stay unique per run and operation |
+| I2–I3 | `Repository._totals` sums the run's rows plus rows of runs whose `settings.programme_run` names it, and those runs' active seconds |
+| I4 | `programme.allocate`: `min(authorised, research_remaining / 1.15)`; admitted as `Kind.CHILD` exposure on the programme ledger |
+| I5 | The child's own ledger, from its own `Limits` |
+| I6 | Child dispatches ≤ research dispatches left − 4; the report reserve and report dispatches are never part of an allocation |
+| I7 | `charge_interrupted` per run; a waiting programme has nothing in flight |
+| I8 | The programme clock is paused from T1 to T3; admission counts its own seconds plus its children's |
+| I9 | Child search and fetch ceilings ≤ the programme's remaining counts; totals include child rows |
+| I10 | Exposure is in memory; after T3 and on every resume totals are rebuilt from rows (`Ledger.absorb`, `Ledger.reopen`) |
+
+**Lifecycle as implemented:** automation moves tasks only `pending` ↔ `running`, `running` → `failed` (a cancelled or failed child run), `running` → `blocked (proposal)`, and creates proposals as `blocked`. A superseded or cancelled execution releases its task to `pending`. Everything else is a person's action through `research-engine investigation …`.
+
+**Behaviour to know:**
+- Children run after their programme's round is saved, at most once per execution, one at a time. Children admitted in the last round are reintegrated, but no further assessment runs before the report, so those criteria appear as stale.
+- A round that answers every criterion doesn't start remaining children; they stay authorised and are listed in the dossier.
+- A programme's outcome counts and spend include its child runs.
+- Child limits: the programme's per-round settings, depth and reserve fraction; report dispatches `min(programme's, max(2, allocated ÷ 4))`. A child isn't started below $0.05, 60 seconds, 10 dispatches, or with no search or fetch left.
+- Equivalence uses word-set overlap (words of three or more letters, threshold 0.6) only after scope, takeover and contribution sets already match.
+- Proposals accepted in the same reply are created in one transaction; their order among children isn't meaningful.
+
+**Not done:** run mode for proposals; more than one child level; parallel children; live validation; migration of the business or production databases.
+
+**Size:** source +2,178 / −107 lines across the three steps (P1 +716, P2 +893, P3 +569), about twice the §10 estimate; tests +1,278.
