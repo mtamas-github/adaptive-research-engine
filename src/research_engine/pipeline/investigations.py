@@ -36,6 +36,7 @@ from research_engine.services.tasks import transition
 KIND = "investigation"
 OPEN = frozenset({"pending", "running", "blocked", "failed"})
 FINISHED_RUN = frozenset({"completed", "cancelled", "failed"})
+CLOSABLE = frozenset({"sufficient", "exhausted"})
 RUNNABLE = frozenset({"pending", "failed"})
 
 
@@ -309,10 +310,36 @@ async def _adopt_child(
         child.parent_id, child.depth = programme.id, 1
         session.add(child)
         await session.flush()
+    coverage = await _assessed_coverage(session, brief.project_id, item.criteria)
     child.provenance = {
         **child.provenance,
         "executions": [*child.provenance.get("executions", []), record],
+        **({"coverage": coverage, "ready_to_close": coverage in CLOSABLE} if coverage else {}),
     }
+
+
+async def _assessed_coverage(
+    session: AsyncSession, project_id: uuid.UUID, criteria: Iterable[Criterion]
+) -> str | None:
+    """An adopted child's coverage, derived from its newest stored assessment covering
+    all its criteria (as ``close_execution`` records it for executions run here)."""
+    from research_engine.db.models import AuditEvent
+    from research_engine.pipeline.knowledge import _state_from_json
+
+    items = list(criteria)
+    keys = {criterion_key(c): c.criterion_id for c in items}
+    rows = await session.scalars(
+        select(AuditEvent.details)
+        .where(AuditEvent.project_id == project_id, AuditEvent.event == "round_assessed")
+        .order_by(AuditEvent.created_at.desc())
+    )
+    for details in rows:
+        saved = details.get("criteria") or {}
+        if keys.keys() <= saved.keys():
+            return derive_coverage(
+                {cid: _state_from_json(cid, saved[k]) for k, cid in keys.items()}
+            )
+    return None
 
 
 def derive_coverage(states: Mapping[str, CriterionState], children_active: bool = False) -> str:
@@ -358,7 +385,7 @@ async def close_execution(
         **task.provenance,
         "executions": executions,
         "coverage": coverage,
-        "ready_to_close": coverage in {"sufficient", "exhausted"},
+        "ready_to_close": coverage in CLOSABLE,
         "blocked_reason": blocked_reason if task.status == "blocked" else None,
     }
 

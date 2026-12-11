@@ -11,8 +11,8 @@ from dataclasses import replace
 from decimal import Decimal
 from typing import Any
 
-from pipeline_fakes import FakeWeb, extract_each_passage, html
-from pipeline_harness import PHASE_3
+from pipeline_fakes import FakeWeb, ScriptedModel, extract_each_passage, html
+from pipeline_harness import PHASE_3, handlers, two_page_web
 from pydantic import BaseModel
 from sqlalchemy import func, select
 from test_programme import (
@@ -22,12 +22,15 @@ from test_programme import (
     brief,
     model,
     reusing_extractor,
+    tasks,
     web,
 )
 
 from research_engine.agents.evidence import ExtractionChoices
-from research_engine.db.models import Claim, Evidence, SourcePassage
+from research_engine.db.models import Claim, Evidence, ResearchRun, SourcePassage
+from research_engine.pipeline.brief import Adoption
 from research_engine.pipeline.corpus import criterion_key
+from research_engine.pipeline.investigations import derive_coverage
 from research_engine.pipeline.knowledge import Knowledge, signature
 from research_engine.pipeline.loop import run
 
@@ -229,3 +232,36 @@ async def test_a_child_copy_of_a_programme_claim_is_not_copied_back(harness):
     assert child_copies  # the scenario: the child did reuse the programme's claim
     assert c1
     assert len(c1) == len(set(c1)), "a programme criterion holds two copies of one fact"
+
+
+# --------------------------------------------------------------------------- adoption
+
+
+@INTEGRATION
+async def test_an_adopted_child_carries_its_assessed_coverage(harness):
+    """Adoption records the child's coverage from its newest stored assessment, so the
+    programme's assessor and summary do not see a finished child as not assessed."""
+    old_brief = harness.brief(max_rounds=1)
+    await run(old_brief, harness.deps(ScriptedModel(handlers()), two_page_web()))
+    knowledge = Knowledge(harness.database)
+    latest = await knowledge.latest_assessment(old_brief)
+    assert latest is not None
+    expected = derive_coverage(latest.states)
+    async with harness.database.transaction() as session:
+        old = await session.scalar(select(ResearchRun).order_by(ResearchRun.started_at))
+        assert old is not None
+    adoption = Adoption(
+        run_id=old.id,
+        fingerprint=old_brief.fingerprint(),
+        role="child",
+        question=old_brief.question,
+        criteria=old_brief.criteria,
+        jurisdiction=old_brief.jurisdiction,
+        languages=old_brief.required_languages,
+    )
+    b = brief(harness, max_rounds=1)
+    b = replace(b, programme=replace(b.programme, adopt=(adoption,)))
+    await run(b, harness.deps(model(), web()))
+    _, kids = await tasks(harness, b)
+    assert expected != "not_assessed"
+    assert [k.provenance.get("coverage") for k in kids] == [expected]
