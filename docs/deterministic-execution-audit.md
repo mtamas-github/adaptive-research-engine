@@ -326,3 +326,57 @@ Each phase: full suite, ruff, mypy, historical fingerprints unchanged on a dispo
 - **Not verified in this audit:** runtime behaviour of the strategic controller (it was not run);
   reachability is static (imports), so dynamic uses through configuration were checked only by
   name search.
+
+## 13. As built: Phases B–D (offline)
+
+Implemented in `d32ca46` (code and updated tests) and `cc6cdf4` (regression
+tests). Simulated providers only; nothing here shows how live models behave.
+
+**Responsibilities now**
+
+| Responsibility | Before | Now |
+|---|---|---|
+| Searches, link choice, proposals, continuations | assessor (and planner in round 1) | planner, called by code |
+| When to plan | planner once; assessor every assessment | code: gaps needing planning, or new unread links for open gaps |
+| Gaps | free text in assessments | code-owned ids (`G-` + hash of criterion key and text), restated by label |
+| Repetition control | model-invented intent labels, lexical merging | approaches: gap ids, broad or `site:` host, language |
+| Stop | `no_useful_action`, `sufficient` from assessor values | derived from gap statuses |
+| Children | run inside the round, after the programme's work | run first in every round |
+
+**Statuses and stop.** Each gap is pending (work to run, or ran and awaiting
+assessment), needs planning, awaiting approval, awaiting input, deferred,
+blocked or exhausted. Research continues while any gap is pending or needs
+planning. Otherwise the stop is sufficient only when every criterion is answered,
+then the first of: awaiting approval, awaiting input, deferred, blocked,
+exhausted. A further search value of none, a planning limit, refused sources and
+human input never produce sufficient.
+
+**Planning limit.** A gap planned `PLAN_ATTEMPTS` (3) times without new evidence
+for its criterion is exhausted, with the reason recorded. A planner reply that
+leaves gaps without work gets one correction naming them; still unaddressed,
+they are recorded as a planning limitation. A new execution may plan them again.
+
+**Persistence.** The plan is saved after planning, before dispatching work (gaps
+marked worked) and at the end of each round, so a resumed run neither plans
+again nor repeats work. A later execution continues the plan of the same
+investigation; earlier runs without a plan contribute their unsent queries.
+
+**Removed.** `intents.py`; `ProgrammeAssessment` and `QueryPlan`; assessor
+discovery, link and execution context; `continuation()` in the planner;
+`_sufficient` and its round threshold; the decomposition record and its dossier
+section. Follow-up consolidation into the programme-child mechanism is deferred
+(requirement 12).
+
+**Size.** Python in `pipeline/`: +1,322 / −791 lines (net +531; 10,394 → 10,925).
+Prompts: +102 / −142. The estimate was +450 / −350. The difference is mostly the
+plan ledger itself (`work.py`, 334 lines: gap identity, statuses, dispositions,
+outstanding rows), the correction attempt and dispositions in the planner, and
+saving the plan inside the round for crash recovery. Tests: +1,023 / −481,
+including 13 new.
+
+**Known limits**
+- The final reassessment after children (`_reassess`) does not update the plan.
+- The planner runs at most once (plus one correction) per round.
+- Children run in a fixed order, without dependencies or priorities.
+- Retry and no-progress constants are not yet in one policy structure.
+- Progress is new verified evidence for the gap's criterion, not for the gap.
