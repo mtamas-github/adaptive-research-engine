@@ -51,10 +51,10 @@ def would_cycle(
 
 
 TRANSITIONS = {
-    "pending": {"running", "blocked", "cancelled", "deferred"},
-    "running": {"completed", "failed", "blocked", "cancelled"},
+    "pending": {"running", "blocked", "cancelled", "deferred", "completed"},
+    "running": {"completed", "failed", "blocked", "cancelled", "pending"},
     "failed": {"running", "cancelled", "deferred"},
-    "blocked": {"pending", "cancelled", "deferred"},
+    "blocked": {"pending", "cancelled", "deferred", "completed"},
     "completed": {"pending"},
     "deferred": {"pending", "cancelled"},
     "cancelled": set(),

@@ -447,7 +447,13 @@ async def control_run(run_id: str, status: str) -> None:
                 .with_for_update()
                 .execution_options(populate_existing=True)
             )
-            if run is None or run.status not in {"created", "running", "paused", "review"}:
+            if run is None or run.status not in {
+                "created",
+                "running",
+                "paused",
+                "review",
+                "waiting",
+            }:
                 raise ValueError("Run is not active")
             if status == "cancelled":
                 from research_engine.services.budgets import BudgetManager
@@ -1171,6 +1177,7 @@ async def _pipeline_run(
                 preferred_domains=tuple(scope.preferred_domains),
             ),
             fetch=SafeFetch(loaded.brief.source_policy),
+            artifact_dir=settings.artifact_dir,
         )
         outcome = await run_pipeline(
             loaded.brief, deps, run_id=identifier(run_id) if run_id else None
@@ -1181,8 +1188,8 @@ async def _pipeline_run(
     finally:
         await database.close()
     report = settings.artifact_dir / "pipeline" / f"{outcome.run_id}.md"
-    report.parent.mkdir(parents=True, exist_ok=True)
-    report.write_text(outcome.report_markdown)
     console.print(f"Run: {outcome.run_id}")
     console.print(outcome.summary())
     console.print(f"Report: {report}")
+    if outcome.dossier_markdown:
+        console.print(f"Dossier: {report.with_suffix('.dossier.md')}")

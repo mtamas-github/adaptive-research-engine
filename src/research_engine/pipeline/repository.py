@@ -172,6 +172,10 @@ class Repository:
                 run = self._new_run(brief, run_id)
                 session.add(run)
                 await session.flush()
+                if brief.programme is not None:
+                    from research_engine.pipeline.investigations import open_programme
+
+                    await open_programme(session, brief, run)
             elif run.project_id != brief.project_id:
                 raise ConfigError(f"Run {run_id} belongs to another project")
             elif run.config_hash != brief.fingerprint():
@@ -359,6 +363,15 @@ class Repository:
             row.settings = {**row.settings, "outcome": outcome}
             row.active_seconds, row.active_started_at = active_seconds, None
             row.ended_at = datetime.now(UTC)
+            from research_engine.pipeline.investigations import close_execution
+
+            await close_execution(
+                session,
+                row,
+                stop=stop,
+                coverage=str(outcome.get("coverage", "not_assessed")),
+                blocked_reason=outcome.get("blocked_reason"),
+            )
 
     async def save_round(
         self, run: RunState, round_no: int, carried: list[dict[str, Any]], active_seconds: float

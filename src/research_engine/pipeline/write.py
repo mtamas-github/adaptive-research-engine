@@ -69,6 +69,12 @@ class Facts:
     review_reason: str | None = None
     retained_documents: int = 0
     pending_link_fetches: int = 0
+    # Derived research coverage (``investigations.derive_coverage``).
+    coverage: str = ""
+    # Programme criteria researched by a child: (criterion text, child question, child state).
+    delegated: tuple[tuple[str, str, str], ...] = ()
+    # Dossier only: child executions of a programme, one line each.
+    children: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -76,6 +82,7 @@ class Report:
     kind: ReportKind
     markdown: str
     rejected: int
+    summary: str = ""
 
 
 @dataclass(frozen=True)
@@ -124,7 +131,13 @@ def entries(evidence: list[EvidenceItem]) -> list[Entry]:
 
 async def write(stage: Stage, evidence: list[EvidenceItem], facts: Facts) -> Report:
     if not evidence:
-        return Report(ReportKind.NO_EVIDENCE, render(stage.brief, Narrative([]), facts), 0)
+        empty = Narrative([])
+        return Report(
+            ReportKind.NO_EVIDENCE,
+            render(stage.brief, empty, facts),
+            0,
+            render_summary(stage.brief, empty, facts),
+        )
     groups = _groups(stage, entries(evidence))
     parts: list[Narrative] = []
     stated: list[str] = []
@@ -144,7 +157,12 @@ async def write(stage: Stage, evidence: list[EvidenceItem], facts: Facts) -> Rep
         if answered
         else ReportKind.PARTIAL_NARRATIVE
     )
-    return Report(kind, render(stage.brief, narrative, facts), narrative.rejected)
+    return Report(
+        kind,
+        render(stage.brief, narrative, facts),
+        narrative.rejected,
+        render_summary(stage.brief, narrative, facts),
+    )
 
 
 def _request(
@@ -536,6 +554,20 @@ def _context(item: EvidenceItem) -> tuple[str, ...]:
 
 
 def render(brief: Brief, narrative: Narrative | list[Section], facts: Facts) -> str:
+    """The business report: executive summary first, then the material research
+    limitations, comparison tables, findings and sources. Execution details (stop
+    reason, searches, refused URLs, work left) are in the dossier (``render_dossier``)."""
+    return _render(brief, narrative, facts, summary_only=False)
+
+
+def render_summary(brief: Brief, narrative: Narrative | list[Section], facts: Facts) -> str:
+    """The executive summary alone, with its own source list."""
+    return _render(brief, narrative, facts, summary_only=True)
+
+
+def _render(
+    brief: Brief, narrative: Narrative | list[Section], facts: Facts, *, summary_only: bool
+) -> str:
     if isinstance(narrative, list):
         narrative = Narrative(narrative)
     sections = narrative.sections
@@ -546,45 +578,95 @@ def render(brief: Brief, narrative: Narrative | list[Section], facts: Facts) -> 
         return "".join(f"[{n}]" for n in dict.fromkeys(numbers))
 
     cited = [e for line in narrative.answer for e in line.cited]
-    cited += [e for t in narrative.tables for _, items in t.rows for e in items]
-    cited += [e for s in sections for line in s.lines for e in line.cited]
+    if not summary_only:
+        cited += [e for t in narrative.tables for _, items in t.rows for e in items]
+        cited += [e for s in sections for line in s.lines for e in line.cited]
     titles = source_titles(cited)
-    out = [f"# {brief.question}", "", f"Research stopped: {facts.stop}."]
-    out += _policy_limit(facts)
+    out = [f"# {brief.question}"]
     if facts.review_reason:
         out += ["", f"**Review required:** {facts.review_reason}"]
+    out += ["", "## Executive summary", ""]
     if not sections and not narrative.answer:
-        out += ["", "No verified evidence is available for this question yet."]
-    if narrative.answer:
-        out += ["", "## Answer", ""]
-        for line in narrative.answer:
-            out.append(f"- {line.text} {cite(line.cited)}".rstrip())
-            out += [f"  - {q}" for q in line.qualifications]
-    for table in narrative.tables:
-        out += ["", f"### {table.title}", ""]
-        out.append("| " + " | ".join(_cell(c) for c in [*table.columns, "Sources"]) + " |")
-        out.append("|" + "---|" * (len(table.columns) + 1))
-        for cells, items in table.rows:
-            out.append("| " + " | ".join(_cell(c) for c in [*cells, cite(items)]) + " |")
-    if sections:
-        out += ["", "## Findings"]
-    for section in sections:
-        out += ["", f"### {section.title}", ""]
-        for line in section.lines:
-            out.append(f"- {line.text} {cite(line.cited)}".rstrip())
-            out += [f"  - {q}" for q in line.qualifications]
-    out += ["", "## Criteria", ""]
-    for criterion in brief.criteria:
-        state = facts.criteria.get(criterion.criterion_id)
-        if state is None or state.answer == NOT_ASSESSED:
-            out.append(f"- **{criterion.text}**: not assessed; see the findings above")
-            continue
-        stale = " (stale: evidence changed since this assessment)" if state.stale else ""
-        missing = f" Missing: {'; '.join(state.gaps)}" if state.gaps else ""
-        out.append(f"- **{criterion.text}**: {state.status.value}{stale}.{missing}")
+        out.append("No verified evidence is available for this question yet.")
+    for line in narrative.answer:
+        out.append(f"- {line.text} {cite(line.cited)}".rstrip())
+        out += [f"  - {q}" for q in line.qualifications]
+    out += ["", _coverage_line(brief, facts)] if out[-1] else [_coverage_line(brief, facts)]
+    if not summary_only:
+        limitations = _limitations(brief, facts)
+        if limitations:
+            out += ["", "## Research limitations", "", *limitations]
+        for table in narrative.tables:
+            out += ["", f"### {table.title}", ""]
+            out.append("| " + " | ".join(_cell(c) for c in [*table.columns, "Sources"]) + " |")
+            out.append("|" + "---|" * (len(table.columns) + 1))
+            for cells, items in table.rows:
+                out.append("| " + " | ".join(_cell(c) for c in [*cells, cite(items)]) + " |")
+        if sections:
+            out += ["", "## Findings"]
+        for section in sections:
+            out += ["", f"### {section.title}", ""]
+            for line in section.lines:
+                out.append(f"- {line.text} {cite(line.cited)}".rstrip())
+                out += [f"  - {q}" for q in line.qualifications]
     if sources:
         out += ["", "## Sources", ""]
         out += [f"{n}. {titles.get(url) or url} — {url}" for url, n in sources.items()]
+    return "\n".join(out) + "\n"
+
+
+def _coverage_line(brief: Brief, facts: Facts) -> str:
+    states = [facts.criteria.get(c.criterion_id) for c in brief.criteria]
+    answered = sum(1 for s in states if s and s.status is CriterionStatus.ANSWERED and not s.stale)
+    exhausted = sum(1 for s in states if s and s.exhausted)
+    line = f"Coverage: {answered} of {len(brief.criteria)} criteria answered"
+    if exhausted:
+        line += f"; {exhausted} incomplete with no further search value"
+    if facts.coverage:
+        line += f" (overall: {facts.coverage.replace('_', ' ')})"
+    return line + "."
+
+
+def _limitations(brief: Brief, facts: Facts) -> list[str]:
+    """What a reader must know to rely on the findings: permission limits, criteria
+    not fully answered, and criteria researched by a child investigation."""
+    out = [line for line in _policy_limit(facts) if line]
+    delegated = {text for text, _, _ in facts.delegated}
+    rows = []
+    for criterion in brief.criteria:
+        state = facts.criteria.get(criterion.criterion_id)
+        if state is not None and state.status is CriterionStatus.ANSWERED and not state.stale:
+            continue
+        if criterion.text in delegated:
+            continue
+        if state is None or state.answer == NOT_ASSESSED:
+            label, gap = "not assessed", ""
+        else:
+            label = state.status.value + (" (stale)" if state.stale else "")
+            gap = state.gaps[0] if state.gaps else state.search_value_reason
+        rows.append(f"| {_cell(criterion.text)} | {label} | {_cell(gap) or '—'} |")
+    if rows:
+        if out:
+            out.append("")
+        out += ["| Criterion | State | Main gap |", "|---|---|---|", *rows]
+    if facts.delegated:
+        if out:
+            out.append("")
+        out += [
+            f"- **{_cell(text)}** is researched by the child investigation "
+            f"\u201c{_cell(question)}\u201d ({state})."
+            for text, question, state in facts.delegated
+        ]
+    return out
+
+
+def render_dossier(brief: Brief, facts: Facts, run_lines: list[str]) -> str:
+    """Technical execution details, kept out of the business report."""
+    out = [f"# Execution dossier: {brief.question}", ""]
+    out += [f"- {line}" for line in run_lines]
+    if facts.children:
+        out += ["", "## Child executions", ""]
+        out += [f"- {line}" for line in facts.children]
     out += _appendix(facts)
     return "\n".join(out) + "\n"
 

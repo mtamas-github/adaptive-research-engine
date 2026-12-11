@@ -97,6 +97,13 @@ class RunOutcome:
     review_reason: str | None = None
     # The split of ``dispatches`` (model calls + searches).
     model_dispatches: int | None = None
+    # Research coverage derived from the assessments (``investigations.derive_coverage``).
+    coverage: str = "not_assessed"
+    # Set when a person must act before another execution (e.g. "proposal").
+    blocked_reason: str | None = None
+    # The executive summary alone, and the technical execution dossier.
+    summary_markdown: str = ""
+    dossier_markdown: str = ""
 
     def summary(self) -> str:
         """One block for the CLI: what stopped, why, what was found, what is left, cost."""

@@ -171,7 +171,8 @@ class ResearchRun(ProjectRecord, Base):
     __table_args__ = (
         UniqueConstraint("project_id", "id"),
         CheckConstraint(
-            "status IN ('created','running','paused','review','completed','cancelled','failed')",
+            "status IN ('created','running','paused','review','waiting','completed','cancelled',"
+            "'failed')",
             name="run_status",
         ),
         CheckConstraint(

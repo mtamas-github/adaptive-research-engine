@@ -36,6 +36,7 @@ from research_engine.pipeline.discovery import (
 from research_engine.pipeline.errors import IntegrityViolation, ProviderUnavailable, ResourceLimit
 from research_engine.pipeline.extract import extract
 from research_engine.pipeline.follow import pending, pending_count, settle
+from research_engine.pipeline.investigations import derive_coverage
 from research_engine.pipeline.knowledge import Assessment, EvidenceItem, Knowledge, signature
 from research_engine.pipeline.ledger import Ledger
 from research_engine.pipeline.outcome import (
@@ -53,7 +54,7 @@ from research_engine.pipeline.repository import Repository, Scope
 from research_engine.pipeline.retain import retain
 from research_engine.pipeline.stage import Stage
 from research_engine.pipeline.verify import verify
-from research_engine.pipeline.write import Facts, write
+from research_engine.pipeline.write import Facts, render_dossier, write
 
 PROMPTS = Path(__file__).parent / "prompts"
 ROLES: tuple[Role, ...] = ("planner", "extractor", "verifier", "assessor", "writer")
@@ -73,6 +74,9 @@ class Deps:
     fetch: FetchPort
     search_usd_per_credit: float = 0.008
     prompts: Mapping[Role, str] = field(default_factory=load_prompts)
+    # When set, the report, executive summary and dossier of every run (children
+    # included) are written to ``<artifact_dir>/pipeline/<run>.{md,summary.md,dossier.md}``.
+    artifact_dir: Path | None = None
 
 
 async def run(
@@ -96,7 +100,7 @@ async def run(
     repo = Repository(deps.db)
     state = await repo.open(brief, run_id, scope=scope)
     if state.outcome is not None:
-        return from_json(state.outcome)
+        return save_files(from_json(state.outcome), deps.artifact_dir)
     ledger = Ledger(brief.limits, totals=state.totals, active_seconds=state.active_seconds)
     caller = Caller(
         deps.model, deps.profiles, deps.prompts, ledger, repo, state, policy_hash(brief)
@@ -119,7 +123,20 @@ async def run(
         await repo.save_research(state, ended, ledger.active_seconds)
     else:
         ended = state.research
-    return await report(stage, knowledge, ended)
+    return save_files(await report(stage, knowledge, ended), deps.artifact_dir)
+
+
+def save_files(outcome: RunOutcome, artifact_dir: Path | None) -> RunOutcome:
+    if artifact_dir is None:
+        return outcome
+    folder = artifact_dir / "pipeline"
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / f"{outcome.run_id}.md").write_text(outcome.report_markdown)
+    if outcome.summary_markdown:
+        (folder / f"{outcome.run_id}.summary.md").write_text(outcome.summary_markdown)
+    if outcome.dossier_markdown:
+        (folder / f"{outcome.run_id}.dossier.md").write_text(outcome.dossier_markdown)
+    return outcome
 
 
 def policy_hash(brief: Brief) -> str:
@@ -281,6 +298,7 @@ async def report(stage: Stage, knowledge: Knowledge, ended: Mapping[str, Any]) -
     evidence = await knowledge.evidence(brief)
     criteria = await criteria_states(knowledge, brief, evidence)
     unprocessed = len(await stage.corpus.unextracted(brief)) if not problems else 0
+    coverage = derive_coverage(criteria) if brief.programme is not None else ""
     facts = Facts(
         stop=stop.value,
         criteria=criteria,
@@ -291,6 +309,7 @@ async def report(stage: Stage, knowledge: Knowledge, ended: Mapping[str, Any]) -
         review_reason=review,
         retained_documents=len(await stage.corpus.retained_urls(brief.project_id)),
         pending_link_fetches=await pending_count(stage),
+        coverage=coverage,
     )
     written = await write(stage, evidence, facts)
     counts = await knowledge.run_counts(state)
@@ -315,9 +334,27 @@ async def report(stage: Stage, knowledge: Knowledge, ended: Mapping[str, Any]) -
         charged_exposure_usd=ledger.totals.charged,
         searched_languages=counts.languages,
         review_reason=review,
+        coverage=coverage or derive_coverage(criteria),
+        summary_markdown=written.summary,
     )
+    outcome = replace(outcome, dossier_markdown=render_dossier(brief, facts, _run_lines(outcome)))
     await stage.repo.finish(state, stop.value, to_json(outcome), ledger.active_seconds)
     return outcome
+
+
+def _run_lines(outcome: RunOutcome) -> list[str]:
+    return [
+        f"Run: {outcome.run_id} ({outcome.mode.value})",
+        f"Research stopped: {outcome.stop.value} after {outcome.rounds} round(s)",
+        f"Coverage: {outcome.coverage}",
+        f"Report: {outcome.report.value}; rejected statements {outcome.rejected_statements}",
+        f"Spend: ${outcome.spend_usd} reported + ${outcome.charged_exposure_usd} charged "
+        "for unknown usage",
+        f"Model calls {outcome.model_dispatches}, searches {outcome.searches}, "
+        f"fetches {outcome.fetches}",
+        f"Documents {outcome.documents}, verified links {outcome.verified_links}",
+        *([f"Review required: {outcome.review_reason}"] if outcome.review_reason else []),
+    ]
 
 
 async def criteria_states(

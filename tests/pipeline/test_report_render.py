@@ -42,7 +42,7 @@ def facts(denials: dict[str, str], retained: int) -> Facts:
 
 def test_criteria_show_status_and_gaps_not_the_assessor_answer():
     markdown = render(BRIEF, [], facts({}, 0))
-    assert "**Name the loans**: partial. Missing: Interest rates are not established" in markdown
+    assert "| Name the loans | partial | Interest rates are not established |" in markdown
     assert "E3" not in markdown and "Answer text" not in markdown
 
 

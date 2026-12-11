@@ -1,0 +1,359 @@
+"""Persistent investigations: research programmes and their bounded children.
+
+An investigation is a ``ResearchTask`` row with ``provenance.kind = "investigation"``;
+each execution of it is an ordinary pipeline run naming it in
+``settings.investigation_task``. Four things are kept apart:
+
+- execution status: the run's status and stop reason;
+- research coverage: derived from stored assessments (``derive_coverage``);
+- scheduling eligibility: derived (``eligible``), never stored;
+- lifecycle: the task status. Automation only moves ``pending`` ↔ ``running`` (and
+  creates proposals as ``blocked``); a person closes, defers, cancels, blocks or
+  reopens.
+
+Simple briefs (no ``programme`` section) never create an investigation task.
+"""
+
+from __future__ import annotations
+
+import json
+import uuid
+from collections.abc import Iterable, Mapping
+from datetime import UTC, datetime
+from typing import Any
+
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from research_engine.db.models import ResearchRun, ResearchTask
+from research_engine.pipeline.brief import Adoption, Brief, ChildSpec, Criterion
+from research_engine.pipeline.corpus import criterion_key, digest
+from research_engine.pipeline.errors import ConfigError
+from research_engine.pipeline.outcome import NOT_ASSESSED, CriterionState, CriterionStatus
+from research_engine.services.tasks import transition
+
+KIND = "investigation"
+OPEN = frozenset({"pending", "running", "blocked", "failed"})
+FINISHED_RUN = frozenset({"completed", "cancelled", "failed"})
+RUNNABLE = frozenset({"pending", "failed"})
+
+
+def _normal(text: str) -> str:
+    return " ".join(text.lower().split())
+
+
+def investigation_key(
+    *,
+    role: str,
+    parent: uuid.UUID | None,
+    question: str,
+    criterion_keys: Iterable[str],
+    jurisdiction: str | None,
+    languages: Iterable[str],
+) -> str:
+    """Identity of a research objective: role, parent, question, criteria and scope.
+    Limits, mode and permissions are deliberately not part of it."""
+    payload = {
+        "kind": KIND,
+        "role": role,
+        "parent": str(parent) if parent else None,
+        "question": _normal(question),
+        "criteria": sorted(criterion_keys),
+        "jurisdiction": _normal(jurisdiction) if jurisdiction else None,
+        "languages": sorted(languages),
+    }
+    return digest(json.dumps(payload, sort_keys=True))
+
+
+def programme_key(brief: Brief) -> str:
+    return investigation_key(
+        role="programme",
+        parent=None,
+        question=brief.question,
+        criterion_keys=(criterion_key(c) for c in brief.criteria),
+        jurisdiction=brief.jurisdiction,
+        languages=brief.required_languages,
+    )
+
+
+def child_criteria(brief: Brief, spec: ChildSpec) -> tuple[Criterion, ...]:
+    """The child's criteria, each naming the programme criterion keys it informs."""
+    keys = {c.criterion_id: criterion_key(c) for c in brief.criteria}
+    return tuple(
+        Criterion(c.criterion_id, c.text, tuple(keys[p] for p in c.contributes_to))
+        for c in spec.criteria
+    )
+
+
+def child_key(brief: Brief, programme: uuid.UUID, spec: ChildSpec) -> str:
+    return investigation_key(
+        role="child",
+        parent=programme,
+        question=spec.question,
+        criterion_keys=(criterion_key(c) for c in child_criteria(brief, spec)),
+        jurisdiction=brief.jurisdiction,
+        languages=brief.required_languages,
+    )
+
+
+async def find(session: AsyncSession, project_id: uuid.UUID, key: str) -> ResearchTask | None:
+    task: ResearchTask | None = await session.scalar(
+        select(ResearchTask).where(
+            ResearchTask.project_id == project_id, ResearchTask.canonical_key == key
+        )
+    )
+    return task
+
+
+async def children(session: AsyncSession, programme: ResearchTask) -> list[ResearchTask]:
+    rows = await session.scalars(
+        select(ResearchTask)
+        .where(
+            ResearchTask.project_id == programme.project_id,
+            ResearchTask.parent_id == programme.id,
+        )
+        .order_by(ResearchTask.created_at, ResearchTask.id)
+    )
+    return [t for t in rows if t.provenance.get("kind") == KIND]
+
+
+def _now() -> str:
+    return datetime.now(UTC).isoformat()
+
+
+def _record(
+    *,
+    role: str,
+    question: str,
+    criteria: Iterable[Criterion],
+    jurisdiction: str | None,
+    languages: Iterable[str],
+    **extra: Any,
+) -> dict[str, Any]:
+    return {
+        "kind": KIND,
+        "role": role,
+        "question": question,
+        "criteria": {c.criterion_id: {"key": criterion_key(c), "text": c.text} for c in criteria},
+        "scope": {"jurisdiction": jurisdiction, "languages": sorted(languages)},
+        "executions": [],
+        "authorisations": [],
+        **extra,
+    }
+
+
+def _task(
+    project_id: uuid.UUID, key: str, question: str, provenance: dict[str, Any]
+) -> ResearchTask:
+    return ResearchTask(
+        project_id=project_id,
+        text=question,
+        canonical_key=key,
+        reason=KIND,
+        completion_criteria="Closed by a person",
+        provenance=provenance,
+    )
+
+
+async def open_programme(session: AsyncSession, brief: Brief, run: ResearchRun) -> ResearchTask:
+    """At a new execution: find or create the programme, refuse unless it is open and
+    runnable, record adoptions once, and mark it running."""
+    key = programme_key(brief)
+    task = await find(session, brief.project_id, key)
+    if task is None:
+        task = _task(
+            brief.project_id,
+            key,
+            brief.question,
+            _record(
+                role="programme",
+                question=brief.question,
+                criteria=brief.criteria,
+                jurisdiction=brief.jurisdiction,
+                languages=brief.required_languages,
+                adopted=[],
+            ),
+        )
+        session.add(task)
+        await session.flush()
+    if task.status not in RUNNABLE:
+        raise ConfigError(
+            f"Investigation {task.id} is {task.status}"
+            + (f" ({task.provenance.get('blocked_reason')})" if task.status == "blocked" else "")
+            + "; a person must approve, reopen or resolve it before another execution"
+        )
+    assert brief.programme is not None
+    await _adopt(session, brief, task, brief.programme.adopt)
+    await ensure_children(session, brief, task)
+    transition(task, "running")
+    task.attempt_count += 1
+    task.provenance = {
+        **task.provenance,
+        "executions": [
+            *task.provenance.get("executions", []),
+            {"run_id": str(run.id), "started_at": _now()},
+        ],
+    }
+    run.settings = {**run.settings, "investigation_task": str(task.id)}
+    return task
+
+
+async def ensure_children(session: AsyncSession, brief: Brief, programme: ResearchTask) -> None:
+    """Create a task for each static child the first time; its ``max_usd`` becomes the
+    authorisation for one execution. Existing children are left as they are."""
+    assert brief.programme is not None
+    for spec in brief.programme.children:
+        key = child_key(brief, programme.id, spec)
+        if await find(session, brief.project_id, key) is not None:
+            continue
+        criteria = child_criteria(brief, spec)
+        authorisations = (
+            [{"usd": str(spec.max_usd), "source": "brief", "at": _now(), "run_id": None}]
+            if spec.max_usd is not None
+            else []
+        )
+        child = _task(
+            brief.project_id,
+            key,
+            spec.question,
+            _record(
+                role="child",
+                question=spec.question,
+                criteria=criteria,
+                jurisdiction=brief.jurisdiction,
+                languages=brief.required_languages,
+                spec_key=spec.key,
+                contributes_to=sorted({k for c in criteria for k in c.parents}),
+                takes_over=[
+                    criterion_key(c) for c in brief.criteria if c.criterion_id in spec.takes_over
+                ],
+                max_rounds=spec.max_rounds,
+            )
+            | {"authorisations": authorisations},
+        )
+        child.parent_id, child.depth = programme.id, 1
+        session.add(child)
+    await session.flush()
+
+
+async def _adopt(
+    session: AsyncSession, brief: Brief, programme: ResearchTask, adoptions: Iterable[Adoption]
+) -> None:
+    """Record finished historical runs as executions; never rewrite them."""
+    done = {a["run_id"] for a in programme.provenance.get("adopted", [])}
+    added = []
+    for item in adoptions:
+        if str(item.run_id) in done:
+            continue
+        old = await session.get(ResearchRun, item.run_id)
+        if old is None or old.project_id != brief.project_id:
+            raise ConfigError(f"Adopted run {item.run_id} is not in this project")
+        if old.config_hash != item.fingerprint:
+            raise ConfigError(f"Adopted run {item.run_id} ran with a different brief")
+        if old.status not in FINISHED_RUN:
+            raise ConfigError(f"Adopted run {item.run_id} has not finished")
+        record = {"run_id": str(item.run_id), "adopted": True, "stop": old.stop_reason}
+        if item.role == "child":
+            await _adopt_child(session, brief, programme, item, record)
+        added.append({"run_id": str(item.run_id), "as": item.role})
+        if item.role == "programme":
+            programme.provenance = {
+                **programme.provenance,
+                "executions": [*programme.provenance.get("executions", []), record],
+            }
+    if added:
+        programme.provenance = {
+            **programme.provenance,
+            "adopted": [*programme.provenance.get("adopted", []), *added],
+        }
+
+
+async def _adopt_child(
+    session: AsyncSession,
+    brief: Brief,
+    programme: ResearchTask,
+    item: Adoption,
+    record: dict[str, Any],
+) -> None:
+    key = investigation_key(
+        role="child",
+        parent=programme.id,
+        question=item.question,
+        criterion_keys=(criterion_key(c) for c in item.criteria),
+        jurisdiction=item.jurisdiction,
+        languages=item.languages,
+    )
+    child = await find(session, brief.project_id, key)
+    if child is None:
+        programme_keys = {criterion_key(c) for c in brief.criteria}
+        child = _task(
+            brief.project_id,
+            key,
+            item.question,
+            _record(
+                role="child",
+                question=item.question,
+                criteria=item.criteria,
+                jurisdiction=item.jurisdiction,
+                languages=item.languages,
+                contributes_to=sorted(
+                    {k for c in item.criteria for k in c.parents} & programme_keys
+                ),
+                takes_over=[],
+            ),
+        )
+        child.parent_id, child.depth = programme.id, 1
+        session.add(child)
+        await session.flush()
+    child.provenance = {
+        **child.provenance,
+        "executions": [*child.provenance.get("executions", []), record],
+    }
+
+
+def derive_coverage(states: Mapping[str, CriterionState], children_active: bool = False) -> str:
+    """sufficient | partial | exhausted | not_assessed, over every criterion of the full
+    brief. Work still running or eligible in a child keeps a programme ``partial``."""
+    values = list(states.values())
+    if not values or any(s.answer == NOT_ASSESSED for s in values):
+        return "not_assessed"
+    if children_active:
+        return "partial"
+    if all(s.status is CriterionStatus.ANSWERED and not s.stale for s in values):
+        return "sufficient"
+    if all((s.status is CriterionStatus.ANSWERED and not s.stale) or s.exhausted for s in values):
+        return "exhausted"
+    return "partial"
+
+
+async def close_execution(
+    session: AsyncSession,
+    run: ResearchRun,
+    *,
+    stop: str,
+    coverage: str,
+    blocked_reason: str | None = None,
+) -> None:
+    """At the end of an execution: back to ``pending`` (or ``blocked`` when a person
+    must act), with the execution's coverage recorded. Never closes the investigation."""
+    task_id = run.settings.get("investigation_task")
+    if not task_id:
+        return
+    task = await session.get(ResearchTask, uuid.UUID(task_id), with_for_update=True)
+    if task is None:
+        return
+    if task.status == "running":
+        transition(task, "blocked" if blocked_reason else "pending")
+    executions = [
+        {**e, "stop": stop, "coverage": coverage, "ended_at": _now()}
+        if e.get("run_id") == str(run.id) and not e.get("adopted")
+        else e
+        for e in task.provenance.get("executions", [])
+    ]
+    task.provenance = {
+        **task.provenance,
+        "executions": executions,
+        "coverage": coverage,
+        "ready_to_close": coverage in {"sufficient", "exhausted"},
+        "blocked_reason": blocked_reason if task.status == "blocked" else None,
+    }

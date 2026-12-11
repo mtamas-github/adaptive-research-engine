@@ -86,7 +86,7 @@ async def test_zero_results_stop_without_repeating_queries(harness):
     assert outcome.stop is StopReason.NO_USEFUL_ACTION
     assert outcome.report is ReportKind.NO_EVIDENCE
     assert model.count("writer") == 0
-    assert "loans" in outcome.report_markdown and "hitel" in outcome.report_markdown
+    assert "loans" in outcome.dossier_markdown and "hitel" in outcome.dossier_markdown
 
 
 async def test_no_evidence_yet_adapts_discovery_instead_of_stopping(harness):

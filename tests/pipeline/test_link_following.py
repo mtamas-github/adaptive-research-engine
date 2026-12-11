@@ -434,7 +434,7 @@ async def test_link_fetches_share_the_existing_fetch_ceiling(harness):
     outcome = await run(harness.brief(max_fetches=1), harness.deps(model, web))
     assert outcome.stop is StopReason.RESOURCE_LIMIT
     assert PRICING not in web.fetches
-    assert "Selected links not yet fetched: 1" in outcome.report_markdown
+    assert "Selected links not yet fetched: 1" in outcome.dossier_markdown
 
 
 async def test_retained_only_and_synthesis_modes_follow_nothing(harness):

@@ -101,7 +101,7 @@ async def test_a_denied_host_is_never_fetched(harness):
     assert model.count("extractor") == 0
     assert outcome.stop is StopReason.NO_USEFUL_ACTION
     assert outcome.report is ReportKind.NO_EVIDENCE
-    assert DENIED in outcome.report_markdown
+    assert DENIED in outcome.dossier_markdown and DENIED not in outcome.report_markdown
     assert outcome.review_reason is None
 
 
@@ -118,7 +118,7 @@ async def test_a_redirect_to_a_denied_host_is_not_retained(harness):
     assert outcome.documents == 0
     assert model.count("extractor") == 0
     assert "Rate 3%" not in outcome.report_markdown
-    assert DENIED in outcome.report_markdown
+    assert DENIED in outcome.dossier_markdown and DENIED not in outcome.report_markdown
 
 
 async def test_tampered_retained_material_fails_closed(harness):

@@ -149,6 +149,7 @@ def test_fingerprints_of_briefs_without_follow_up_fields_are_unchanged(harness_f
     old = asdict(brief)
     old["source_policy"] = brief.source_policy.identity()
     del old["parent"]
+    del old["programme"]
     for criterion in old["criteria"]:
         del criterion["parents"]
     payload = json.dumps(
