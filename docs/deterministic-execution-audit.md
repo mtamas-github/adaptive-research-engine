@@ -367,6 +367,17 @@ marked worked) and at the end of each round, so a resumed run neither plans
 again nor repeats work. A later execution continues the plan of the same
 investigation; earlier runs without a plan contribute their unsent queries.
 
+**Research history and children (research-efficiency).** The planner request lists,
+under each criterion with open gaps, its earlier searches (any execution) that no
+gap's approaches show, within a sixth of the planner context; the discovery
+summary sheds site statistics and unreachable originals before searches. After a
+child runs, the programme criteria it informs are reassessed (a `refresh`
+assessment, not a round) before the programme plans, and each child that ran
+carries a bounded `research` block: its searches with outcomes and, per criterion,
+what it established and could not establish. Retention reuses identical content
+behind redirects and same-site URL variants and records those URLs as aliases;
+link offers come only from documents relevant to the criteria with open gaps.
+
 **Removed.** `intents.py`; `ProgrammeAssessment` and `QueryPlan`; assessor
 discovery, link and execution context; `continuation()` in the planner;
 `_sufficient` and its round threshold; the decomposition record and its dossier
