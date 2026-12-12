@@ -32,7 +32,7 @@ New research runs only through `pipeline run`. The strategic controller's comman
 | `research-engine pipeline run BRIEF.yaml --allow-paid [--profile NAME] [--approve-model PROFILE]` | Run a factual investigation or programme from a brief; refuses without `--allow-paid`, and premium models need their own explicit approval |
 | `research-engine pipeline run BRIEF.yaml --run-id RUN --allow-paid` | Resume an unfinished pipeline run under its recorded fingerprint |
 | `research-engine run status RUN` | Status, settings, stop reason and timings |
-| `research-engine run cancel RUN` | Cancel an unfinished run, including a programme waiting on a child; an in-flight call finishes first |
+| `research-engine run cancel RUN` | Cancel an unfinished run, including a programme waiting on a child. Unsettled calls are charged at their bounds; a driver still running stops before its next call |
 
 ## Child investigations
 
@@ -48,13 +48,13 @@ New research runs only through `pipeline run`. The strategic controller's comman
 
 | Command | Purpose |
 |---|---|
-| `research-engine run export-research RUN --output DIR [--redistribution]` | Research report and technical diagnostics, exported separately; no model calls |
+| `research-engine run export-research RUN --output DIR [--redistribution]` | Historical runs of the retired controller: saved report, claims, evidence and receipts. For a pipeline run only receipts, configuration and spending (no report) |
 | `research-engine export PROJECT --format markdown\|json --output FILE [--redistribution]` | Project register, history and usage snapshot |
 | `research-engine documents list/history/show/events PROJECT ...` | Read living and historical project documents |
 | `research-engine documents configure PROJECT --policy FILE.yaml` | Store project document definitions, templates and policies |
 | `research-engine documents refresh PROJECT` / `milestone PROJECT --name --reason` / `retry PROJECT EVENT` | Re-render documents without model calls |
 
-Exports are deterministic and never invoke a model. See [the documentation reference](documentation-workflow.md) for event and template behaviour.
+A pipeline run writes its report, dossier and (for a programme) summary to `ARE_ARTIFACT_DIR/pipeline/RUN.md`, `RUN.dossier.md` and `RUN.summary.md` when it ends. Exports are deterministic and never invoke a model. See [the documentation reference](documentation-workflow.md) for event and template behaviour.
 
 ## Expense and exposure accounting
 
@@ -62,4 +62,4 @@ Exports are deterministic and never invoke a model. See [the documentation refer
 - `budget adjust --file FILE`: previews an accounting revision of historical usage; changing records requires `--apply --approve-adjustment`. Original usage rows remain immutable.
 - `budget provider-usage`, `budget reconcile-generation` and `budget reconcile-search`: delayed provider metadata reconciliation, without aggregate-to-task guesses.
 
-See [budget formulas and provider permissions](budget-accounting.md). The pipeline's own spending limits are enforced by its ledger at dispatch, not by these commands.
+The pipeline's own spending limits are enforced by its ledger at dispatch, not by these commands. The reconciliation commands cannot revise pipeline usage rows; see [the limits](budget-accounting.md#pipeline-runs-and-reconciliation-limits).

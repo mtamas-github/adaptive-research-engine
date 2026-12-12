@@ -1,5 +1,7 @@
 # Clean crop and drought acceptance project
 
+> Historical procedure for the retired strategic controller: `run start` no longer exists. Its records remain readable and exportable; new research uses `pipeline run`.
+
 The original M3 specification and reviewed publisher permissions are in [inputs](inputs/project.yaml). The specification contains one objective with six acceptance criteria, mandatory Hungarian and English discovery, zero seed tasks, zero selected source URLs and zero imported documents. The permission rules identify publisher domains and paths where research may be undertaken.
 
 Use the existing `m3-hungary-crop-yields-and-drought-admission` profile. Its $2 allocation funds one investigation, including reporting. Active processing limits are 3,600 seconds for the investigation and 3,660 for the enclosing run. Extraction and coverage use Luna Low. Independent verification and factual reporting use Terra Medium. Research-only mode and the final factual review remain in force. Review waiting time is excluded.

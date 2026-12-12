@@ -18,7 +18,7 @@ make check
 uv run research-engine doctor --profile balanced
 ```
 
-Set `OPENAI_API_KEY`, `OPENROUTER_API_KEY` and `TAVILY_API_KEY` in `.env` as required by the profiles actually dispatched. Credentials are never included in configuration snapshots/logs. Provider endpoints stay isolated. Optional unused agents do not require a key at run startup. `models check --catalogue` performs unpaid catalogue GETs; it never runs inference.
+Set `OPENAI_API_KEY`, `OPENROUTER_API_KEY` and `TAVILY_API_KEY` in `.env` as required by the profiles actually dispatched. Credentials are never included in configuration snapshots/logs. Provider endpoints stay isolated. `models check --catalogue` performs unpaid catalogue GETs; it never runs inference.
 
 `ARE_TEST_DATABASE_URL` enables PostgreSQL regressions against an isolated test database (see [testing](docs/testing.md)). Do not point the test variable at production. Tests use fake providers and fictional evidence; they do not establish research findings.
 
@@ -26,9 +26,11 @@ Set `OPENAI_API_KEY`, `OPENROUTER_API_KEY` and `TAVILY_API_KEY` in `.env` as req
 
 Project methodology, objectives, evidence criteria, source policies, background documents, decisions, deliverables and approval gates are configured through the project specification. Export its schema with `research-engine project schema`; validate it with `research-engine project validate PATH` before importing. Individual objective acceptance criteria become research requirements.
 
-Model assignments and limits live in `config/` and `config/execution-profiles/`. The acquisition configuration controls languages, preferred/restricted source domains, original URLs, rounds, search/fetch/usable-source/passages limits, batching and cumulative calls. `question_driven.stages` limits **all physical attempts**, including repairs, and protects completion-stage capacity. Deadlines measure active processing time and exclude human-review waits. Monetary caps apply at project, run and investigation scope; missing usage stays explicitly unresolved, never silently zero.
+Each investigation is described by a research brief (YAML; see `config/pipeline-brief.example.yaml`): project, question, criteria, required languages, jurisdiction, source permissions, known URLs, limits, optional role models and, for a programme, its child investigations. The limits apply to one run: `max_usd` and `max_active_seconds`, plus ceilings on rounds, model dispatches, searches, fetches, queries and documents per round and link depth, with a fraction of USD and time reserved for the report. A child investigation runs within an allocation taken from its programme's limits, and only after a person authorises it. Active time excludes the time a programme waits for its child. A call without a receipt is charged at its admission bound, never as zero.
 
-Search plans receive existing access/processing/retention permissions. Discovery may remain open, but an unknown domain does not thereby gain permission to retain evidence. Access, processing, quotation, original retention and redistribution remain distinct. Only allowed text-bearing external documents consume the usable-source cap; rejected/empty/restricted downloads still count against separate fetch limits. URL/DNS/redirect protections remain enforced.
+Model profiles live in `config/` and `config/execution-profiles/`; the configuration's `agents` section gives the default model for each pipeline role, and a brief may override it. The other strategic sections of the configuration (`limits`, `workflow`, `acquisition.question_driven` and most of `research`) still validate but no longer govern execution.
+
+The brief's source policy (permitted and denied hosts, optionally the project's reviewed acquisition permissions) decides what may be fetched, retained and quoted. Discovery may find pages on any domain, but an unknown domain gains no permission to retain evidence. Access, processing, quotation, original retention and redistribution remain distinct. robots.txt, URL, DNS and redirect protections are enforced.
 
 The historical `enabled`/`processing_version` and GPT Researcher configuration fields remain decodable for historical ledger/snapshot exports. They do not select a production execution route.
 
@@ -36,17 +38,19 @@ The historical `enabled`/`processing_version` and GPT Researcher configuration f
 
 ```sh
 uv run research-engine run status RUN_ID
-uv run research-engine run export-research RUN_ID --output results/REVIEW_NAME
 uv run research-engine investigation list PROJECT_ID
 uv run research-engine budget summary PROJECT_ID --run-id RUN_ID --details
+uv run research-engine export PROJECT_ID --format json --output results/project.json
 ```
 
-The exported `research/research-report.md` contains the factual deliverable, supporting source references, evidence limitations and unresolved criteria; claims, evidence links, passages, source registries and diagnostics are exported separately. Export never invokes a writer. `--redistribution` applies the reviewed external-export restrictions.
+A pipeline run writes its deliverables itself when it ends, under `ARE_ARTIFACT_DIR/pipeline/`: `RUN_ID.md` (the report: findings with evidence labels and citations, limitations and outstanding research), `RUN_ID.dossier.md` (stop reason, spending and counts, child executions, planning, searches, unused sources and work left) and, for a programme, `RUN_ID.summary.md`. `pipeline run` prints the report's path. `export PROJECT_ID` exports the project register, evidence, history and usage without any model call; `--redistribution` applies the reviewed external-export restrictions.
 
-`--allow-paid` is an explicit spending opt-in, not a budget increase or automatic premium-model approval; premium profiles need `--approve-model`. A child investigation runs only after `investigation approve` or `investigation authorise` with its own amount. `run cancel RUN_ID` stops an unfinished run. Business decisions still require human approval; research-only execution does not run commercial analysis. Project documents remain available through the `documents` commands. See [the CLI reference](docs/cli.md).
+`run export-research RUN_ID` belongs to the retired controller: it exports a historical run's saved report, claims, evidence and receipts. For a pipeline run it exports only operation receipts, configuration and spending, and its report file states that no narrative is available.
 
-## Prepared factual benchmark
+`--allow-paid` is an explicit spending opt-in, not a budget increase or automatic premium-model approval; premium profiles need `--approve-model`. A child investigation runs only after `investigation approve` or `investigation authorise` with its own amount. `run cancel RUN_ID` cancels an unfinished run (and a waiting programme's child); its unsettled calls are charged at their bounds, and a driver still running stops before its next call. Business decisions still require human approval; research-only execution does not run commercial analysis. Project documents remain available through the `documents` commands. See [the CLI reference](docs/cli.md).
 
-See `projects/canonical-ocean-tides/README.md` for the proposed $0.50 NOAA question, source checks, completion criteria and commands. No paid benchmark has been executed. Historical code and incident tooling were removed from `main`; they remain at git tag `pre-replacement` (`legacy/`). See `docs/canonical-engine.md` for the measured reduction and validation evidence.
+## History
 
-[Project storage and private fixture setup](docs/project-layout.md) · [Clean end-to-end acceptance procedure](projects/m3-clean-acceptance/README.md)
+Code and incident tooling from before the controller replacement remain at git tag `pre-replacement` (`legacy/`). `docs/canonical-engine.md`, `docs/planning-and-strategy.md`, `docs/workflow.md` and `projects/m3-clean-acceptance/` describe the retired controller and its acceptance procedure as they were; their records stay readable and exportable.
+
+[Project storage and private fixture setup](docs/project-layout.md) · [Accounting and its limits](docs/budget-accounting.md#pipeline-runs-and-reconciliation-limits)

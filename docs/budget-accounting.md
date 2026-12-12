@@ -1,5 +1,16 @@
 # Budget accounting, reconciliation and agricultural recovery
 
+## Pipeline runs and reconciliation limits
+
+This section is current. The rest of this document records the accounting of the retired strategic controller as it was.
+
+- **Charging.** The pipeline ledger admits each call against the brief's limits and records one usage row per call. A model call's cost is computed from the token counts the provider reports and the model profile's configured prices (`cost_kind = reported`), not read from the provider's invoice; a call without token counts is estimated at its bound. A call that never settled (crash, supersession, cancellation) is charged at its admission bound, marked interrupted, and keeps that charge even if a late receipt arrives.
+- **`budget summary`** reports historical and pipeline rows together, including interrupted charges.
+- **`budget reconcile-generation` and `budget reconcile-search`** match provider generation IDs or search request IDs stored in a usage row's receipts. Pipeline usage rows store no such IDs, so these commands apply only to historical rows of the retired controller.
+- **`budget adjust`** requires the historical project, run and task budget rows; pipeline runs create none, so pipeline usage rows cannot be revised by an adjustment.
+- **Adjustments are not seen by the ledger.** A recorded accounting adjustment changes the reported views, not the usage rows the pipeline ledger sums when it enforces a brief's limits.
+- **No provider-side check.** Nothing compares the pipeline's computed costs with the provider's billing; `budget provider-usage` only fetches billing metadata for manual comparison.
+
 Current receipt-settlement correction: see [PDF persistence recovery](recovery/pdf-persistence-7b3a56db/README.md).
 Complete provider usage is settled independently of downstream task success.
 Structured-model and Tavily transports record durable dispatch/receipt events;
