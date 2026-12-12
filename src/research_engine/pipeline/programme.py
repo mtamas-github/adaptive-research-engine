@@ -57,6 +57,7 @@ from research_engine.pipeline.investigations import (
     find,
     investigation_key,
     programme_key,
+    transition,
 )
 from research_engine.pipeline.ledger import CENT_FRACTION, Bound, Kind, Purpose
 from research_engine.pipeline.outcome import CriterionState, CriterionStatus
@@ -64,7 +65,6 @@ from research_engine.pipeline.schemas import ProposedInvestigation
 from research_engine.pipeline.stage import Stage
 from research_engine.pipeline.verify import verify
 from research_engine.pipeline.work import Plan
-from research_engine.services.tasks import transition
 
 # Each allocation leaves this share free in the programme's research allowance for
 # reintegrating the child's findings (§6.2).

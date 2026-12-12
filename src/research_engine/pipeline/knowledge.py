@@ -162,7 +162,6 @@ class Knowledge:
                 AuditEvent(
                     project_id=run.project_id,
                     run_id=run.run_id,
-                    task_id=run.task_id,
                     actor="pipeline",
                     event="round_assessed",
                     details={
@@ -298,7 +297,6 @@ class Knowledge:
                 select(AgentExecution.output["language"].astext).where(
                     AgentExecution.project_id == run.project_id,
                     AgentExecution.run_id == run.run_id,
-                    *([owned(AgentExecution.output, run)] if run.investigation else []),
                     AgentExecution.agent == "search",
                     AgentExecution.status == "completed",
                 )

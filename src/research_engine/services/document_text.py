@@ -46,10 +46,6 @@ class DocumentProcessingError(ValueError):
         super().__init__(f"Document {stage} failed: {type(error).__name__}")
 
 
-class ProvenanceViolation(ValueError):
-    """An immutable research input changed; recovery must stop."""
-
-
 def document_text(raw: bytes, max_pdf_pages: int) -> tuple[str, list[str]]:
     if raw.startswith(b"%PDF"):
         from pypdf import PdfReader

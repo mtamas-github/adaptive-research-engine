@@ -31,7 +31,25 @@ from research_engine.pipeline.brief import Adoption, Brief, ChildSpec, Criterion
 from research_engine.pipeline.corpus import criterion_key, digest
 from research_engine.pipeline.errors import ConfigError
 from research_engine.pipeline.outcome import NOT_ASSESSED, CriterionState, CriterionStatus
-from research_engine.services.tasks import transition
+
+# Task statuses an investigation may move between (shared with historical tasks).
+TRANSITIONS = {
+    "pending": {"running", "blocked", "cancelled", "deferred", "completed"},
+    "running": {"completed", "failed", "blocked", "cancelled", "pending"},
+    "failed": {"running", "cancelled", "deferred"},
+    "blocked": {"pending", "cancelled", "deferred", "completed"},
+    "completed": {"pending"},
+    "deferred": {"pending", "cancelled"},
+    "cancelled": set(),
+}
+
+
+def transition(task: ResearchTask, status: str) -> None:
+    if status not in TRANSITIONS.get(task.status, set()):
+        raise ValueError(f"Invalid task transition: {task.status} -> {status}")
+    task.status = status
+    task.version += 1
+
 
 KIND = "investigation"
 OPEN = frozenset({"pending", "running", "blocked", "failed"})

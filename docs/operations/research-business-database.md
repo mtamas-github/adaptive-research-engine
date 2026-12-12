@@ -14,7 +14,7 @@ Actual business investigations get their own database, role, files and backups, 
 |---|---|
 | Database | `research_business` in the existing Postgres 17 container, owned by a separate login role `research_business` |
 | Marker | `COMMENT ON DATABASE research_business IS 'are:business-database'`. The test suite and the disposable-only scripts accept only the disposable marker, so they refuse this database. |
-| Schemas | `research` (application, via alembic) and `checkpoints` |
+| Schemas | `research` (application, via alembic). A `checkpoints` schema created for the retired strategic controller may exist; nothing uses or drops it. |
 | Documents and reports | Outside the repository: `~/research-business/documents` (`ARE_STORAGE_DIR`) and `~/research-business/artifacts` (`ARE_ARTIFACT_DIR`; reports go to `artifacts/pipeline/`) |
 | Briefs and permissions | `~/research-business/<project>/inputs/`, outside git. Client context in a brief is confidential and is not pushed with the code. |
 | Settings | `.env.business` in the repository root, ignored by git (`.env.*`), holding only the database URLs and directories. Model and search keys stay in `.env`. |
@@ -45,7 +45,7 @@ SQL
 ```
 
 ```bash
-docker compose exec -T postgres psql -U research_business -d research_business -v ON_ERROR_STOP=1 -c "CREATE SCHEMA IF NOT EXISTS research; CREATE SCHEMA IF NOT EXISTS checkpoints;"
+docker compose exec -T postgres psql -U research_business -d research_business -v ON_ERROR_STOP=1 -c "CREATE SCHEMA IF NOT EXISTS research;"
 ```
 
 **3. Settings file**
@@ -53,7 +53,6 @@ docker compose exec -T postgres psql -U research_business -d research_business -
 ```bash
 PW=$(cat ~/research-business/.db-password); cat > .env.business <<EOF
 ARE_DATABASE_URL=postgresql+asyncpg://research_business:${PW}@127.0.0.1:55432/research_business
-ARE_CHECKPOINT_URL=postgresql://research_business:${PW}@127.0.0.1:55432/research_business?options=-csearch_path%3Dcheckpoints
 ARE_STORAGE_DIR=${HOME}/research-business/documents
 ARE_ARTIFACT_DIR=${HOME}/research-business/artifacts
 EOF

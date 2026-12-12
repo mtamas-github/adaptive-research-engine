@@ -60,7 +60,7 @@ from research_engine.pipeline.outcome import (
 )
 from research_engine.pipeline.plan import due, research_plan
 from research_engine.pipeline.policy import policy_digest
-from research_engine.pipeline.repository import Repository, Scope
+from research_engine.pipeline.repository import Repository
 from research_engine.pipeline.retain import retain
 from research_engine.pipeline.stage import Stage
 from research_engine.pipeline.verify import verify
@@ -105,7 +105,6 @@ async def run(
     deps: Deps,
     *,
     run_id: uuid.UUID | None = None,
-    scope: Scope | None = None,
 ) -> RunOutcome:
     """Run or resume one factual investigation.
 
@@ -113,13 +112,11 @@ async def run(
     - An existing ``run_id`` resumes it; the brief fingerprint (including the mode)
       must match, otherwise ``ConfigError``. A finished run returns its stored
       outcome without any dispatch.
-    - A ``scope`` runs one attempt of a strategic task inside the strategic run; the
-      same scope resumes it (``Repository`` explains where its state is kept).
     - The research outcome is persisted before the writer runs; the report is written
       from the reloaded corpus. Only an integrity failure sets a review reason.
     """
     repo = Repository(deps.db)
-    state = await repo.open(brief, run_id, scope=scope)
+    state = await repo.open(brief, run_id)
     if state.outcome is not None:
         return save_files(from_json(state.outcome), deps.artifact_dir)
     ledger = Ledger(brief.limits, totals=state.totals, active_seconds=state.active_seconds)

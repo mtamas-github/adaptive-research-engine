@@ -180,13 +180,11 @@ async def _extract(
         ]
         if not keep_new:
             summary.links += await stage.corpus.save_reoffer(
-                brief, group, picks, list(claims.values()), task_id=stage.run.task_id
+                brief, group, picks, list(claims.values())
             )
             summary.reused += len(picks)
             continue
-        summary.links += await stage.corpus.save_extraction(
-            brief, group, drafts, task_id=stage.run.task_id, reused=picks
-        )
+        summary.links += await stage.corpus.save_extraction(brief, group, drafts, reused=picks)
         summary.reused += len(picks)
         summary.passages += len(group)
         summary.claims += len(drafts)

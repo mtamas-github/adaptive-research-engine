@@ -2,7 +2,7 @@
 
 Run with the business settings exported (``set -a && . ./.env.business && set +a``) and
 chain the next command with ``&&``. Checks, using the settings the engine will use:
-the database and checkpoint URLs name the same business database, the connected role is
+the database URL names the business database, the connected role is
 the expected non-superuser owner, the database carries the business marker, and the
 document and artifact directories exist outside the repository. Exits 1 on any failure.
 """
@@ -42,10 +42,9 @@ async def database_facts(url: str) -> tuple[str, str, bool, str | None]:
 def main() -> int:
     settings = Settings()
     problems: list[str] = []
-    for name, url in (("database", settings.database_url), ("checkpoint", settings.checkpoint_url)):
-        parts = urlsplit(url)
-        if parts.path.lstrip("/") != DATABASE or parts.username != ROLE:
-            problems.append(f"{name} URL names {parts.username}@{parts.path.lstrip('/')}")
+    parts = urlsplit(settings.database_url)
+    if parts.path.lstrip("/") != DATABASE or parts.username != ROLE:
+        problems.append(f"database URL names {parts.username}@{parts.path.lstrip('/')}")
     db, role, superuser, marker = asyncio.run(database_facts(settings.database_url))
     if (db, role) != (DATABASE, ROLE) or superuser:
         problems.append(f"connected as {role}@{db} (superuser={superuser})")

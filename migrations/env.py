@@ -31,7 +31,6 @@ async def run():
         from sqlalchemy import text
 
         await connection.execute(text("CREATE SCHEMA IF NOT EXISTS research"))
-        await connection.execute(text("CREATE SCHEMA IF NOT EXISTS checkpoints"))
         await connection.execute(text("SET search_path TO public"))
         await connection.commit()
         connection.dialect.default_schema_name = "public"

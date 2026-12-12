@@ -1,116 +1,40 @@
+"""Financial reconciliation of recorded spending: summaries, approved revisions and
+provider receipts. Historical charges are written as the retired controller left them
+(usage row plus project, run and task budgets); pipeline charges as the ledger does."""
+
 from __future__ import annotations
 
-import asyncio
 import uuid
 from decimal import Decimal
-from pathlib import Path
 
 import httpx
 import pytest
-from fakes import SyntheticAgents
 from sqlalchemy import select
 
-from research_engine.config import load_configuration
 from research_engine.db.models import (
     AccountingAdjustment,
     ResearchBudget,
+    ResearchRun,
     UsageRecord,
 )
 from research_engine.providers.billing import BillingReadError, fetch_usage
-from research_engine.providers.usage import usage_receipt, usage_summary
 from research_engine.services.accounting import (
     CostComponents,
     effective_components,
     financial_summary,
-    interrupted_components,
-    search_components,
+    unique_receipts,
 )
-from research_engine.services.budgets import BudgetExhausted, BudgetManager
 from research_engine.services.reconciliation import AdjustmentProposal, adjust, reconcile_generation
 from research_engine.services.tasks import TaskRepository
-from research_engine.workflow.engine import Engine
-
-
-def test_cached_input_and_reasoning_are_charged_once():
-    model = (
-        load_configuration(Path("config"))
-        .models["sol_high"]
-        .model_copy(update={"cached_input_per_million": 0.2})
-    )
-    result = usage_receipt(
-        {
-            "input_tokens": 1000,
-            "output_tokens": 500,
-            "input_token_details": {"cache_read": 800},
-            "output_token_details": {"reasoning": 300},
-        },
-        model,
-    )
-    assert result["estimated_cost"] == pytest.approx((200 * 2 + 800 * 0.2 + 500 * 10) / 1_000_000)
-    assert result["cached_input_tokens"] == 800 and result["output_tokens"] == 500
-    model.cached_input_per_million = None
-    conservative = usage_receipt(
-        {
-            "prompt_tokens": 1000,
-            "completion_tokens": 500,
-            "prompt_tokens_details": {"cached_tokens": 800},
-        },
-        model,
-    )
-    assert conservative["estimated_cost"] == pytest.approx(0.007)
-    assert not conservative["cache_discount_known"]
 
 
 def test_receipt_identity_and_late_actual_cost_replace_estimate():
-    first = {
-        "provider": "openrouter",
-        "generation_id": "gen-1",
-        "estimated_cost": 0.2,
-        "actual_cost": None,
-        "input_tokens": 100,
-        "usage_available": True,
-    }
+    first = {"provider": "openrouter", "generation_id": "gen-1", "actual_cost": None}
     later = {**first, "actual_cost": 0.15}
-    result = usage_summary([first, first, later, later])
-    assert result["input_tokens"] == 100 and result["actual_cost"] == 0.15
-    assert result["accounted_cost"] == 0.15
-    assert len(result["usage_receipts"]) == 1
-    assert usage_summary([{**first, "generation_id": "gen-2"}, first])["input_tokens"] == 200
-
-
-def test_missing_search_has_estimate_and_bounded_contingency():
-    config = load_configuration(Path("config"), "comprehensive")
-    result = search_components({}, config, missing_history=True)
-    assert result.search_estimated == Decimal("0.160")
-    assert result.contingency == Decimal("0.5")
-    assert result.unknown_components
-    tracked = search_components(
-        {
-            "search_usage": {
-                "attempts": [{"request_id": "search-1", "provider": "tavily", "credits": 2}] * 2
-            }
-        },
-        config,
-    )
-    assert tracked.search_estimated == Decimal("0.016")
-    assert tracked.confirmed == 0  # credits are not a USD invoice
-    assert tracked.contingency == 0
-    assert not tracked.unknown_components
-
-
-def test_interrupted_and_partial_receipts_keep_unknown_exposure():
-    config = load_configuration(Path("config"))
-    components = interrupted_components(
-        CostComponents(confirmed=Decimal("0.2"), token_estimated=Decimal("0.3")),
-        Decimal("4"),
-        config.accounting,
-    )
-    assert components.confirmed == Decimal("0.2") and components.token_estimated == Decimal("0.3")
-    assert components.unreconciled == Decimal("2.625") and components.contingency == Decimal(
-        "0.875"
-    )
-    assert components.exposure == 4
-    assert components.unknown_components
+    assert unique_receipts([first, first, later, later]) == [later]
+    assert len(unique_receipts([{**first, "generation_id": "gen-2"}, first])) == 2
+    anonymous = {"provider": "openrouter", "estimated_cost": 0.1}
+    assert unique_receipts([anonymous, anonymous]) == [anonymous, anonymous]
 
 
 async def test_provider_clients_permissions_delays_and_key_scoping(monkeypatch):
@@ -162,41 +86,58 @@ async def test_provider_clients_permissions_delays_and_key_scoping(monkeypatch):
         assert logs["records"][0]["credits"] == 2 and "query" not in logs["records"][0]
 
 
-async def reserved_task(database, project, settings, config):
-    config.limits.task_cost = 10
-    engine = Engine(database, settings, config, SyntheticAgents())
+async def historical_charge(
+    database, project, components: CostComponents, *, provider: str, details=None
+) -> uuid.UUID:
+    """A settled charge of a retired-controller task, with its three budget rows."""
+    cost = components.exposure
     async with database.transaction() as session:
         task, _ = await TaskRepository(session, project.id).add(
-            "Synthetic accounting investigation", estimated_cost=Decimal("10")
+            f"Synthetic accounting investigation {uuid.uuid4()}"
         )
-    run = await engine.create_run(project.id, mode="synthetic")
-    async with database.transaction() as session:
-        session.add(
-            ResearchBudget(
-                project_id=project.id, scope="task", scope_id=task.id, limit=Decimal("10")
-            )
+        run = ResearchRun(
+            project_id=project.id, status="completed", mode="synthetic", config_hash="0" * 64
         )
+        session.add(run)
         await session.flush()
-        await BudgetManager(session, project.id).reserve(run.id, task.id, Decimal("10"))
-    return engine, run, task
+        for scope, scope_id, limit in (
+            ("project", project.id, Decimal(25)),
+            ("run", run.id, Decimal(25)),
+            ("task", task.id, Decimal(10)),
+        ):
+            session.add(
+                ResearchBudget(
+                    project_id=project.id,
+                    scope=scope,
+                    scope_id=scope_id,
+                    limit=limit,
+                    spent=cost,
+                )
+            )
+        usage = UsageRecord(
+            project_id=project.id,
+            run_id=run.id,
+            task_id=task.id,
+            operation_key=f"historical:{uuid.uuid4()}",
+            provider=provider,
+            cost=cost,
+            cost_kind="estimated",
+            details={**(details or {}), "accounting": components.model_dump(mode="json")},
+        )
+        session.add(usage)
+        await session.flush()
+        return usage.id
 
 
 async def test_historical_adjustments_require_approval_preserve_rows_and_are_idempotent(
-    database, project, settings, config
+    database, project
 ):
-    _, run, task = await reserved_task(database, project, settings, config)
-    async with database.transaction() as session:
-        await BudgetManager(session, project.id).settle(
-            run.id,
-            task.id,
-            Decimal(10),
-            Decimal(10),
-            operation_key="old-reservation",
-            provider="unknown",
-        )
-        await session.flush()
-        usage = await session.scalar(select(UsageRecord).where(UsageRecord.task_id == task.id))
-        usage_id = usage.id
+    usage_id = await historical_charge(
+        database,
+        project,
+        CostComponents(unreconciled=Decimal(10), unknown_components=["unreconciled"]),
+        provider="unknown",
+    )
     proposal = AdjustmentProposal(
         usage_id=usage_id,
         evidence_key="human:" + str(uuid.uuid4()),
@@ -219,56 +160,38 @@ async def test_historical_adjustments_require_approval_preserve_rows_and_are_ide
         assert usage.cost == 10  # original charge retained
         revised, revision = await effective_components(session, usage)
         assert revision == 1 and revised.exposure == Decimal("1.16")
-        assert (
-            len(
-                list(
-                    await session.scalars(
-                        select(AccountingAdjustment).where(
-                            AccountingAdjustment.usage_id == usage_id
-                        )
-                    )
-                )
-            )
-            == 1
+        adjustments = await session.scalars(
+            select(AccountingAdjustment).where(AccountingAdjustment.usage_id == usage_id)
         )
+        assert len(list(adjustments)) == 1
         summary = await financial_summary(session, project.id)
         assert Decimal(summary["available_scheduling_budget"]) == Decimal("23.84")
 
 
-async def test_delayed_provider_generation_replaces_estimate_once(
-    database, project, settings, config
-):
-    _, run, task = await reserved_task(database, project, settings, config)
+async def test_delayed_provider_generation_replaces_estimate_once(database, project):
     receipt = {
         "provider": "openrouter",
         "generation_id": "gen-" + str(uuid.uuid4()),
         "estimated_cost": 0.2,
         "actual_cost": None,
     }
-    async with database.transaction() as session:
-        parts = CostComponents(
-            token_estimated=Decimal("0.2"),
-            contingency=Decimal("0.5"),
-            unknown_components=["search"],
-            breakdown=[
-                {
-                    "provider": "openrouter",
-                    "agent": "critic",
-                    "kind": "token_estimated",
-                    "receipt_id": receipt["generation_id"],
-                    "amount": "0.2",
-                }
-            ],
-        )
-        await BudgetManager(session, project.id).settle(
-            run.id,
-            task.id,
-            Decimal(10),
-            parts.exposure,
-            operation_key="mixed",
-            provider="openrouter",
-            details={"accounting": parts.model_dump(mode="json"), "usage_receipts": [receipt]},
-        )
+    parts = CostComponents(
+        token_estimated=Decimal("0.2"),
+        contingency=Decimal("0.5"),
+        unknown_components=["search"],
+        breakdown=[
+            {
+                "provider": "openrouter",
+                "agent": "critic",
+                "kind": "token_estimated",
+                "receipt_id": receipt["generation_id"],
+                "amount": "0.2",
+            }
+        ],
+    )
+    await historical_charge(
+        database, project, parts, provider="openrouter", details={"usage_receipts": [receipt]}
+    )
     record = {
         "provider": "openrouter",
         "scope": "generation",
@@ -291,43 +214,6 @@ async def test_delayed_provider_generation_replaces_estimate_once(
         assert Decimal(summary["total_exposure"]) == Decimal("0.65")
 
 
-async def test_unresolved_exposure_blocks_concurrent_reservations(
-    database, project, settings, config
-):
-    _, run, task = await reserved_task(database, project, settings, config)
-    async with database.transaction() as session:
-        await BudgetManager(session, project.id).settle(
-            run.id, task.id, Decimal(10), Decimal(10), operation_key="uncertain", provider="unknown"
-        )
-        budget = await session.scalar(
-            select(ResearchBudget).where(
-                ResearchBudget.project_id == project.id, ResearchBudget.scope == "project"
-            )
-        )
-        budget.limit = Decimal(11)
-        others = []
-        for _i in range(2):
-            new, _ = await TaskRepository(session, project.id).add(
-                f"Distinct concurrent accounting validation {uuid.uuid4()}"
-            )
-            others.append(new.id)
-            session.add(
-                ResearchBudget(
-                    project_id=project.id, scope="task", scope_id=new.id, limit=Decimal(1)
-                )
-            )
-
-    async def reserve(task_id):
-        try:
-            async with database.transaction() as session:
-                await BudgetManager(session, project.id).reserve(run.id, task_id, Decimal(1))
-            return True
-        except BudgetExhausted:
-            return False
-
-    assert (await asyncio.gather(*(reserve(t) for t in others))).count(True) == 1
-
-
 async def test_tavily_restricted_logs_fall_back_to_explicitly_unattributed_key_usage(monkeypatch):
     monkeypatch.setenv("TAVILY_API_KEY", "fixture-key")
 
@@ -345,45 +231,31 @@ async def test_tavily_restricted_logs_fall_back_to_explicitly_unattributed_key_u
     assert "api_key" not in result["key_usage"]
 
 
-async def test_tavily_delayed_credit_receipt_refines_search_estimate_once(
-    database, project, settings, config
-):
+async def test_tavily_delayed_credit_receipt_refines_search_estimate_once(database, project):
     from research_engine.services.reconciliation import reconcile_search_request
 
-    _, run, task = await reserved_task(database, project, settings, config)
     request_id = "search-" + str(uuid.uuid4())
-    async with database.transaction() as session:
-        parts = CostComponents(
-            search_estimated=Decimal("0.016"),
-            contingency=Decimal("0.5"),
-            unknown_components=["USD credit conversion"],
-            breakdown=[
-                {
-                    "provider": "tavily",
-                    "agent": "researcher",
-                    "kind": "search_estimated",
-                    "amount": "0.016",
-                }
-            ],
-        )
-        await BudgetManager(session, project.id).settle(
-            run.id,
-            task.id,
-            Decimal(10),
-            parts.exposure,
-            operation_key="search",
-            provider="tavily",
-            details={
-                "accounting": parts.model_dump(mode="json"),
-                "worker_usage": {
-                    "search_usage": {
-                        "attempts": [
-                            {"request_id": request_id, "search_depth": "advanced", "credits": None}
-                        ]
-                    }
-                },
-            },
-        )
+    parts = CostComponents(
+        search_estimated=Decimal("0.016"),
+        contingency=Decimal("0.5"),
+        unknown_components=["USD credit conversion"],
+        breakdown=[
+            {
+                "provider": "tavily",
+                "agent": "researcher",
+                "kind": "search_estimated",
+                "amount": "0.016",
+            }
+        ],
+    )
+    attempt = {"request_id": request_id, "search_depth": "advanced", "credits": None}
+    await historical_charge(
+        database,
+        project,
+        parts,
+        provider="tavily",
+        details={"worker_usage": {"search_usage": {"attempts": [attempt]}}},
+    )
     log = {"request_id": request_id, "endpoint": "search", "credits": 1}
     result = await reconcile_search_request(
         database, request_id, log, usd_per_credit=Decimal("0.008"), apply=True
@@ -399,3 +271,42 @@ async def test_tavily_delayed_credit_receipt_refines_search_estimate_once(
         assert Decimal(summary["estimated_search_expenditure"]) == Decimal("0.008")
         assert Decimal(summary["confirmed_expenditure"]) == 0
         assert Decimal(summary["contingency_allowance"]) == Decimal("0.5")
+
+
+async def test_summary_includes_pipeline_charges_alongside_historical_ones(database, project):
+    """The project summary reads every usage row: pipeline settlements (reported or
+    charged at the admission bound) next to historical controller charges."""
+    await historical_charge(
+        database, project, CostComponents(confirmed=Decimal("0.4")), provider="openrouter"
+    )
+    async with database.transaction() as session:
+        run = ResearchRun(
+            project_id=project.id, status="completed", mode="full", config_hash="1" * 64
+        )
+        session.add(run)
+        await session.flush()
+        # As the ledger settles them: reported usage, and a call charged at its
+        # admission bound because its usage was never reported (interrupted).
+        for key, cost, kind, details in (
+            ("model:a", "0.25", "reported", {}),
+            ("search:b", "0.016", "estimated", {"interrupted": True, "run_id": str(run.id)}),
+        ):
+            session.add(
+                UsageRecord(
+                    project_id=project.id,
+                    run_id=run.id,
+                    operation_key=key,
+                    provider="openrouter" if key.startswith("model") else "tavily",
+                    cost=Decimal(cost),
+                    cost_kind=kind,
+                    details=details,
+                )
+            )
+    async with database.transaction() as session:
+        summary = await financial_summary(session, project.id)
+        project_only = await financial_summary(session, project.id, run.id)
+    assert Decimal(summary["confirmed_expenditure"]) == Decimal("0.65")
+    assert Decimal(summary["token_estimated_expenditure"]) == Decimal("0.016")
+    assert Decimal(summary["total_exposure"]) == Decimal("0.666")
+    assert Decimal(project_only["total_exposure"]) == Decimal("0.266")
+    assert summary["ledger_modified"] is False and summary["paid_calls_executed"] is False

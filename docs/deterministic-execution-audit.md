@@ -380,3 +380,194 @@ including 13 new.
 - Children run in a fixed order, without dependencies or priorities.
 - Retry and no-progress constants are not yet in one policy structure.
 - Progress is new verified evidence for the gap's criterion, not for the gap.
+
+## 14. Phase F: retirement of the strategic controller
+
+Phase F removed the strategic controller on branch `strategic-retirement` (from `95df2e1`).
+It removed only what the factual pipeline already replaces (§4) and used the §10 inventory
+as the plan. Each module's CLI and runtime users were checked before deletion, not only
+static imports. Historical tables, rows and artifacts are untouched. No migration was added
+and nothing was dropped.
+
+### 14.1 Removed
+
+| Removed | Lines | Replaced by |
+|---|---|---|
+| `workflow/engine.py`, `workflow/investigation.py` (LangGraph graph, scheduling, waves, scoped task runs) | 3,002 | `pipeline/loop`, `programme`, `investigations` |
+| `services/strategy`, `planning_context` (Director plans, plan repair) | 676 | `pipeline/plan`, `work` (persistent research plans) |
+| `services/assessments`, `decisions`, `knowledge` (completion proposals, decision records, strategic knowledge views) | 561 | assessor, `_complete`, `pipeline/knowledge` |
+| `services/reviews` (human-review gates, graph interrupts) | 266 | `investigation approve/authorise/...` |
+| `services/budgets`, `operation_exposure`, `runtime` (reservations, exposure, active time) | 573 | `pipeline/ledger` |
+| `services/run_diagnostics` | 258 | dossier, `run export-research` |
+| `providers/openai`, `dispatch`, `base`, `diagnostics`, `usage` (structured provider with reservations) | 624 | `pipeline/adapters`, `caller` |
+| `contracts.py`, `agents/schemas.py` (strategic contracts and schemas) | 157 | pipeline schemas |
+| 10 strategic prompts (`director`, `critic`, `synthesis`, `acquisition_*`, `verifier*`) | 39 lines, 15.5k chars | `pipeline/prompts/*` |
+| Strategic parts of `services/accounting` (reservation estimates, task and execution components, dispatch counters) | 656 | `pipeline/ledger` |
+| Strategic parts of `services/tasks` (eligibility, retries, dependencies, cycle checks) | 219 | `programme.eligible`; `transition` moved to `pipeline/investigations` |
+| `repository.Scope`, `INVESTIGATION` output key, `run(scope=...)`, `task_id` threading in `corpus`/`extract`/`knowledge` | ~150 | children run as their own pipeline runs |
+| Strategic answer contracts in `agents/answers` (assessments, reviews, synthesis batches) | 98 | pipeline schemas |
+| Orphaned helpers: `config_snapshot`, `configuration_review_hash`, `enqueue_wave_documentation`, `ProvenanceViolation` | 73 | (no remaining user) |
+| `Settings.checkpoint_url`, `prompt_dir`, `langsmith_tracing`, `allow_sensitive_tracing` | 24 | (unused) |
+| CLI: `run start/resume/pause/completion/diagnostics`, `review list/resolve`, `plan list/show/repair`, `assessment list`, `task add`, `budget show`, `budget reconcile` (already broken: it imported a missing module), checkpoint setup in `db init` | 342 | `pipeline run`, `investigation ...`, `run export-research`, `budget summary` |
+
+**Moved, not removed.** `strict_schema` moved to `pipeline/adapters`, `transition` and
+`TRANSITIONS` to `pipeline/investigations`, and `unique_receipts` to `services/accounting`.
+`run cancel` was rewritten without the engine. It locks the run, cancels a waiting
+programme's child through `pipeline.investigations.cancel`, and records `human_cancelled`
+and an audit event. `services/reconciliation` keeps its historical budget check
+(project, run and task budgets must exist) inline instead of through `BudgetManager`.
+
+**Dependencies removed:** `langgraph`, `langgraph-checkpoint-postgres`, `langsmith` and
+`psycopg[binary,pool]`. Together with their transitive packages, `uv.lock` lost 29 packages
+and 515 lines (langchain-core, langgraph-*, langsmith, psycopg*, orjson, ormsgpack, requests,
+tenacity, zstandard and others). The checkpoint schema is no longer created by `init-db.sql`,
+`migrations/env.py`, `make test-db` or `db init`. An existing `checkpoints` schema is left
+in place.
+
+### 14.2 Size
+
+| | Before (`95df2e1`) | After | Change |
+|---|---|---|---|
+| `src` Python | 25,260 lines, 85 files | 17,624 lines, 65 files | −7,636 (−30%) |
+| `src` prompts | 348 lines, 17 files | 309 lines, 7 files | −39 (−15.5k chars) |
+| Tests | 12,851 lines, 49 files | 10,739 lines, 42 files | −2,112 (−16%) |
+| CLI commands | 55 | 41 | −14 |
+| `cli.py` | 1,307 | 965 | −342 |
+| `pipeline/` Python | 10,925 | 10,829 | −96 (scope support only) |
+
+The §10 estimate was about −8,000 source and −3,000 test lines. Source came in close. Tests
+came in lower because tests protecting retained functionality were kept or rewritten
+(14.4), not deleted.
+
+### 14.3 Retained
+
+- **The factual pipeline** is unchanged apart from removing the scope support: plans,
+  gaps, programmes, child execution and authorisations, permissions and robots, evidence
+  verification, recovery, the ledger and its financial safeguards.
+- **Project configuration and import:** `project create/schema/validate`, seed tasks,
+  domains and documents.
+- **Historical records:** every table stays mapped. Historical runs remain readable through
+  `run status`, `task list/show`, `export` (project register, history and usage) and
+  `run export-research`.
+- **Financial views and reconciliation:** `budget summary` covers both historical and
+  pipeline usage rows. `budget adjust`, `provider-usage`, `reconcile-generation` and
+  `reconcile-search` still revise historical charges without editing original rows.
+- **Project documentation:** the `documents` commands, templates, policies and rendering.
+- **Model profiles and catalogue checks:** `models check`, `providers/billing` and
+  `catalogue`.
+
+### 14.4 Validation (offline, disposable databases, simulated providers)
+
+- **Tests removed:** tests of the retired mechanisms only: planning, canonical operations,
+  operation exposure, runtime, completion contracts, settled-export resume, the strategic
+  bridge, and the paid `live` test with its fakes.
+- **Tests kept or replaced:**
+  - historical export (now without the engine);
+  - financial integrity: receipt identity, delayed generation and search reconciliation,
+    approved adjustments, and a new summary over mixed historical and pipeline charges;
+  - project import and manifest validation (moved out of the planning tests);
+  - the CLI surface;
+  - a new `run cancel` test.
+- **Fresh database:** `make test-db` and `db init` on a new disposable database migrate to
+  head without creating a checkpoint schema. `doctor` passes and reports that no provider
+  requests were made.
+- **Historical compatibility:** two disposable copies were used, one of an earlier
+  acceptance database (3 projects, 7 historical strategic runs with reviews and documents)
+  and one restored from the latest business backup (8 runs, including both Phase E runs).
+  On both, the retained read-only commands were run with the pre-removal and the
+  post-removal code: project list, task list, budget summary (project and per run),
+  documents, domains, investigations, `export` (Markdown and JSON), `run status` and
+  `run export-research` for every run. All 75 invocations had identical exit codes and
+  stdout (apart from output paths). Exports were byte-identical, and every
+  `export-research` tree was identical file for file.
+- **Pipeline behaviour:** the Phase E dry run was repeated five times with each version.
+  It is a simulated programme with an authorised child and reintegration, run on a
+  disposable restore of the pre-Phase-E backup. Fingerprint, stop reason, rounds,
+  searches, fetches and the planner/assessor/writer call order were identical. Spend
+  ($0.1922–0.1928) and evidence counts per assessment varied within the same ranges in
+  both versions. That variation comes from concurrent extraction order and predates
+  Phase F.
+- **Scripts:** every `research_engine` import in the remaining scripts still resolves.
+
+### 14.5 Remaining duplication and leftovers
+
+- **Strategic configuration sections** remain in `Configuration` so that existing YAML and
+  execution profiles still validate (historical run snapshots refer to them):
+  - `limits`, `workflow`, most of `research` and `accounting`, and
+    `acquisition.question_driven` are no longer read by any execution.
+  - Still read: `agents`, which supplies the pipeline's default role models
+    (`brief_file`); `accounting.search_usd_per_credit`, by search reconciliation; and
+    `research.source`, by `doctor`.
+
+  Removing the unread parts needs a configuration migration.
+- **`project_config` strategic fields** (planning, objectives as tasks, approval gates)
+  still validate and import, but nothing executes them any more.
+- **Documentation policy:** wave and decision milestones (`strategic_wave_interval`,
+  `decision_proposed`) are now inert. Rendering of stored records still works.
+- **Historical tables** (`budgets`, `human_reviews`, `investigation_plans`,
+  `research_assessments`, `decisions`, `findings` and others) stay mapped in
+  `db/models.py`. Exports read them.
+- **Two budget mechanisms:**
+  - Historical reconciliation still requires `budgets` rows, so `budget adjust` cannot
+    revise pipeline usage rows (true before Phase F as well).
+  - Pipeline spending is enforced only by the ledger.
+- **`db init` and `db migrate`** are now the same operation. Both are kept for
+  compatibility with existing scripts and documents.
+- **Code that was already unused before Phase F** (not strategic, left alone):
+  `services/retrieval.Retriever` and `services/document_text.DocumentProcessingError`.
+- **Historical design documents** (`docs/planning-and-strategy.md`, `workflow.md`,
+  `budget-accounting.md`, `canonical-engine.md` and others) still describe the retired
+  controller as it was. The operating documents (README, `cli.md`, `testing.md`,
+  `development.md`, `configuration.md`, `troubleshooting.md`, `project-layout.md`, the
+  business database runbook and `.env.example`) were updated.
+- **Untracked fixtures:** `tests/fixtures/` (untracked, private) still holds recorded
+  inputs of retired tests next to the M3 replay inputs used by
+  `test_research_quality.py`.
+
+### 14.6 Final check results
+
+- ruff check and format: pass.
+- Strict mypy: no issues in 65 files.
+- `uv lock --check`: pass (50 packages).
+- Suite on the disposable `research_test` database: 395 passed, 3 skipped (445 passed and
+  4 skipped before the removal).
+- Without a database: 222 passed, 176 skipped.
+- No paid calls were made. The business and production databases are unchanged (same
+  revisions, run counts, spend and latest audit events).
+
+## 15. Phase E outstanding defects (recorded for prioritisation, not fixed)
+
+Phase E (one live programme execution with an authorised child) validated the
+deterministic execution architecture:
+- authorised child execution;
+- resource accounting;
+- knowledge reintegration;
+- persistent plans and gap management.
+
+Research efficiency and research intelligence were only partly accepted. Autonomous
+decomposition is unvalidated. The following defects were observed and deliberately left
+unfixed.
+
+1. **Historical search omission.** The planner does not see the searches of earlier
+   executions of the same investigation. Of 15 searches flagged as near-duplicates of
+   earlier ones, 11 were genuine repeats.
+2. **Parent–child search overlap.** After a child runs, the parent's planner is not told
+   what the child searched or covered. The parent then repeats the child's lines of
+   inquiry on criteria it still owns.
+3. **Criterion-level progress resets.** A gap's attempt count resets whenever its
+   criterion gains evidence from other gaps. An unproductive gap, for example one whose
+   only sources are refused by robots.txt, then stays in planning indefinitely instead
+   of being exhausted.
+4. **Redirected URL duplication.** The retained-URL check runs before fetching, on the
+   search result's URL. A result that redirects to an already-retained canonical URL
+   (for example a missing trailing slash) is fetched, extracted and verified again.
+5. **Overly broad gap definitions.** Some gaps span a whole class of sources or
+   questions, so no single round can close them. They stay open with "high" further
+   search value, and the run stops on `max_rounds` rather than on sufficiency.
+6. **Off-scope historical links.** A child's planner was offered, and chose, historical
+   project links outside the child's scope.
+7. **Reporting:**
+   - the same subjects recur across sections;
+   - a source from outside the target jurisdiction is cited;
+   - the project's own website appears as an opportunity;
+   - dossier counts are programme totals (parent plus child), not per-run figures.

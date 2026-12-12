@@ -152,7 +152,6 @@ class Corpus:
                 AuditEvent(
                     project_id=run.project_id,
                     run_id=run.run_id,
-                    task_id=run.task_id,
                     actor="pipeline",
                     event="source_denied",
                     details={
@@ -183,7 +182,6 @@ class Corpus:
                 AuditEvent(
                     project_id=run.project_id,
                     run_id=run.run_id,
-                    task_id=run.task_id,
                     actor="pipeline",
                     event=event,
                     details=details,
@@ -394,13 +392,8 @@ class Corpus:
 
     # ------------------------------------------------------------------ extraction queue
 
-    async def criterion_tasks(
-        self, brief: Brief, task_id: uuid.UUID | None = None
-    ) -> dict[str, uuid.UUID]:
-        """One task per criterion text, created on first use. Inside a strategic run,
-        every criterion belongs to the strategic task."""
-        if task_id is not None:
-            return {c.criterion_id: task_id for c in brief.criteria}
+    async def criterion_tasks(self, brief: Brief) -> dict[str, uuid.UUID]:
+        """One task per criterion text, created on first use."""
         async with self.db.transaction() as session:
             tasks: dict[str, uuid.UUID] = {}
             for criterion in brief.criteria:
@@ -633,13 +626,11 @@ class Corpus:
         passages: list[PassageRow],
         picks: list[tuple[uuid.UUID, tuple[str, ...]]],
         offered: list[ReusableClaim],
-        *,
-        task_id: uuid.UUID | None = None,
     ) -> int:
         """Copy the picked claims (``_reuse``) and record every claim offered on these
         passages, picked or not, so the same offer is not made again. The passages'
         ``extracted_for`` is left as it is."""
-        tasks = await self.criterion_tasks(brief, task_id) if picks else {}
+        tasks = await self.criterion_tasks(brief) if picks else {}
         keys = sorted(criterion_key(c) for c in brief.criteria)
         ids = {p.passage_id for p in passages}
         links = 0
@@ -718,12 +709,11 @@ class Corpus:
         passages: list[PassageRow],
         claims: list[ClaimDraft],
         *,
-        task_id: uuid.UUID | None = None,
         reused: list[tuple[uuid.UUID, tuple[str, ...]]] | None = None,
     ) -> int:
         """Persist accepted claims and their links, then mark the passages extracted.
         One transaction, so a crash leaves the passages pending and nothing half-saved."""
-        tasks = await self.criterion_tasks(brief, task_id)
+        tasks = await self.criterion_tasks(brief)
         keys = sorted(criterion_key(c) for c in brief.criteria)
         by_id = {p.passage_id: p for p in passages}
         links = 0

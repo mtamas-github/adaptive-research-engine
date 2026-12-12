@@ -1,4 +1,7 @@
-"""Application records live in research; LangGraph owns a separate checkpoint schema."""
+"""Application records live in the research schema.
+
+Tables of the retired strategic controller stay mapped: their history is exported and
+documented, and nothing drops them."""
 
 from __future__ import annotations
 
