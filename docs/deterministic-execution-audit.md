@@ -392,6 +392,17 @@ saving the plan inside the round for crash recovery. Tests: +1,023 / −481,
 including 13 new.
 
 **Known limits**
+- Gap progress is attributed only to documents a gap's own search or selected link
+  newly retained. Evidence from a stored document reused through a redirect or URL
+  variant, a document made eligible again for a follow-up, a known URL, or a child
+  investigation's reintegrated findings is not credited to any gap.
+- A gap the assessor restates in new words without naming the gap it continues is
+  a new gap: its unsuccessful-planning count starts again (its earlier searches are
+  still listed under its criterion).
+- Link offers judge a document reached by a link through that link's selection
+  only when the document's final URL equals the link's URL (no redirect).
+- After a child runs, the criteria it informs are assessed twice in that round: before
+  the programme plans and in the round's own assessment.
 - The final reassessment after children (`_reassess`) does not update the plan.
 - The planner runs at most once (plus one correction) per round.
 - Children run in a fixed order, without dependencies or priorities.
