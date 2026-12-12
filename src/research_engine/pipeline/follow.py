@@ -5,7 +5,13 @@ Discovery records (``document_links``) never change. Execution state
 denial or failure under one policy never suppresses a link under another.
 
 - Offer: in full mode the planner is offered up to ``OFFER_COUNT`` unread links,
-  chosen in code. A link is left out when its URL is already retained, already
+  chosen in code, from documents relevant to the criteria with open gaps: retrieved
+  in this run, holding verified evidence for those criteria, found by a search for
+  them, or reached by a link selected for them. Links in other documents of the
+  project (earlier investigations, unrelated criteria) are not offered, and queued
+  links are offered again only when they were selected for those criteria. A link
+  is left out when its URL is already retained (or known to resolve to a retained
+  document), already
   selected, fetched or denied under this policy, deeper than ``max_link_depth``, in
   a format the engine cannot read, or not permitted by the policy. Order: documents
   round-robin (shallowest, then newest first), so a listing or index is offered as
@@ -36,7 +42,7 @@ from __future__ import annotations
 
 import re
 import uuid
-from collections.abc import Iterable, Mapping
+from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
@@ -46,11 +52,12 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from research_engine.db.models import AcquisitionDocument, DocumentLink, LinkState, Source
-from research_engine.pipeline.brief import Mode
+from research_engine.pipeline.approaches import record_keys
+from research_engine.pipeline.brief import Criterion, Mode
 from research_engine.pipeline.corpus import criterion_key
 from research_engine.pipeline.discovery import Candidate, Query
 from research_engine.pipeline.links import unreadable
-from research_engine.pipeline.outcomes import cooling, host_of, load
+from research_engine.pipeline.outcomes import History, cooling, host_of, load
 from research_engine.pipeline.policy import decide, policy_digest
 from research_engine.pipeline.retain import RetainSummary
 from research_engine.pipeline.stage import Stage
@@ -184,8 +191,11 @@ def interleave(links: list[DocumentLink]) -> list[DocumentLink]:
     return result
 
 
-async def offers(stage: Stage, count: int = OFFER_COUNT) -> list[Offer]:
-    """The unread links to offer the planner (see the module notes)."""
+async def offers(
+    stage: Stage, count: int = OFFER_COUNT, criteria: Collection[str] | None = None
+) -> list[Offer]:
+    """The unread links to offer the planner (see the module notes); ``criteria``:
+    the ids of the criteria with open gaps (default: all of the brief's)."""
     brief = stage.brief
     if brief.mode is not Mode.FULL:
         return []
@@ -193,6 +203,10 @@ async def offers(stage: Stage, count: int = OFFER_COUNT) -> list[Offer]:
         rows = await _rows(session, brief.project_id)
         states = await _states(session, brief.project_id, _policy(stage))
     retained = await stage.corpus.retained_urls(brief.project_id)
+    chosen = [c for c in brief.criteria if criteria is None or c.criterion_id in criteria]
+    serves = {c.criterion_id for c in chosen} | {criterion_key(c) for c in chosen}
+    history = await load(stage.corpus.db, brief.project_id)
+    relevant = _relevant(stage, history, states, chosen)
     usable: list[_Row] = []
     queued: list[_Row] = []
     for row in rows:
@@ -201,7 +215,10 @@ async def offers(stage: Stage, count: int = OFFER_COUNT) -> list[Offer]:
         if url in retained:
             continue
         if state is not None and actionable(state):
-            queued.append(row)
+            if set(state.criterion_ids or ()) & serves:
+                queued.append(row)
+            continue
+        if row.link.acquisition_document_id not in relevant:
             continue
         if state is not None and state.status in DONE:
             continue
@@ -261,6 +278,30 @@ async def offers(stage: Stage, count: int = OFFER_COUNT) -> list[Offer]:
         )
         for row in shown
     ]
+
+
+def _relevant(
+    stage: Stage,
+    history: History,
+    states: Mapping[str, LinkState],
+    criteria: Iterable[Criterion],
+) -> set[uuid.UUID]:
+    """Documents whose links may serve ``criteria`` (see the module notes)."""
+    chosen = list(criteria)
+    keys = {criterion_key(c) for c in chosen}
+    serves = keys | {c.criterion_id for c in chosen}
+    searches = {r.identity for r in history.searches if record_keys(stage.brief, r) & keys}
+    result: set[uuid.UUID] = set()
+    for document in history.documents:
+        state = states.get(document.url)
+        if document.document_id is not None and (
+            document.run_id == stage.run.run_id
+            or set(document.evidence_keys) & keys
+            or (document.found_by is not None and document.found_by in searches)
+            or (state is not None and set(state.criterion_ids or ()) & serves)
+        ):
+            result.add(document.document_id)
+    return result
 
 
 async def record_choices(

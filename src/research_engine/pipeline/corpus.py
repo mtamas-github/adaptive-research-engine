@@ -26,6 +26,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -102,6 +103,22 @@ class ReusableClaim:
     text: str
     time_period: str | None
     units: str | None
+
+
+VARIANT_MIN_CHARS = 500  # a page this readable is not mistaken for another URL's boilerplate
+ALIASES_KEPT = 50
+
+
+def _site(url: str) -> str:
+    return (urlsplit(url).hostname or "").removeprefix("www.")
+
+
+def _alias(source: Source, entry: dict[str, Any]) -> None:
+    """Record a URL that resolves to ``source`` (once per URL)."""
+    aliases = list((source.provenance or {}).get("aliases") or ())
+    if entry["url"] == source.canonical_url or any(a["url"] == entry["url"] for a in aliases):
+        return
+    source.provenance = {**(source.provenance or {}), "aliases": [*aliases, entry][-ALIASES_KEPT:]}
 
 
 @dataclass(frozen=True)
@@ -189,21 +206,34 @@ class Corpus:
             )
 
     async def retained_urls(self, project_id: uuid.UUID) -> set[str]:
-        """URLs with at least one readable version. A version without text (no
+        """URLs with at least one readable version, and the URLs known to resolve to
+        one (``Source.provenance["aliases"]``: redirect origins and same-content
+        variants), so they are not fetched again. A version without text (no
         passages, kept or withheld) stays in the history but does not count, so it
         never prevents a later acquisition."""
+        return set(await self.resolve(project_id))
+
+    async def resolve(self, project_id: uuid.UUID) -> dict[str, str]:
+        """Every retained URL and alias, to the canonical URL of its source."""
         async with self.db.transaction() as session:
-            rows = await session.scalars(
-                select(Source.canonical_url)
-                .join(AcquisitionDocument, AcquisitionDocument.source_id == Source.id)
-                .where(
+            rows = await session.execute(
+                select(Source.canonical_url, Source.provenance["aliases"]).where(
                     Source.project_id == project_id,
-                    select(SourcePassage.id)
-                    .where(SourcePassage.acquisition_document_id == AcquisitionDocument.id)
+                    select(AcquisitionDocument.id)
+                    .where(
+                        AcquisitionDocument.source_id == Source.id,
+                        select(SourcePassage.id)
+                        .where(SourcePassage.acquisition_document_id == AcquisitionDocument.id)
+                        .exists(),
+                    )
                     .exists(),
                 )
             )
-            return set(rows)
+            result: dict[str, str] = {}
+            for url, aliases in rows.all():
+                result.update({a["url"]: url for a in aliases or ()})
+                result[url] = url
+            return result
 
     # ------------------------------------------------------------------ retention
 
@@ -219,6 +249,7 @@ class Corpus:
         *,
         depth: int = 0,
         discovered: dict[str, Any] | None = None,
+        requested: str | None = None,
     ) -> Retained:
         """Store one fetched version, its permitted passages and its links. Idempotent
         per version.
@@ -229,26 +260,38 @@ class Corpus:
         makes the same bytes a new document version, so earlier versions, their
         passages and their hashes are never touched. ``depth`` and ``discovered`` say
         how the URL was reached (0: search or a known URL; n: n links from one).
+
+        Identical content is not stored, extracted or verified again: a version of
+        this source with the same bytes or the same normalised text under the same
+        rule; or, for a substantial page, such a version at another URL of the same
+        site (a URL variant). ``requested`` is the URL as fetched when it redirected
+        to ``url``; it and a variant's URL are recorded as aliases of the source
+        they resolve to, with how they were reached, so they are not fetched again.
+        A changed text is a new version, as before.
         """
         project_id = run.project_id
         text, normalization = normalize_text(text)
         method = f"|{read.extraction}" if read and read.extraction else ""
         policy_hash = digest(f"{rule!r}|{PASSAGE_CHARS}|{TEXT_TRANSFORM}{method}")
         own_title = read.title if read and read.title and "\ufffd" not in read.title else None
+        reached = {
+            "run_id": str(run.run_id),
+            **({"discovered_via": discovered} if discovered else {}),
+        }
+        redirected = [{"url": requested, **reached}] if requested and requested != url else []
         async with self.db.transaction() as session:
+            same = await self._identical(session, project_id, url, raw, text, policy_hash)
+            if same is not None:
+                document, at = same
+                variant = [{"url": url, **reached}] if at.canonical_url != url else []
+                for entry in [*redirected, *variant]:
+                    _alias(at, entry)
+                return Retained(document.id, 0, 0, new=False)
             source = await self._source(
                 session, project_id, url, own_title or title, "document" if own_title else "search"
             )
-            existing = await session.scalar(
-                select(AcquisitionDocument).where(
-                    AcquisitionDocument.project_id == project_id,
-                    AcquisitionDocument.source_id == source.id,
-                    AcquisitionDocument.raw_content_hash == digest(raw),
-                    AcquisitionDocument.policy_hash == policy_hash,
-                )
-            )
-            if existing is not None:
-                return Retained(existing.id, 0, 0, new=False)
+            for entry in redirected:
+                _alias(source, entry)
             original = await self._original(session, source, raw) if rule.full_document else None
             document = AcquisitionDocument(
                 project_id=project_id,
@@ -296,6 +339,61 @@ class Corpus:
                 document.provenance = {**document.provenance, "links": counts}
             withheld = sum(1 for _ in segments(text)) - len(spans)
             return Retained(document.id, len(spans), withheld, new=True)
+
+    async def _identical(
+        self,
+        session: AsyncSession,
+        project_id: uuid.UUID,
+        url: str,
+        raw: bytes,
+        text: str,
+        policy_hash: str,
+    ) -> tuple[AcquisitionDocument, Source] | None:
+        """A stored version with this content under the same rule: at ``url`` (same
+        bytes or same text), else, for a substantial page, at another URL of the
+        same site with the same text and readable passages."""
+        query = (
+            select(AcquisitionDocument, Source)
+            .join(Source, Source.id == AcquisitionDocument.source_id)
+            .where(
+                AcquisitionDocument.project_id == project_id,
+                AcquisitionDocument.policy_hash == policy_hash,
+            )
+            .order_by(AcquisitionDocument.created_at.desc())
+        )
+        here = (
+            await session.execute(
+                query.where(
+                    Source.canonical_url == url,
+                    (AcquisitionDocument.raw_content_hash == digest(raw))
+                    | (AcquisitionDocument.text_hash == digest(text)),
+                )
+            )
+        ).first()
+        if here is not None:
+            return here[0], here[1]
+        if sum(not c.isspace() for c in text) < VARIANT_MIN_CHARS:
+            return None
+        readable = (
+            select(SourcePassage.id)
+            .where(
+                SourcePassage.acquisition_document_id == AcquisitionDocument.id,
+                SourcePassage.text.is_not(None),
+            )
+            .exists()
+        )
+        for document, source in (
+            await session.execute(
+                query.where(
+                    AcquisitionDocument.text_hash == digest(text),
+                    ~AcquisitionDocument.provenance.has_key("quarantined"),
+                    readable,
+                )
+            )
+        ).all():
+            if _site(source.canonical_url) == _site(url):
+                return document, source
+        return None
 
     async def _source(
         self, session: AsyncSession, project_id: uuid.UUID, url: str, title: str, basis: str
@@ -507,6 +605,8 @@ class Corpus:
         eligible = await self.eligible_documents(brief)
         if eligible is None or not wanted:
             return 0
+        known = await self.resolve(brief.project_id)
+        wanted = {known.get(url, url) for url in wanted}  # an alias opens its source
         async with self.db.transaction() as session:
             rows = (
                 await session.execute(

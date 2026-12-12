@@ -79,10 +79,10 @@ async def research_plan(
     by_id = {v: k for k, v in labels.items()}
     # Links are offered whenever the mode can follow them (``follow.offers``), even
     # when this execution's fetches are used up: a chosen link stays queued work.
-    unread = await offers(view) if view is not None else []
+    open_criteria = {plan.gaps[g].criterion_id for g in shown_ids}
+    unread = await offers(view, criteria=open_criteria) if view is not None else []
     history = await load(stage.corpus.db, brief.project_id)
     limit = stage.caller.profiles["planner"].max_context_chars
-    open_criteria = {plan.gaps[g].criterion_id for g in shown_ids}
     searched = _searched(
         criterion_history(history, brief, stage.run.run_id, open_criteria, shown_ids),
         min(HISTORY_CHARS, limit // HISTORY_SHARE),

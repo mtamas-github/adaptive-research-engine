@@ -204,6 +204,7 @@ async def _keep(
         read,
         depth=candidate.depth,
         discovered=dict(candidate.via) if candidate.via else None,
+        requested=candidate.url,
     )
     if stage.brief.parent_keys:  # a follow-up extracts what it retrieves itself
         await stage.corpus.make_eligible(stage.run, stage.brief, [decision.url], "retrieved")

@@ -251,7 +251,7 @@ async def _round(
     if ran:
         previous = await _refresh(stage, knowledge, plan, previous, round_no)
     statuses = await _statuses(stage, work, plan, previous)
-    if due(statuses) or await _fresh_links(work, statuses):
+    if due(statuses) or await _fresh_links(work, plan, statuses):
         planned = await research_plan(stage, work, plan, statuses, previous, round_no)
         if planned.proposals:
             created = await programme.consider(
@@ -415,13 +415,17 @@ async def _statuses(
     return classify(plan, context)
 
 
-async def _fresh_links(work: Stage | None, statuses: dict[str, Status]) -> bool:
-    """New unread links (never offered) while some gap is still open to research."""
+async def _fresh_links(work: Stage | None, plan: Plan, statuses: dict[str, Status]) -> bool:
+    """New unread links (never offered) for a criterion with a gap still open to research."""
     if work is None or "follow_links" not in work.execution.get("available_actions", ()):
         return False
-    if not any(s in {Status.PENDING, Status.NEEDS_PLANNING} for s in statuses.values()):
+    open_ = {Status.PENDING, Status.NEEDS_PLANNING}
+    criteria = {
+        plan.gaps[g].criterion_id for g, s in statuses.items() if s in open_ and g in plan.gaps
+    }
+    if not criteria:
         return False
-    return any(o.fresh for o in await offers(work))
+    return any(o.fresh for o in await offers(work, criteria=criteria))
 
 
 def _gap_states(brief: Brief, plan: Plan, latest: Assessment | None) -> dict[str, CriterionState]:

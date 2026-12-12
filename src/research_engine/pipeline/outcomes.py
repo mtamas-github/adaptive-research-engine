@@ -130,6 +130,7 @@ class DocumentRecord:
     evidence_keys: tuple[str, ...] = ()
     # Passages not yet extracted, or evidence not yet verified.
     pending: bool = False
+    document_id: uuid.UUID | None = None
 
 
 @dataclass
@@ -302,6 +303,7 @@ async def load(db: Database, project_id: uuid.UUID) -> History:
                 found_by=via.get("search") if via.get("kind") == "search" else None,
                 evidence_keys=tuple(evidence_keys.get(document_id, ())),
                 pending=document_id in pending,
+                document_id=document_id,
             )
         )
     for event, details, run_id, at in events:
