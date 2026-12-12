@@ -131,11 +131,14 @@ class Repository:
         """
         run_id = run_id or uuid.uuid4()
         async with self.db.transaction() as session:
-            run = await session.get(ResearchRun, run_id, with_for_update=True)
+            # A waiting programme before the run itself, as ``cancel`` locks them.
             waiting = await self._waiting(session, brief.project_id)
+            run = await session.get(ResearchRun, run_id, with_for_update=True)
             if run is None:
                 if brief.parent is not None:
                     await self._check_parent(session, brief)
+                if waiting is None:
+                    await self._check_not_cancelled_child(session, brief.project_id, run_id)
                 child_of = self._authorised_child(waiting, run_id, brief)
                 await self._supersede_unfinished(session, brief.project_id)
                 run = self._new_run(brief, run_id)
@@ -188,11 +191,30 @@ class Repository:
     @staticmethod
     async def _waiting(session: AsyncSession, project_id: uuid.UUID) -> ResearchRun | None:
         row: ResearchRun | None = await session.scalar(
-            select(ResearchRun).where(
-                ResearchRun.project_id == project_id, ResearchRun.status == "waiting"
-            )
+            select(ResearchRun)
+            .where(ResearchRun.project_id == project_id, ResearchRun.status == "waiting")
+            .with_for_update()
         )
         return row
+
+    @staticmethod
+    async def _check_not_cancelled_child(
+        session: AsyncSession, project_id: uuid.UUID, run_id: uuid.UUID
+    ) -> None:
+        """A child admitted by a programme that was cancelled before the child opened
+        never opens (as an ordinary run or otherwise)."""
+        owner = await session.scalar(
+            select(ResearchRun)
+            .where(
+                ResearchRun.project_id == project_id,
+                ResearchRun.settings["current_child"]["run_id"].astext == str(run_id),
+            )
+            .with_for_update()
+        )
+        if owner is not None and owner.status == "cancelled":
+            raise RunCancelled(
+                f"Programme run {owner.id} was cancelled before child {run_id} opened"
+            )
 
     @staticmethod
     def _waiting_message(waiting: ResearchRun) -> str:
@@ -364,7 +386,7 @@ class Repository:
         self, run: RunState, stop: str, outcome: dict[str, Any], active_seconds: float
     ) -> None:
         async with self.db.transaction() as session:
-            row = await self._run(session, run)
+            row = await self.lock(session, run)
             row.status, row.stop_reason = "completed", stop
             row.settings = {**row.settings, "outcome": outcome}
             row.active_seconds, row.active_started_at = active_seconds, None
@@ -383,7 +405,7 @@ class Repository:
         self, run: RunState, round_no: int, plan: dict[str, Any], active_seconds: float
     ) -> None:
         async with self.db.transaction() as session:
-            row = await self._run(session, run)
+            row = await self.lock(session, run)
             row.wave, row.active_seconds = round_no, active_seconds
             row.settings = {**row.settings, "plan": plan}
 
@@ -391,7 +413,7 @@ class Repository:
         """The plan as it stands inside a round (after planning, after discovery), so
         a resumed round neither plans again nor repeats work already done."""
         async with self.db.transaction() as session:
-            row = await self._run(session, run)
+            row = await self.lock(session, run)
             row.settings = {**row.settings, "plan": plan}
 
     async def save_research(
@@ -399,11 +421,13 @@ class Repository:
     ) -> None:
         """Persist how research ended before the writer runs (plan §4.4)."""
         async with self.db.transaction() as session:
-            row = await self._run(session, run)
+            row = await self.lock(session, run)
             row.stop_reason, row.active_seconds = research["stop"], active_seconds
             row.settings = {**row.settings, "research": research}
 
-    async def _run(self, session: AsyncSession, run: RunState) -> ResearchRun:
+    async def lock(self, session: AsyncSession, run: RunState) -> ResearchRun:
+        """The run's row, locked for this transaction; ``RunCancelled`` once it was
+        cancelled. Lock order: a programme run, then its child run, then tasks."""
         row = await session.get(ResearchRun, run.run_id, with_for_update=True)
         if row is None or row.project_id != run.project_id:
             raise ConfigError(f"Run {run.run_id} not found in project {run.project_id}")

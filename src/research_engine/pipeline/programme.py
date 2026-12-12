@@ -530,14 +530,15 @@ async def investigate(stage: Stage) -> int:
 async def admit(stage: Stage, child: Child, allocation: Allocation) -> dict[str, Any]:
     """T1, one transaction before anything is dispatched: the programme run waits
     with the child's identity, frozen brief fingerprint and allocation; the child's
-    authorisation is consumed by its new run id."""
+    authorisation is consumed by its new run id. A cancelled programme admits
+    nothing (``RunCancelled``); the programme run is locked before the task."""
     stage.ledger.admit(Kind.CHILD, allocation.bound, Purpose.RESEARCH)
     run_id = uuid.uuid4()
     async with stage.corpus.db.transaction() as session:
+        parent = await stage.repo.lock(session, stage.run)
         task = await session.get(ResearchTask, child.task_id, with_for_update=True)
-        parent = await session.get(ResearchRun, stage.run.run_id, with_for_update=True)
-        if task is None or parent is None:
-            raise ConfigError("The programme run or the child investigation disappeared")
+        if task is None:
+            raise ConfigError("The child investigation disappeared")
         fresh = Child(task.id, task.status, dict(task.provenance))
         index = fresh.authorisation
         if index is None or task.status not in {"pending", "failed"}:
@@ -606,11 +607,12 @@ async def complete(stage: Stage, current: Mapping[str, Any]) -> None:
 async def close(stage: Stage, current: Mapping[str, Any], outcome: Any) -> None:
     """T3, one transaction: the child's execution is recorded on the programme run,
     which stops waiting. A child run that was cancelled or failed leaves its task
-    ``failed``; it is never rerun without a new authorisation."""
+    ``failed``; it is never rerun without a new authorisation. A programme cancelled
+    meanwhile stays cancelled (``RunCancelled``): cancelling settled its child."""
     async with stage.corpus.db.transaction() as session:
-        parent = await session.get(ResearchRun, stage.run.run_id, with_for_update=True)
+        parent = await stage.repo.lock(session, stage.run)
         task = await session.get(ResearchTask, uuid.UUID(current["task"]), with_for_update=True)
-        assert parent is not None and task is not None
+        assert task is not None
         if task.status == "running":  # the child run was cancelled or failed
             transition(task, "failed")
         done = {

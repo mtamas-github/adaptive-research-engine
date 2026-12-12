@@ -36,7 +36,7 @@ from research_engine.db.models import Claim, Evidence, ResearchRun, ResearchTask
 from research_engine.db.session import Database
 from research_engine.pipeline import programme as programme_module
 from research_engine.pipeline.brief import Brief, ChildCriterion, ChildSpec, Limits, Programme
-from research_engine.pipeline.errors import ConfigError
+from research_engine.pipeline.errors import ConfigError, RunCancelled
 from research_engine.pipeline.investigations import cancel, programme_key
 from research_engine.pipeline.ledger import Ledger, Totals
 from research_engine.pipeline.loop import run
@@ -581,6 +581,82 @@ async def test_cancelling_a_waiting_programme_cancels_its_child(harness):
     assert charged == 1
     # Nothing is waiting now, so other work may start.
     await run(harness.brief(max_rounds=1), harness.deps(ScriptedModel(handlers()), web()))
+
+
+class CancelAfter(CrashAfter):
+    """A database fake passed through ``Deps``: a person cancels the waiting
+    programme right after the first commit that leaves the stored state matching
+    ``when``; the driver carries on, as a live driver would."""
+
+    @asynccontextmanager
+    async def transaction(self) -> AsyncIterator[Any]:
+        async with self.inner.transaction() as session:
+            yield session
+        if not self.fired:
+            async with self.inner.transaction() as check:
+                matched = await self.when(check)
+            if matched:
+                self.fired = True
+                async with self.inner.transaction() as session:
+                    parent = await session.scalar(
+                        select(ResearchRun).where(ResearchRun.status == "waiting").with_for_update()
+                    )
+                    assert parent is not None
+                    await cancel(session, parent)
+
+
+async def _cancelled_parent(harness, b: Brief) -> ResearchRun:
+    parent = await _parent_run(harness, b)
+    assert (parent.status, parent.stop_reason) == ("cancelled", "human_cancelled")
+    assert "outcome" not in parent.settings and "research" not in parent.settings
+    return parent
+
+
+@INTEGRATION
+async def test_a_programme_cancelled_after_its_child_finished_stays_cancelled(harness):
+    """Cancelled between the child's completion and the programme's settlement: the
+    programme never runs again, and no further child is admitted."""
+    b = brief(harness, CHILD_K, CHILD_J)
+    scripted = model()
+    cancelling = replace(
+        harness.deps(scripted, web()), db=CancelAfter(harness.database, child_done_not_closed)
+    )
+    with pytest.raises(RunCancelled):
+        await run(b, cancelling)
+    parent = await _cancelled_parent(harness, b)
+    runs = await child_runs(harness, parent.id)
+    assert [r.status for r in runs] == ["completed"]  # the second child never started
+    _, kids = await tasks(harness, b)
+    done = [k for k in kids if k.provenance.get("executions")]
+    assert len(done) == 1 and all(k.status != "running" for k in kids)
+    unused = [k for k in kids if not k.provenance.get("executions")]
+    assert all(a.get("run_id") is None for k in unused for a in k.provenance["authorisations"])
+
+
+@INTEGRATION
+async def test_a_child_admitted_by_a_programme_cancelled_before_it_opened_never_runs(harness):
+    b = brief(harness, CHILD_K)
+    scripted = model()
+    cancelling = replace(
+        harness.deps(scripted, web()), db=CancelAfter(harness.database, admitted_not_opened)
+    )
+    with pytest.raises(RunCancelled):
+        await run(b, cancelling)
+    parent = await _cancelled_parent(harness, b)
+    assert await child_runs(harness, parent.id) == []
+    async with harness.database.transaction() as session:
+        opened = await session.scalar(
+            select(func.count())
+            .select_from(ResearchRun)
+            .where(ResearchRun.project_id == harness.project.id, ResearchRun.id != parent.id)
+        )
+    assert opened == 0  # not opened as an ordinary run either
+    assert not any("k1" in _ids(r) for _, r in scripted.calls)
+    _, kids = await tasks(harness, b)
+    assert kids[0].status == "pending"
+    # Resuming the cancelled programme does not bring it back.
+    with pytest.raises(ConfigError, match="without an outcome"):
+        await run(b, harness.deps(model(), web()), run_id=parent.id)
 
 
 # --------------------------------------------------------------------------- allocation
