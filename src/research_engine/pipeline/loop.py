@@ -45,7 +45,7 @@ from research_engine.pipeline.discovery import (
 )
 from research_engine.pipeline.errors import IntegrityViolation, ProviderUnavailable, ResourceLimit
 from research_engine.pipeline.extract import ExtractSummary, extract
-from research_engine.pipeline.follow import offers, pending, pending_count, settle
+from research_engine.pipeline.follow import offers, pending, pending_count, release, settle
 from research_engine.pipeline.investigations import derive_coverage
 from research_engine.pipeline.knowledge import Assessment, EvidenceItem, Knowledge, signature
 from research_engine.pipeline.ledger import Ledger
@@ -283,7 +283,7 @@ async def _round(
         previous = result.assessment
     stage, work = await views(stage)
     statuses = await _statuses(stage, work, plan, previous)
-    limit_reached(plan, statuses)
+    await release(work or stage, limit_reached(plan, statuses))
     await stage.repo.save_round(stage.run, round_no, plan.wire(), stage.ledger.active_seconds)
     if answered:
         return StopReason.ANSWERED

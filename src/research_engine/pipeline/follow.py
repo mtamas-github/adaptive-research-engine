@@ -32,7 +32,9 @@ denial or failure under one policy never suppresses a link under another.
   planner's own order. Queued links are offered again first, marked ``queued``;
   choosing one again moves it to the newest planning's order. Pending links are
   fetched newest planning first, then in the planner's order; never by URL.
-- Following: selected links are fetched through ``retain``, with every existing
+- Release: a selected link whose every gap is exhausted (``work.limit_reached``)
+  goes back to offered, so it is no longer fetched as queued work.
+- Following: selected links are fetched through ``retain, with every existing
   permission check and ceiling. Recoverable failures are retried in later rounds.
   A queued link whose URL was retained through another path (search, a known URL)
   is settled as fetched and no longer counted as work left.
@@ -415,6 +417,25 @@ async def settle(stage: Stage, candidates: Iterable[Candidate], summary: RetainS
             else:
                 state.status, state.last_error = "failed", outcome.reason or "fetch failed"
                 state.attempts = (state.attempts or 0) + 1 if outcome.recoverable else MAX_ATTEMPTS
+
+
+async def release(stage: Stage, urls: Iterable[str]) -> None:
+    """Selected links whose every gap is exhausted go back to offered: no longer
+    queued work, never fetched for those gaps, still available to a later planning.
+    Their records, criteria and offer history stay."""
+    wanted = set(urls)
+    if not wanted:
+        return
+    async with stage.corpus.db.transaction() as session:
+        states = await _states(session, stage.brief.project_id, _policy(stage))
+        for url in wanted:
+            state = states.get(url)
+            if state is not None and actionable(state):
+                state.status = "offered"
+                state.provenance = {
+                    **(state.provenance or {}),
+                    "released": "its gaps were exhausted",
+                }
 
 
 async def pending_count(stage: Stage) -> int:

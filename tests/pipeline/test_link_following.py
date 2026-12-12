@@ -20,7 +20,7 @@ from pipeline_fakes import (
 )
 from pipeline_harness import PERMITTED, Harness, handlers
 from pydantic import BaseModel
-from sqlalchemy import select
+from sqlalchemy import func, select
 from test_stages import stage
 
 from research_engine.agents.evidence import ExtractionChoices
@@ -664,3 +664,97 @@ def test_label_pattern_ignores_identifiers_inside_words():
 
     assert LABEL.findall("P1 and D2, C10.") == ["P1", "D2", "C10"]
     assert LABEL.findall("CP1 P1x D1-2 v.C3 ISO/P2 P0") == []
+
+
+async def test_an_exhausted_gaps_queued_link_is_not_fetched_while_research_goes_on(harness):
+    """A link chosen for one gap waits for a free slot; the gap is exhausted before
+    it gets one. Research on another gap continues and later leaves slots free; the
+    exhausted gap's link is never fetched, and its records stay."""
+    from pipeline_fakes import open_gap
+    from test_open_web_policy import open_web
+
+    from research_engine.pipeline.schemas import CriterionAssessment, GapReport, RoundAssessment
+
+    hub, detail, other = f"{SITE}/hub", f"{SITE}/detail", f"{SITE}/c2"
+    web = FakeWeb(
+        pages={
+            hub: Page(
+                "<html><head><title>Hub</title></head><body><p>Programme hub.</p>"
+                f"<p><a href='{detail}'>Detailed loan conditions</a></p></body></html>"
+            ),
+            detail: html("Detail", "Loans carry 3 percent [c1]."),
+            other: html("Other", "Surveys run yearly [c2]."),
+        },
+        results_by_term={"programme hub": [hub], "survey schedule": [other]},
+    )
+    requests: list[dict[str, Any]] = []
+
+    def planner(request: dict[str, Any]) -> BaseModel:
+        requests.append(request)
+        now = {g["criterion_id"]: g["ref"] for g in request["gaps"] if g["plan_now"]}
+        if len(requests) == 1:
+            text, refs = "programme hub", list(now.values())
+            return ResearchPlan(
+                queries=[
+                    PlannedQuery(
+                        text=text, language="en", criterion_ids=["c1", "c2"], gap_refs=refs
+                    )
+                ]
+            )
+        links = [
+            LinkChoice(ref=link["ref"], gap_refs=[now["c1"]], reason="fixture")
+            for link in request.get("unread_links", [])
+            if link["url"] == detail and "c1" in now
+        ]
+        text = "survey schedule" if len(requests) == 2 else f"survey archive {len(requests)}"
+        queries = (
+            [PlannedQuery(text=text, language="en", criterion_ids=["c2"], gap_refs=[now["c2"]])]
+            if "c2" in now
+            else []
+        )
+        return ResearchPlan(queries=queries, follow_links=links)
+
+    assessments: list[int] = []
+
+    def assessor(request: dict[str, Any]) -> BaseModel:
+        assessments.append(1)
+        return RoundAssessment(
+            criteria=[
+                CriterionAssessment(
+                    criterion_id=c["id"],
+                    state="unanswered",
+                    answer="fixture",
+                    evidence_refs=[],
+                    gaps=[
+                        GapReport(text=f"{c['id']} missing", continues=open_gap(request, c["id"]))
+                    ],
+                    # After the link was chosen, the assessor sees no value in more on c1.
+                    further_search_value="none"
+                    if c["id"] == "c1" and len(assessments) > 1
+                    else "high",
+                    further_search_reason="fixture: nothing further is published",
+                )
+                for c in request["criteria"]
+            ]
+        )
+
+    brief = replace(
+        harness.brief(max_rounds=4, documents_per_round=1),
+        required_languages=("en",),
+        source_policy=open_web(),
+    )
+    await run(brief, harness.deps(ScriptedModel(handlers(planner=planner, assessor=assessor)), web))
+
+    chosen = [
+        r for r in requests if any(link["url"] == detail for link in r.get("unread_links", []))
+    ]
+    assert chosen, "the scenario never offered the link"
+    assert ("survey archive 3", "en") in web.searches  # research on c2 went on
+    assert detail not in web.fetches
+    async with harness.database.transaction() as session:
+        state = await session.scalar(select(LinkState).where(LinkState.url == detail))
+        records = await session.scalar(
+            select(func.count()).select_from(DocumentLink).where(DocumentLink.url == detail)
+        )
+    assert state is not None and state.status == "offered" and state.criterion_ids
+    assert state.provenance["released"] and records

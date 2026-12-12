@@ -522,17 +522,18 @@ def test_queued_work_does_not_keep_an_exhausted_gap_open():
         Query("shared", "en", ("c1",), (gap.id, other.id)),
         Query("carried", "en", ("c1",)),
     ]
-    plan.links = {"https://x.example/a": [gap.id]}
+    plan.links = {"https://x.example/a": [gap.id], "https://x.example/b": [gap.id, other.id]}
     gap.attempts = PLAN_ATTEMPTS
     runnable = Context(runnable=frozenset({gap.id, other.id}))
     statuses = classify(plan, runnable)
     assert statuses[gap.id] is Status.EXHAUSTED and statuses[other.id] is Status.PENDING
-    limit_reached(plan, statuses)
+    # Only a link left serving no gap is released; a shared one stays queued.
+    assert limit_reached(plan, statuses) == ["https://x.example/a"]
     assert [(q.text, q.gap_ids) for q in plan.queries] == [
         ("shared", (other.id,)),
         ("carried", ()),
     ]
-    assert plan.links == {}
+    assert plan.links == {"https://x.example/b": [other.id]}
     # Work that already ran is assessed before the gap is judged.
     gap.disposition, gap.worked = "", True
     assert classify(plan, runnable)[gap.id] is Status.PENDING

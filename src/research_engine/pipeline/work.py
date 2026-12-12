@@ -192,9 +192,10 @@ class Plan:
     def of(self, criterion_id: str) -> list[Gap]:
         return [g for g in self.gaps.values() if g.criterion_id == criterion_id]
 
-    def drop_work(self, gap_ids: Iterable[str]) -> None:
+    def drop_work(self, gap_ids: Iterable[str]) -> list[str]:
         """Queued searches and links stop serving ``gap_ids``; those left serving no
-        gap leave the plan (queries without gap ids, from earlier plans, stay)."""
+        gap leave the plan (queries without gap ids, from earlier plans, stay).
+        Returns the URLs of links that no longer serve any gap."""
         gone = set(gap_ids)
         kept = []
         for q in self.queries:
@@ -202,9 +203,11 @@ class Plan:
             if serving or not q.gap_ids:
                 kept.append(Query(q.text, q.language, q.criterion_ids, serving))
         self.queries = kept
+        released = [u for u, g in self.links.items() if g and set(g) <= gone]
         self.links = {
             u: left for u, g in self.links.items() if (left := [x for x in g if x not in gone])
         }
+        return released
 
     def divide(self, gap_id_: str, texts: Iterable[str]) -> list[str]:
         """Replace a gap with narrower ones that keep its research history; returns
@@ -376,9 +379,10 @@ def stop_reason(statuses: Mapping[str, Status], all_answered: bool) -> StopReaso
     return next(reason for status, reason in STOP_ORDER if status in values)
 
 
-def limit_reached(plan: Plan, statuses: Mapping[str, Status]) -> None:
+def limit_reached(plan: Plan, statuses: Mapping[str, Status]) -> list[str]:
     """Gaps exhausted by the planning limit get that as their recorded disposition;
-    the queued work of every exhausted gap is dropped."""
+    the queued work of every exhausted gap is dropped. Returns the URLs of selected
+    links left serving no gap, to be released (``follow.release``)."""
     exhausted = [g for g in plan.gaps.values() if statuses.get(g.id) is Status.EXHAUSTED]
     for gap in exhausted:
         if not gap.disposition and gap.exhausted:
@@ -386,7 +390,7 @@ def limit_reached(plan: Plan, statuses: Mapping[str, Status]) -> None:
             gap.reason = f"no progress after {gap.attempts} planned approaches" + (
                 " in all executions" if gap.attempts >= MAX_ATTEMPTS else ""
             )
-    plan.drop_work(g.id for g in exhausted)
+    return plan.drop_work(g.id for g in exhausted)
 
 
 NEXT: Mapping[Status, str] = {
