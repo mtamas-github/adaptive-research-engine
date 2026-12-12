@@ -106,7 +106,8 @@ async def research_plan(
                 "text": g.text,
                 "plan_now": g.id in required,
                 "status": statuses.get(g.id, Status.NEEDS_PLANNING).value,
-                "approaches": attempts(history, brief, stage.run.run_id, g.id),
+                "approaches": attempts(history, brief, stage.run.run_id, g.id, g.derived_from),
+                **({"divided_from_earlier_gap": True} if g.derived_from else {}),
             }
             for g in (plan.gaps[i] for i in shown_ids)
         ],
@@ -132,6 +133,7 @@ async def research_plan(
     request, links = with_links(
         request, unread, min(limit, len(canonical(request)) + limit // LINK_SHARE)
     )
+    divisible = frozenset(r for r, g in labels.items() if not plan.gaps[g].derived_from)
     planned = Planned()
     entry: dict[str, Any] = {"round": round_no, "at": _now(), "gaps": len(required)}
     addressed: set[str] = set()
@@ -150,20 +152,23 @@ async def research_plan(
             }
         try:
             result = await stage.caller.call(
-                "planner", request, ResearchPlan, _validator(stage, view, labels, links)
+                "planner", request, ResearchPlan, _validator(stage, view, labels, links, divisible)
             )
         except ModelOutputInvalid:
             entry["unusable"] = True
             break
         addressed |= await _apply(stage, view, plan, result.value, labels, links, planned, entry)
     for gap_id in required:
-        gap = plan.gaps[gap_id]
+        gap = plan.gaps.get(gap_id)
+        if gap is None:
+            continue  # divided into narrower gaps, planned next
         gap.attempts += 1
         if gap_id not in addressed and not entry.get("unusable"):
             gap.disposition, gap.reason = "planning_limit", "the planner gave it no work"
             entry["limitations"] = entry.get("limitations", 0) + 1
     for gap_id in addressed - set(required):
-        plan.gaps[gap_id].attempts += 1
+        if gap_id in plan.gaps:
+            plan.gaps[gap_id].attempts += 1
     plan.log.append(entry)
     return planned
 
@@ -233,7 +238,7 @@ async def _apply(
     addressed: set[str] = set()
 
     def gaps(refs: list[str]) -> list[str]:
-        return [labels[r] for r in dict.fromkeys(refs) if r in labels]
+        return [labels[r] for r in dict.fromkeys(refs) if r in labels and labels[r] in plan.gaps]
 
     queued = {(q.text.lower(), q.language) for q in plan.queries}
     for item in reply.queries:
@@ -267,9 +272,14 @@ async def _apply(
             ids = gaps(suggestion.gap_refs)
             planned.continuations.append((tasks[suggestion.ref], suggestion.reason.strip(), ids))
             addressed |= set(ids)
+    for division in reply.divisions:
+        gap_id = labels.get(division.gap_ref)
+        if gap_id is not None and plan.divide(gap_id, division.parts):
+            addressed.add(gap_id)
+            entry["divisions"] = entry.get("divisions", 0) + 1
     for disposition in reply.dispositions:
         gap_id = labels.get(disposition.gap_ref)
-        if gap_id is None:
+        if gap_id is None or gap_id not in plan.gaps:
             continue
         plan.gaps[gap_id].disposition = disposition.kind
         plan.gaps[gap_id].reason = disposition.reason.strip()
@@ -279,8 +289,13 @@ async def _apply(
 
 
 def _validator(
-    stage: Stage, view: Stage | None, labels: Mapping[str, str], links: Mapping[str, Offer]
+    stage: Stage,
+    view: Stage | None,
+    labels: Mapping[str, str],
+    links: Mapping[str, Offer],
+    divisible: frozenset[str] = frozenset(),
 ) -> Callable[[ResearchPlan], Validation]:
+    """``divisible``: labels of gaps that may be divided (not already parts)."""
     known = {c.criterion_id for c in view.brief.criteria} if view else set()
     languages = set(stage.brief.required_languages)
     tasks = {str(i["ref"]) for i in stage.investigations}
@@ -310,6 +325,8 @@ def _validator(
             check(s.ref in tasks and refs_ok(s.gap_refs), f"continuation {s.ref}")
         for d in value.dispositions:
             check(d.gap_ref in labels, f"disposition {d.gap_ref}")
+        for v in value.divisions:
+            check(v.gap_ref in divisible, f"division {v.gap_ref}")
         return Validation(accepted=accepted, rejected=tuple(rejected))
 
     return validate

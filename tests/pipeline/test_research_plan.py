@@ -12,6 +12,7 @@ All providers are simulated; nothing here is evidence of live model behaviour.""
 
 from __future__ import annotations
 
+import uuid
 from dataclasses import replace
 from typing import Any
 
@@ -19,6 +20,7 @@ from pipeline_fakes import FakeWeb, ScriptedModel, gap_refs, html, open_gap
 from pipeline_harness import PHASE_3, handlers
 from pydantic import BaseModel
 from sqlalchemy import select
+from test_open_web_policy import open_web
 from test_programme import CHILD_K, brief, model, planner, tasks, web
 from test_proposals import proposal, proposing
 from test_research_intelligence import BRIEF
@@ -26,18 +28,21 @@ from test_research_intelligence import BRIEF
 from research_engine.db.models import ResearchRun
 from research_engine.pipeline.brief import Programme
 from research_engine.pipeline.discovery import Query
-from research_engine.pipeline.knowledge import Assessment
+from research_engine.pipeline.knowledge import Assessment, EvidenceItem
 from research_engine.pipeline.loop import run
 from research_engine.pipeline.outcome import CriterionState, CriterionStatus, StopReason
 from research_engine.pipeline.plan import due
 from research_engine.pipeline.schemas import (
     CriterionAssessment,
+    GapDisposition,
+    GapDivision,
     GapReport,
     PlannedQuery,
     ResearchPlan,
     RoundAssessment,
 )
 from research_engine.pipeline.work import (
+    MAX_ATTEMPTS,
     NOT_RESEARCHED,
     PLAN_ATTEMPTS,
     Context,
@@ -147,9 +152,18 @@ def test_repeated_planning_without_progress_exhausts_a_gap_with_a_recorded_reaso
     assert gap.disposition == "planning_limit" and "no progress" in gap.reason
     rows = outstanding(plan, statuses, BRIEF)
     assert any(row[1] == gap.text and row[2] == "exhausted" for row in rows)
-    # A new execution may try again: the planning limit is not carried over.
+    # A new execution may try once more; the unsuccessful plannings are kept.
     again = Plan.from_wire(plan.wire(), new_execution=True)
-    assert again.gaps[gap.id].disposition == "" and again.gaps[gap.id].attempts == 0
+    kept = again.gaps[gap.id]
+    assert kept.disposition == "" and kept.attempts == PLAN_ATTEMPTS
+    assert classify(again, Context())[gap.id] is Status.NEEDS_PLANNING
+    kept.attempts += 1
+    assert classify(again, Context())[gap.id] is Status.EXHAUSTED
+    # The bound holds in all executions together.
+    kept.attempts = MAX_ATTEMPTS
+    limit_reached(again, classify(again, Context()))
+    final = Plan.from_wire(again.wire(), new_execution=True).gaps[gap.id]
+    assert final.disposition == "planning_limit" and "in all executions" in final.reason
 
 
 def test_without_a_way_to_plan_gaps_are_deferred_not_sufficient():
@@ -451,3 +465,176 @@ def test_childrens_research_is_bounded_oldest_searches_first():
     first, second = rows[0]["research"], rows[1]["research"]
     assert first["searched"][0] == "child 1 search 0 [en]: nothing new"  # newest kept
     assert first["searches_omitted"] > 0 and len(second["searched"]) == 5
+
+
+# --------------------------------------------------------------------------- gap progress
+
+
+def _evidence(n: int, document: uuid.UUID, criterion: str = "c1") -> EvidenceItem:
+    return EvidenceItem(
+        uuid.UUID(int=n), f"claim {n}", "supports", (criterion,), document, "u", "t"
+    )
+
+
+def test_evidence_from_one_gaps_work_never_resets_another_gaps_attempts():
+    """Phase E: a document found for one gap reset every gap of the criterion, so a
+    gap that never progressed was planned again and again."""
+    plan = Plan()
+    observe(
+        plan,
+        BRIEF,
+        assessment(c1="partial"),
+        [ReportedGap("c1", "prices"), ReportedGap("c1", "terms")],
+        [],
+    )
+    prices, terms = (
+        next(g for g in plan.gaps.values() if g.text == t) for t in ("prices", "terms")
+    )
+    prices.attempts = terms.attempts = 2
+    document = uuid.uuid4()
+    prices.documents.append(str(document))
+    item = _evidence(1, document)
+    cited = Assessment(
+        {
+            "c1": CriterionState(
+                "c1", CriterionStatus.PARTIAL, "x", evidence_ids=(item.evidence_id,)
+            )
+        },
+        "sig",
+    )
+    reported = [ReportedGap("c1", "prices", prices.id), ReportedGap("c1", "terms", terms.id)]
+    observe(plan, BRIEF, cited, reported, [item])
+    assert (prices.attempts, prices.evidence, prices.cited) == (0, 1, 1)
+    assert (terms.attempts, terms.evidence, terms.cited) == (2, 0, 0)
+    # Evidence the assessor does not use is not meaningful progress.
+    prices.attempts = 2
+    other = _evidence(2, document)
+    observe(plan, BRIEF, cited, reported, [item, other])
+    assert (prices.attempts, prices.evidence, prices.cited) == (2, 2, 1)
+
+
+def test_queued_work_does_not_keep_an_exhausted_gap_open():
+    plan = seeded()
+    gap = next(iter(plan.gaps.values()))
+    other = next(g for g in plan.gaps.values() if g.id != gap.id)
+    plan.queries = [
+        Query("mine", "en", ("c1",), (gap.id,)),
+        Query("shared", "en", ("c1",), (gap.id, other.id)),
+        Query("carried", "en", ("c1",)),
+    ]
+    plan.links = {"https://x.example/a": [gap.id]}
+    gap.attempts = PLAN_ATTEMPTS
+    runnable = Context(runnable=frozenset({gap.id, other.id}))
+    statuses = classify(plan, runnable)
+    assert statuses[gap.id] is Status.EXHAUSTED and statuses[other.id] is Status.PENDING
+    limit_reached(plan, statuses)
+    assert [(q.text, q.gap_ids) for q in plan.queries] == [
+        ("shared", (other.id,)),
+        ("carried", ()),
+    ]
+    assert plan.links == {}
+    # Work that already ran is assessed before the gap is judged.
+    gap.disposition, gap.worked = "", True
+    assert classify(plan, runnable)[gap.id] is Status.PENDING
+
+
+def test_a_broad_gap_is_divided_once_and_its_parts_keep_its_work_and_history():
+    plan = seeded()
+    gap = next(iter(plan.gaps.values()))
+    plan.queries = [Query("queued", "en", ("c1",), (gap.id,))]
+    plan.children = {"t1": {"kind": "proposal", "gaps": [gap.id]}}
+    parts = plan.divide(gap.id, ["price per placement", "audience size", "price per placement"])
+    assert len(parts) == 2 and gap.id not in plan.gaps
+    assert all(plan.gaps[p].derived_from == [gap.id] for p in parts)
+    assert plan.queries[0].gap_ids == tuple(parts) and plan.children["t1"]["gaps"] == parts
+    assert plan.divide(parts[0], ["a", "b"]) == []  # parts are not divided again
+    assert plan.divide(parts[1], ["only one"]) == []
+    wire = Plan.from_wire(plan.wire(), new_execution=True)
+    assert wire.gaps[parts[0]].derived_from == [gap.id]
+
+
+@INTEGRATION
+async def test_a_divided_gaps_parts_are_planned_and_credited_with_their_own_documents(harness):
+    """A gap too broad to act on is divided by the planner; its parts are planned
+    next, and the document a part's own search retains counts for that part only."""
+    requests: list[dict[str, Any]] = []
+    page = "https://rates.example/card"
+    web = FakeWeb(
+        pages={page: html("Rate card", "Placement costs 40 EUR [c1].")},
+        results_by_term={"placement rate card": [page]},
+    )
+
+    def planner(request: dict[str, Any]) -> BaseModel:
+        requests.append(request)
+        now = [g for g in request["gaps"] if g["plan_now"] and g["criterion_id"] == "c1"]
+        others = [g for g in request["gaps"] if g["plan_now"] and g["criterion_id"] != "c1"]
+        dispose = [
+            GapDisposition(gap_ref=g["ref"], kind="not_publicly_available", reason="fixture")
+            for g in others
+        ]
+        if len(requests) == 1:
+            division = GapDivision(
+                gap_ref=now[0]["ref"],
+                parts=["price per placement", "audience size"],
+                reason="broad",
+            )
+            return ResearchPlan(divisions=[division], dispositions=dispose)
+        price = [g for g in now if g["text"] == "price per placement"]
+        rest = [g for g in now if g not in price]
+        return ResearchPlan(
+            queries=[
+                PlannedQuery(
+                    text="placement rate card",
+                    language="en",
+                    criterion_ids=["c1"],
+                    gap_refs=[g["ref"] for g in price],
+                )
+            ]
+            if price
+            else [],
+            dispositions=dispose
+            + [
+                GapDisposition(gap_ref=g["ref"], kind="no_further_approach", reason="x")
+                for g in rest
+            ],
+        )
+
+    def assessor(request: dict[str, Any]) -> BaseModel:
+        rows = []
+        for criterion in request["criteria"]:
+            cid = criterion["id"]
+            refs = [e["ref"] for e in request.get("evidence", []) if cid in e["criterion_ids"]]
+            gaps = [
+                GapReport(text=g["text"], continues=g["ref"])
+                for g in criterion.get("open_gaps", [])
+            ] or [GapReport(text=f"{cid} missing")]
+            rows.append(
+                CriterionAssessment(
+                    criterion_id=cid,
+                    state="partial",
+                    answer="fixture",
+                    evidence_refs=refs,
+                    gaps=gaps,
+                )
+            )
+        return RoundAssessment(criteria=rows)
+
+    b = replace(harness.brief(max_rounds=2), required_languages=("en",), source_policy=open_web())
+    outcome = await run(
+        b, harness.deps(ScriptedModel(handlers(planner=planner, assessor=assessor)), web)
+    )
+
+    second = requests[1]
+    parts = [g for g in second["gaps"] if g.get("divided_from_earlier_gap")]
+    assert sorted(g["text"] for g in parts) == ["audience size", "price per placement"]
+    assert ("placement rate card", "en") in web.searches
+    async with harness.database.transaction() as session:
+        row = await session.get(ResearchRun, outcome.run_id)
+        assert row is not None
+        saved = Plan.from_wire(row.settings["plan"])
+    price = next(g for g in saved.gaps.values() if g.text == "price per placement")
+    audience = next(g for g in saved.gaps.values() if g.text == "audience size")
+    assert len(price.documents) == 1 and price.dispatched == 1 and price.cited >= 1
+    assert price.attempts == 0  # its own evidence, used by the assessment, is progress
+    assert audience.documents == [] and audience.cited == 0
+    assert "1 gap(s) divided into narrower ones" in outcome.dossier_markdown

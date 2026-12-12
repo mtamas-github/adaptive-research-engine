@@ -41,6 +41,7 @@ class Outcome:
     status: str  # retained | unchanged | denied | failed
     reason: str = ""
     recoverable: bool = False
+    document: str = ""  # retained: the new document version's id
 
 
 @dataclass
@@ -211,4 +212,4 @@ async def _keep(
     summary.documents += 1
     summary.passages += kept.passages
     summary.withheld += kept.withheld
-    return Outcome("retained")
+    return Outcome("retained", document=str(kept.document_id))

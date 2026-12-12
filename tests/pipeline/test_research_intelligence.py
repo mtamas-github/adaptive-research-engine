@@ -476,3 +476,25 @@ def test_none_without_a_reason_counts_as_low():
     )
     assert _search_value(row, CriterionStatus.PARTIAL) == "low"
     assert _search_value(row, CriterionStatus.ANSWERED) == "none"
+
+
+def test_a_divided_gaps_parts_see_its_approaches_and_criteria_see_the_rest():
+    from research_engine.pipeline.approaches import criterion_history
+
+    parent, part = "G-aaaa1111", "G-bbbb2222"
+    value = history(
+        [
+            searched(1, "media kit rates", "c1", gaps=(parent,)),
+            searched(2, "old directory listing", "c1"),
+            searched(3, "audience survey", "c2"),
+        ]
+    )
+    [row] = attempts(value, BRIEF, RUN, part, [parent])
+    assert row["searches"] == ["media kit rates"]
+    listed = criterion_history(value, BRIEF, RUN, ["c1"], [part])
+    assert [line.split(" [")[0] for line in listed["c1"]] == [
+        "old directory listing",
+        "media kit rates",
+    ]
+    # A search a shown gap's approaches already list is not repeated under its criterion.
+    assert criterion_history(value, BRIEF, RUN, ["c1"], [parent]) == {"c1": [listed["c1"][0]]}

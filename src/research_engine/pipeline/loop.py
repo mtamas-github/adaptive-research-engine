@@ -61,10 +61,11 @@ from research_engine.pipeline.outcome import (
 from research_engine.pipeline.plan import due, research_plan
 from research_engine.pipeline.policy import policy_digest
 from research_engine.pipeline.repository import Repository
-from research_engine.pipeline.retain import retain
+from research_engine.pipeline.retain import RetainSummary, retain
 from research_engine.pipeline.stage import Stage
 from research_engine.pipeline.verify import verify
 from research_engine.pipeline.work import (
+    DOCUMENTS_KEPT,
     Context,
     Plan,
     Status,
@@ -341,15 +342,15 @@ async def _discover(stage: Stage, work: Stage, plan: Plan, previous: Assessment 
         _mark(plan, plan.links.get(candidate.url, ()))
     if todo or first:
         await stage.repo.save_plan(stage.run, plan.wire())
-    followed = await _follow(work, first)
+    followed = await _follow(work, plan, first)
     if todo:
         chosen = await search(work, todo, slots - len(first))
-        await retain(work, chosen)
+        _credit(plan, chosen, await retain(work, chosen))
         spare = slots - len(first) - len(chosen)
         more = links[len(first) : len(first) + max(spare, 0)]
         for candidate in more:
             _mark(plan, plan.links.get(candidate.url, ()))
-        followed += await _follow(work, more)
+        followed += await _follow(work, plan, more)
         sent = {query_identity(work.brief, q) for q in todo}
         plan.queries = [q for q in plan.queries if query_identity(work.brief, q) not in sent]
     if followed or todo:
@@ -359,9 +360,23 @@ async def _discover(stage: Stage, work: Stage, plan: Plan, previous: Assessment 
 
 
 def _mark(plan: Plan, gap_ids: Any) -> None:
+    """Work for these gaps is dispatched (a search or a link each)."""
     for gap_id in gap_ids:
         if gap_id in plan.gaps:
             plan.gaps[gap_id].worked = True
+            plan.gaps[gap_id].dispatched += 1
+
+
+def _credit(plan: Plan, candidates: list[Candidate], summary: RetainSummary) -> None:
+    """Documents newly retained by a gap's own search or link count for that gap."""
+    for candidate in candidates:
+        outcome = summary.outcomes.get(candidate.url)
+        if outcome is None or not outcome.document:
+            continue
+        for gap_id in candidate.query.gap_ids or plan.links.get(candidate.url, ()):
+            if gap_id in plan.gaps:
+                kept = plan.gaps[gap_id].documents
+                kept[:] = [*kept, outcome.document][-DOCUMENTS_KEPT:]
 
 
 async def _statuses(
@@ -477,12 +492,13 @@ async def _reassess(stage: Stage, knowledge: Knowledge, round_no: int) -> bool:
     return True
 
 
-async def _follow(stage: Stage, candidates: list[Candidate]) -> int:
+async def _follow(stage: Stage, plan: Plan, candidates: list[Candidate]) -> int:
     """Fetch selected links through the ordinary retention path; record each outcome."""
     if not candidates:
         return 0
     summary = await retain(stage, candidates)
     await settle(stage, candidates, summary)
+    _credit(plan, candidates, summary)
     return len(candidates)
 
 
@@ -608,7 +624,18 @@ def _planning_lines(plan: Plan, run_id: uuid.UUID) -> tuple[str, ...]:
             line += f"; {entry['limitations']} gap(s) left without work (planning limitation)"
         if entry.get("unusable"):
             line += "; the planner's reply was unusable"
+        if entry.get("divisions"):
+            line += f"; {entry['divisions']} gap(s) divided into narrower ones"
         lines.append(line)
+    for gap in plan.gaps.values():
+        if gap.attempts or gap.dispatched:
+            lines.append(
+                f"Gap {gap.id} ({gap.criterion_id}): planned {gap.attempts} time(s) without "
+                f"progress (limit {gap.limit}); {gap.dispatched} search(es) or link(s) sent; "
+                f"{len(gap.documents)} document(s) retained by its own work; {gap.evidence} "
+                f"verified evidence from them, {gap.cited} used by the assessment"
+            )
+    lines += [f"Resolved gap {r['id']} ({r['criterion_id']}): {r['text']}" for r in plan.resolved]
     return tuple(lines)
 
 

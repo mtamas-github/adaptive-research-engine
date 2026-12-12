@@ -67,6 +67,15 @@ class GapDisposition(StrictModel):
     reason: str = Field(min_length=1, max_length=400)
 
 
+class GapDivision(StrictModel):
+    """A gap too broad to act on, divided into narrower gaps that each name one
+    thing to find; they keep its research history."""
+
+    gap_ref: str = Field(min_length=2, max_length=8)
+    parts: list[str] = Field(min_length=2, max_length=4)
+    reason: str = Field(min_length=1, max_length=400)
+
+
 class ResearchPlan(StrictModel):
     """The planner's answer for the gaps it was given: work or a disposition each."""
 
@@ -75,6 +84,7 @@ class ResearchPlan(StrictModel):
     investigations: list[ProposedInvestigation] = Field(default_factory=list, max_length=4)
     continuations: list[ContinuationSuggestion] = Field(default_factory=list, max_length=4)
     dispositions: list[GapDisposition] = Field(default_factory=list, max_length=40)
+    divisions: list[GapDivision] = Field(default_factory=list, max_length=10)
 
 
 class GapReport(StrictModel):
