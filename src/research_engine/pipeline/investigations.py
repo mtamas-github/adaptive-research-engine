@@ -428,28 +428,31 @@ async def release(session: AsyncSession, run: ResearchRun, stop: str) -> None:
 
 
 async def cancel(session: AsyncSession, run: ResearchRun) -> None:
-    """Cancelling a waiting programme also cancels its open child run, charging that
-    run's interrupted dispatches at their bounds; both investigations are released."""
-    from research_engine.pipeline.ledger import Totals
-    from research_engine.pipeline.repository import RunState, charge_interrupted
-
+    """Cancel an unfinished run. Its unsettled dispatches are charged at their bounds
+    and its investigation is released. A waiting programme's open child run is
+    cancelled the same way; a child never opened only has its task released. A driver
+    still working stops at its next dispatch or save (``RunCancelled``)."""
     current = run.settings.get("current_child") or {}
     if current.get("run_id"):
         child = await session.get(ResearchRun, uuid.UUID(current["run_id"]), with_for_update=True)
         if child is not None and child.status not in FINISHED_RUN:
-            await charge_interrupted(
-                session,
-                RunState(
-                    child.id, child.project_id, child.wave, child.active_seconds or 0.0, Totals()
-                ),
-            )
-            child.status, child.stop_reason = "cancelled", "human_cancelled"
-            child.ended_at, child.active_started_at = datetime.now(UTC), None
-            await release(session, child, "cancelled")
+            await _cancel_run(session, child)
         else:
             task = await session.get(ResearchTask, uuid.UUID(current["task"]), with_for_update=True)
             if task is not None and task.status == "running":
                 transition(task, "pending")
+    await _cancel_run(session, run)
+
+
+async def _cancel_run(session: AsyncSession, run: ResearchRun) -> None:
+    from research_engine.pipeline.ledger import Totals
+    from research_engine.pipeline.repository import RunState, charge_interrupted
+
+    await charge_interrupted(
+        session, RunState(run.id, run.project_id, run.wave, run.active_seconds or 0.0, Totals())
+    )
+    run.status, run.stop_reason = "cancelled", "human_cancelled"
+    run.ended_at, run.active_started_at = datetime.now(UTC), None
     await release(session, run, "cancelled")
 
 

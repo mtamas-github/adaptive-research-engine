@@ -18,6 +18,11 @@ class ConfigError(EngineError):
     failed to fit within the profile's context size. Raised before any dispatch."""
 
 
+class RunCancelled(EngineError):
+    """The run was cancelled (or superseded) while its driver was still working.
+    The driver stops at its next dispatch or save; nothing is recorded as its outcome."""
+
+
 class ResourceLimit(EngineError):
     """Admission refused. Research stops; the report is still written from the reserve."""
 

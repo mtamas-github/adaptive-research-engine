@@ -10,7 +10,6 @@ import shutil
 import sys
 import uuid
 from collections.abc import Coroutine
-from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -316,8 +315,6 @@ def run_cancel(run_id: str) -> None:
                 }:
                     raise ValueError("Run is not active")
                 await cancel_execution(session, run)
-                run.status, run.stop_reason = "cancelled", "human_cancelled"
-                run.ended_at = datetime.now(UTC)
                 session.add(
                     AuditEvent(
                         project_id=run.project_id,
@@ -326,7 +323,10 @@ def run_cancel(run_id: str) -> None:
                         event="run_cancelled",
                     )
                 )
-                console.print("Run cancelled; an in-flight call finishes before the driver stops")
+                console.print(
+                    "Run cancelled. Unsettled calls are charged at their bounds; a driver "
+                    "still running stops before its next call."
+                )
         finally:
             await database.close()
 

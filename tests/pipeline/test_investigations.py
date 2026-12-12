@@ -9,13 +9,14 @@ import uuid
 from dataclasses import replace
 from decimal import Decimal
 from pathlib import Path
+from typing import Any
 
 import pytest
 from pipeline_fakes import ScriptedModel
 from pipeline_harness import PHASE_3, handlers, two_page_web
 from sqlalchemy import select
 
-from research_engine.db.models import ResearchRun, ResearchTask
+from research_engine.db.models import AgentExecution, ResearchRun, ResearchTask, UsageRecord
 from research_engine.pipeline.brief import (
     Adoption,
     Brief,
@@ -29,7 +30,7 @@ from research_engine.pipeline.brief import (
     SourcePolicy,
 )
 from research_engine.pipeline.corpus import criterion_key
-from research_engine.pipeline.errors import ConfigError
+from research_engine.pipeline.errors import ConfigError, RunCancelled
 from research_engine.pipeline.investigations import (
     derive_coverage,
     investigation_key,
@@ -297,3 +298,72 @@ async def test_report_summary_and_dossier_are_separate(harness, tmp_path: Path):
     assert (folder / f"{outcome.run_id}.md").read_text() == report
     assert (folder / f"{outcome.run_id}.summary.md").exists()
     assert (folder / f"{outcome.run_id}.dossier.md").exists()
+
+
+# --------------------------------------------------------------------------- cancellation
+
+
+class CancelDuring(ScriptedModel):
+    """Cancels the run through the CLI while the named call is in flight."""
+
+    def __init__(
+        self, database_url: str, project: uuid.UUID, role: str, *args: Any, **kwargs: Any
+    ) -> None:
+        super().__init__(*args, **kwargs)
+        self.database_url, self.project, self.cancel_role = database_url, project, role
+        self.cancelled: uuid.UUID | None = None
+
+    async def complete(self, role, request, schema, *, instructions=""):  # type: ignore[no-untyped-def]
+        if role == self.cancel_role and self.cancelled is None:
+            self.cancelled = await _cancel_running_run(self.database_url, self.project)
+        return await super().complete(role, request, schema, instructions=instructions)
+
+
+async def _cancel_running_run(url: str, project: uuid.UUID) -> uuid.UUID:
+    import asyncio
+
+    from sqlalchemy.ext.asyncio import create_async_engine
+    from typer.testing import CliRunner
+
+    from research_engine.cli import app
+
+    engine = create_async_engine(url)
+    async with engine.connect() as connection:
+        run_id = await connection.scalar(
+            select(ResearchRun.id).where(
+                ResearchRun.project_id == project, ResearchRun.status == "running"
+            )
+        )
+    await engine.dispose()
+    result = await asyncio.to_thread(
+        CliRunner().invoke, app, ["run", "cancel", str(run_id)], env={"ARE_DATABASE_URL": url}
+    )
+    assert result.exit_code == 0, result.stdout
+    return run_id
+
+
+@INTEGRATION
+async def test_cancel_stops_a_live_driver_and_charges_its_call_once(harness):
+    url = harness.database.engine.url.render_as_string(hide_password=False)
+    scripted = CancelDuring(url, harness.project.id, "planner", handlers())
+    with pytest.raises(RunCancelled):
+        await run(harness.brief(), harness.deps(scripted, two_page_web()))
+    run_id = scripted.cancelled
+    async with harness.database.transaction() as session:
+        row = await session.get(ResearchRun, run_id)
+        dispatches = (
+            await session.scalars(select(AgentExecution).where(AgentExecution.run_id == run_id))
+        ).all()
+        usage = (
+            await session.scalars(select(UsageRecord).where(UsageRecord.run_id == run_id))
+        ).all()
+    # The run stays cancelled: the driver neither finished it nor wrote an outcome.
+    assert row is not None and (row.status, row.stop_reason) == ("cancelled", "human_cancelled")
+    assert "outcome" not in row.settings and "research" not in row.settings
+    # Nothing was sent after the cancellation: only the planner call in flight.
+    assert [d.agent for d in dispatches] == ["planner"]
+    assert dispatches[0].status == "interrupted" and dispatches[0].output["late_receipt"]
+    # That call is charged exactly once, at its admission bound; its late receipt is not.
+    assert len(usage) == 1 and usage[0].cost_kind == "estimated"
+    assert usage[0].details["interrupted"] is True
+    assert usage[0].cost == Decimal(dispatches[0].output["bound_usd"])

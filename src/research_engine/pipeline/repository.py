@@ -33,7 +33,7 @@ from research_engine.db.models import (
 )
 from research_engine.db.session import Database
 from research_engine.pipeline.brief import Brief
-from research_engine.pipeline.errors import ConfigError
+from research_engine.pipeline.errors import ConfigError, RunCancelled
 from research_engine.pipeline.ledger import Bound, Kind, Totals
 
 UNFINISHED = ("created", "running", "paused", "review")
@@ -407,13 +407,24 @@ class Repository:
         row = await session.get(ResearchRun, run.run_id, with_for_update=True)
         if row is None or row.project_id != run.project_id:
             raise ConfigError(f"Run {run.run_id} not found in project {run.project_id}")
+        if row.status == "cancelled":
+            raise RunCancelled(f"Run {run.run_id} was cancelled ({row.stop_reason})")
         return row
 
     # ------------------------------------------------------------------ dispatches
 
     async def begin(self, run: RunState, dispatch: Dispatch) -> None:
-        """Persist the dispatch before it leaves the process."""
+        """Persist the dispatch before it leaves the process. A cancelled run sends
+        nothing more: the share lock orders this against ``cancel``, which therefore
+        either sees this dispatch (and charges it) or is seen here."""
         async with self.db.transaction() as session:
+            status = await session.scalar(
+                select(ResearchRun.status)
+                .where(ResearchRun.id == run.run_id, ResearchRun.project_id == run.project_id)
+                .with_for_update(read=True)
+            )
+            if status == "cancelled":
+                raise RunCancelled(f"Run {run.run_id} was cancelled")
             session.add(
                 AgentExecution(
                     project_id=run.project_id,
@@ -433,8 +444,12 @@ class Repository:
             )
 
     async def settle(self, run: RunState, dispatch: Dispatch, receipt: Receipt) -> None:
-        """Record the receipt, its settlement and the run's active time together."""
+        """Record the receipt, its settlement and the run's active time together.
+        A dispatch already charged at its bound (the run was cancelled or superseded
+        meanwhile) keeps that charge: the late receipt is kept, never charged again."""
         async with self.db.transaction() as session:
+            # Run row first, then the dispatch: the same lock order as ``cancel``.
+            await session.get(ResearchRun, run.run_id, with_for_update=True)
             row = (
                 await session.scalars(
                     select(AgentExecution).where(
@@ -444,6 +459,9 @@ class Repository:
                     )
                 )
             ).one()
+            if row.status == "interrupted":
+                row.output = {**(row.output or {}), "late_receipt": receipt.status}
+                return
             row.status, row.error = receipt.status, receipt.error
             row.output = {**(row.output or {}), "text": receipt.text, "usable": receipt.usable}
             if receipt.rejected:
