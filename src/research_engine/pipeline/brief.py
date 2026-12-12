@@ -143,6 +143,60 @@ class ParentRef:
 
 
 @dataclass(frozen=True)
+class ChildCriterion:
+    criterion_id: str
+    text: str
+    # Ids of the programme criteria this criterion's findings inform (knowledge only).
+    contributes_to: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class ChildSpec:
+    """A bounded child investigation of a programme. It owns its own question and
+    criteria; ``takes_over`` names programme criteria the programme stops researching
+    while the child is open. ``max_usd`` authorises its first execution."""
+
+    key: str
+    question: str
+    criteria: tuple[ChildCriterion, ...]
+    takes_over: tuple[str, ...] = ()
+    max_usd: Decimal | None = None
+    max_rounds: int | None = None
+
+
+@dataclass(frozen=True)
+class Adoption:
+    """A finished historical run recorded as an earlier execution of the programme
+    (``role="programme"``) or as a child investigation (``role="child"``). Only its
+    identity is recorded; the run and its records are never rewritten."""
+
+    run_id: uuid.UUID
+    fingerprint: str
+    role: str
+    question: str
+    criteria: tuple[Criterion, ...]
+    jurisdiction: str | None
+    languages: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class Programme:
+    children: tuple[ChildSpec, ...] = ()
+    adopt: tuple[Adoption, ...] = ()
+    decomposition: str = "off"  # off | propose
+    max_proposals: int = 0
+
+    def __post_init__(self) -> None:
+        if self.decomposition not in {"off", "propose"}:
+            raise ConfigError("decomposition must be 'off' or 'propose'")
+        if self.max_proposals < 0 or (self.max_proposals and self.decomposition == "off"):
+            raise ConfigError("max_proposals needs decomposition: propose")
+        keys = [c.key for c in self.children]
+        if len(set(keys)) != len(keys):
+            raise ConfigError("Child keys must be unique")
+
+
+@dataclass(frozen=True)
 class Brief:
     project_id: uuid.UUID
     question: str
@@ -155,6 +209,8 @@ class Brief:
     known_urls: tuple[str, ...] = field(default_factory=tuple)
     # Follow-up investigations: the parent run and the brief fingerprint it ran with.
     parent: ParentRef | None = None
+    # Research programmes: child investigations, adopted history and decomposition.
+    programme: Programme | None = None
 
     @property
     def parent_keys(self) -> frozenset[str]:
@@ -166,6 +222,29 @@ class Brief:
         ids = [c.criterion_id for c in self.criteria]
         if len(set(ids)) != len(ids):
             raise ConfigError("Criterion IDs must be unique")
+        if self.programme is not None:
+            self._check_programme(self.programme, set(ids))
+
+    def _check_programme(self, programme: Programme, ids: set[str]) -> None:
+        if self.parent is not None:
+            raise ConfigError("A programme cannot itself be a follow-up (one child level)")
+        if programme.children and self.mode is not Mode.FULL:
+            raise ConfigError("Programme children run only from a full-mode execution")
+        held: dict[str, str] = {}
+        for child in programme.children:
+            if not child.criteria:
+                raise ConfigError(f"Child {child.key} needs at least one criterion")
+            named = {p for c in child.criteria for p in c.contributes_to} | set(child.takes_over)
+            if named - ids:
+                raise ConfigError(f"Child {child.key} names unknown criteria {sorted(named - ids)}")
+            for criterion in child.takes_over:
+                if criterion in held:
+                    raise ConfigError(
+                        f"Criterion {criterion} is taken over by {held[criterion]} and {child.key}"
+                    )
+                held[criterion] = child.key
+            if child.max_usd is not None and child.max_usd <= 0:
+                raise ConfigError(f"Child {child.key} max_usd must be positive")
 
     def fingerprint(self) -> str:
         """Stable identity of everything a resume must not change, including the mode."""
@@ -175,6 +254,8 @@ class Brief:
         # before them keep their fingerprint (and their runs stay resumable).
         if value["parent"] is None:
             del value["parent"]
+        if value["programme"] is None:
+            del value["programme"]
         for criterion in value["criteria"]:
             if not criterion["parents"]:
                 del criterion["parents"]

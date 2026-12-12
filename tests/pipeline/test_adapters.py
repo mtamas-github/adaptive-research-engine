@@ -16,7 +16,7 @@ from research_engine.pipeline.adapters import OpenAIModel, SafeFetch, TavilySear
 from research_engine.pipeline.brief import Mode, SourcePolicy
 from research_engine.pipeline.brief_file import load_brief
 from research_engine.pipeline.errors import ConfigError, ProviderError
-from research_engine.pipeline.schemas import QueryPlan
+from research_engine.pipeline.schemas import ResearchPlan
 
 ROLES_AGENTS = ("researcher", "extractor", "verifier", "analyst", "synthesis")
 PLAN = {"queries": [{"text": "hitel", "language": "hu", "criterion_ids": ["c1"]}]}
@@ -54,10 +54,10 @@ async def test_model_sends_instructions_and_strict_schema(monkeypatch):
         return httpx.Response(200, json=completion(json.dumps(PLAN), usage))
 
     reply = await model(handler, monkeypatch).complete(
-        "planner", {"criteria": []}, QueryPlan, instructions="Plan searches."
+        "planner", {"criteria": []}, ResearchPlan, instructions="Plan searches."
     )
 
-    assert QueryPlan.model_validate_json(reply.text).queries[0].text == "hitel"
+    assert ResearchPlan.model_validate_json(reply.text).queries[0].text == "hitel"
     assert (reply.input_tokens, reply.output_tokens) == (11, 7)
     body = seen[0]
     assert body["messages"][0] == {"role": "system", "content": "Plan searches."}
@@ -69,7 +69,7 @@ async def test_model_errors_become_provider_errors(monkeypatch):
     for status, retryable in ((429, True), (503, True), (400, False)):
         failing = model(lambda r, s=status: httpx.Response(s, json={"error": {}}), monkeypatch)
         with pytest.raises(ProviderError) as error:
-            await failing.complete("planner", {}, QueryPlan, instructions="x")
+            await failing.complete("planner", {}, ResearchPlan, instructions="x")
         assert (error.value.status, error.value.retryable) == (status, retryable)
 
 
@@ -77,7 +77,7 @@ async def test_missing_usage_is_reported_as_unknown(monkeypatch):
     replying = model(
         lambda r: httpx.Response(200, json=completion(json.dumps(PLAN), None)), monkeypatch
     )
-    reply = await replying.complete("planner", {}, QueryPlan, instructions="x")
+    reply = await replying.complete("planner", {}, ResearchPlan, instructions="x")
     assert not reply.usage_known
 
 

@@ -6,7 +6,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
-from typing import Any, Literal, cast
+from typing import Any, Literal
 
 import yaml
 from pydantic import Field, SecretStr, model_validator
@@ -20,21 +20,15 @@ from research_engine.documentation_config import DocumentationConfig
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_prefix="ARE_", env_file=".env", extra="ignore")
     database_url: str = "postgresql+asyncpg://research:research@127.0.0.1:55432/research"
-    checkpoint_url: str = "postgresql://research:research@127.0.0.1:55432/research?options=-csearch_path%3Dcheckpoints"
     config_dir: Path = Path("config")
     execution_profile: str | None = None
     storage_dir: Path = Path("data/documents")
     artifact_dir: Path = Path("artifacts")
-    prompt_dir: Path | None = None
-    langsmith_tracing: bool = False
-    allow_sensitive_tracing: bool = False
 
     @model_validator(mode="after")
     def validate_database(self) -> Settings:
         if not self.database_url.startswith("postgresql+asyncpg://"):
             raise ValueError("database_url must use PostgreSQL asyncpg")
-        if self.langsmith_tracing and not self.allow_sensitive_tracing:
-            raise ValueError("Tracing requires explicit allow_sensitive_tracing consent")
         return self
 
 
@@ -251,21 +245,3 @@ def load_configuration(directory: Path, execution_profile: str | None = None) ->
         data = merge_configuration(data, overlay)
         data["execution_profile"] = selected
     return Configuration.model_validate(data)
-
-
-def config_snapshot(config: Configuration) -> dict[str, Any]:
-    return cast(
-        dict[str, Any], json.loads(config.model_dump_json())
-    )  # contains names of secret env vars, never values
-
-
-def configuration_review_hash(config: Configuration) -> str:
-    """Canonical review identity, stable after PostgreSQL JSONB key ordering."""
-    return hashlib.sha256(
-        json.dumps(
-            config.model_dump(mode="json"),
-            sort_keys=True,
-            separators=(",", ":"),
-            ensure_ascii=False,
-        ).encode()
-    ).hexdigest()

@@ -25,6 +25,7 @@ import uuid
 from dataclasses import dataclass
 from decimal import Decimal
 from pathlib import Path
+from typing import Literal
 
 import yaml
 from pydantic import Field, TypeAdapter, ValidationError
@@ -33,7 +34,18 @@ from research_engine.acquisition_config import SourcePermission
 from research_engine.config import Configuration, ModelProfile
 from research_engine.config_base import StrictModel
 from research_engine.pipeline.boundary import Role
-from research_engine.pipeline.brief import Brief, Criterion, Limits, Mode, ParentRef, SourcePolicy
+from research_engine.pipeline.brief import (
+    Adoption,
+    Brief,
+    ChildCriterion,
+    ChildSpec,
+    Criterion,
+    Limits,
+    Mode,
+    ParentRef,
+    Programme,
+    SourcePolicy,
+)
 from research_engine.pipeline.corpus import criterion_key
 from research_engine.pipeline.errors import ConfigError
 from research_engine.pipeline.policy import policy_from_config
@@ -61,6 +73,36 @@ class ParentEntry(StrictModel):
 
     run_id: uuid.UUID
     brief_file: str = Field(min_length=1)
+
+
+class ChildCriterionEntry(StrictModel):
+    id: str = Field(min_length=1, max_length=40)
+    text: str = Field(min_length=1, max_length=4000)
+    contributes_to: list[str] = Field(default_factory=list, max_length=20)
+
+
+class ChildEntry(StrictModel):
+    key: str = Field(min_length=1, max_length=40)
+    question: str = Field(min_length=1, max_length=4000)
+    criteria: list[ChildCriterionEntry] = Field(min_length=1, max_length=4)
+    takes_over: list[str] = Field(default_factory=list, max_length=20)
+    max_usd: Decimal | None = None
+    max_rounds: int | None = Field(default=None, ge=1)
+
+
+class AdoptEntry(StrictModel):
+    """A finished historical run, recorded (never rewritten) as part of the programme."""
+
+    run_id: uuid.UUID
+    brief_file: str = Field(min_length=1)
+    role: Literal["programme", "child"] = Field(alias="as")
+
+
+class ProgrammeEntry(StrictModel):
+    children: list[ChildEntry] = Field(default_factory=list, max_length=12)
+    adopt: list[AdoptEntry] = Field(default_factory=list, max_length=12)
+    decomposition: Literal["off", "propose"] = "off"
+    max_proposals: int = Field(default=0, ge=0, le=4)
 
 
 class SourcesEntry(StrictModel):
@@ -99,6 +141,7 @@ class BriefFile(StrictModel):
     limits: LimitsEntry
     models: dict[str, str] = Field(default_factory=dict)
     parent: ParentEntry | None = None
+    programme: ProgrammeEntry | None = None
 
 
 @dataclass(frozen=True)
@@ -165,6 +208,7 @@ def load_brief(path: Path, config: Configuration) -> LoadedBrief:
         limits=Limits(**entry.limits.model_dump()),
         mode=entry.mode,
         known_urls=tuple(entry.known_urls),
+        programme=_programme(entry, path, config),
     )
     unknown = set(entry.models) - set(DEFAULT_MODELS)
     if unknown:
@@ -176,6 +220,46 @@ def load_brief(path: Path, config: Configuration) -> LoadedBrief:
             raise ConfigError(f"No configured model profile for the {role} role")
         names[role] = name
     return LoadedBrief(brief, {role: config.models[n] for role, n in names.items()}, names)
+
+
+def _programme(entry: BriefFile, path: Path, config: Configuration) -> Programme | None:
+    if entry.programme is None:
+        return None
+    adopted = []
+    for item in entry.programme.adopt:
+        file = Path(item.brief_file).expanduser()
+        old = load_brief(file if file.is_absolute() else path.parent / file, config).brief
+        if old.project_id != entry.project_id:
+            raise ConfigError("An adopted run must be in the programme's project")
+        adopted.append(
+            Adoption(
+                run_id=item.run_id,
+                fingerprint=old.fingerprint(),
+                role=item.role,
+                question=old.question,
+                criteria=old.criteria,
+                jurisdiction=old.jurisdiction,
+                languages=old.required_languages,
+            )
+        )
+    return Programme(
+        children=tuple(
+            ChildSpec(
+                key=c.key,
+                question=c.question,
+                criteria=tuple(
+                    ChildCriterion(k.id, k.text, tuple(k.contributes_to)) for k in c.criteria
+                ),
+                takes_over=tuple(c.takes_over),
+                max_usd=c.max_usd,
+                max_rounds=c.max_rounds,
+            )
+            for c in entry.programme.children
+        ),
+        adopt=tuple(adopted),
+        decomposition=entry.programme.decomposition,
+        max_proposals=entry.programme.max_proposals,
+    )
 
 
 def _permissions(path: Path) -> list[SourcePermission]:

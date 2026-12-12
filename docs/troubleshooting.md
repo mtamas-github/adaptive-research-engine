@@ -2,8 +2,8 @@
 
 - **Docker daemon permission denied/unavailable:** start Docker Desktop or your engine and allow local socket access. `docker info` and `docker compose version` should succeed. No database command installs Docker automatically.
 - **Package resolution/download fails:** check access to PyPI and Python package download hosts. Use `uv sync --locked`; do not loosen the lockfile to bypass a transient network error. GPT Researcher's dependency set includes large document/NLP wheels.
-- **Database unavailable:** run `docker compose up -d --wait`, inspect `docker compose logs postgres`, and confirm port 55432 is free. Use matching application and checkpoint database/credentials.
-- **Missing research/checkpoint tables:** run `research-engine db init`. Compose initialization scripts run only for a fresh volume; Alembic and checkpointer initialization are also needed for existing databases.
+- **Database unavailable:** run `docker compose up -d --wait`, inspect `docker compose logs postgres`, and confirm port 55432 is free. Check that `ARE_DATABASE_URL` names the intended database and credentials.
+- **Missing research tables:** run `research-engine db init`. Compose initialization scripts run only for a fresh volume; existing databases need the Alembic migrations too.
 - **Migration drift:** run `uv run alembic check`. The migration connection uses public as its introspection search path, because a PostgreSQL username matching `research` otherwise makes research the implicit default schema. Explicit research-schema model references are retained.
 - **No model assignments:** fill independent models/agents YAML after explicitly choosing models. Synthetic mode remains usable without profiles or keys.
 - **Secret missing even though listed in a file:** the CLI loads local `.env`; library callers should export credentials themselves. YAML `api_key_env` is the name of the environment variable, not the key value.

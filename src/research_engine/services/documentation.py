@@ -20,7 +20,6 @@ from research_engine.db.models import (
     ProjectDocument,
     ResearchProject,
     ResearchRun,
-    ResearchTask,
 )
 from research_engine.db.session import Database
 from research_engine.documentation_config import DocumentationConfig, DocumentType
@@ -79,55 +78,6 @@ async def enqueue_documentation(
         )
         .on_conflict_do_nothing(index_elements=["project_id", "event_key"])
     )
-
-
-async def enqueue_wave_documentation(
-    session: AsyncSession,
-    project_id: uuid.UUID,
-    run_id: uuid.UUID,
-    wave: int,
-    task_ids: list[uuid.UUID],
-    defaults: DocumentationConfig,
-) -> None:
-    project = await session.get(ResearchProject, project_id)
-    assert project
-    policy = resolve_policy(defaults, project.settings)
-    await enqueue_documentation(
-        session,
-        project_id,
-        f"run:{run_id}:wave:{wave}",
-        "wave_completed",
-        run_id=run_id,
-        payload={"wave": wave, "task_ids": [str(t) for t in task_ids]},
-    )
-    tasks = list(
-        await session.scalars(
-            select(ResearchTask).where(
-                ResearchTask.project_id == project_id,
-                ResearchTask.id.in_(task_ids),
-                ResearchTask.status == "completed",
-            )
-        )
-    )
-    decisions = [key for task in tasks for key in task.provenance.get("decision_proposal_ids", [])]
-    if decisions and "decision_proposed" in policy.strategic_milestones:
-        await enqueue_documentation(
-            session,
-            project_id,
-            f"run:{run_id}:wave:{wave}:decisions",
-            "decision_milestone",
-            run_id=run_id,
-            payload={"milestone": "decision_proposed", "decision_ids": decisions, "wave": wave},
-        )
-    if policy.strategic_wave_interval and wave % policy.strategic_wave_interval == 0:
-        await enqueue_documentation(
-            session,
-            project_id,
-            f"run:{run_id}:wave:{wave}:checkpoint",
-            "research_milestone",
-            run_id=run_id,
-            payload={"milestone": "wave_checkpoint", "wave": wave},
-        )
 
 
 def document_targets(

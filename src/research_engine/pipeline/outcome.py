@@ -17,15 +17,26 @@ from research_engine.pipeline.brief import Mode
 
 
 class StopReason(StrEnum):
+    """Why research ended (derived in code: ``pipeline.work.stop_reason``). Only
+    answered criteria make a run answered or sufficient; the other reasons name
+    what the remaining gaps wait for."""
+
     ANSWERED = "answered"
-    # Every criterion answered to the brief's depth or with no further search value.
+    # Every criterion answered to the brief's depth (some required language unsearched).
     SUFFICIENT = "sufficient"
-    NO_USEFUL_ACTION = "no_useful_action"
+    AWAITING_APPROVAL = "awaiting_approval"  # a person decides on child investigations
+    AWAITING_INPUT = "awaiting_input"  # a gap needs information only a person can give
+    DEFERRED = "deferred"  # remaining work needs actions this execution cannot take
+    BLOCKED = "blocked"  # access to the sources the gaps need is refused
+    EXHAUSTED = "exhausted"  # no further approach, or the planning limit
     MAX_ROUNDS = "max_rounds"
     RESOURCE_LIMIT = "resource_limit"
     PROVIDER_UNAVAILABLE = "provider_unavailable"
     INTEGRITY_FAILURE = "integrity_failure"
     REPORT_ONLY = "report_only"
+    # Historical only: runs before research plans stopped with these.
+    NO_USEFUL_ACTION = "no_useful_action"
+    CHILDREN_PROPOSED = "children_proposed"
 
 
 class ReportKind(StrEnum):
@@ -97,6 +108,13 @@ class RunOutcome:
     review_reason: str | None = None
     # The split of ``dispatches`` (model calls + searches).
     model_dispatches: int | None = None
+    # Research coverage derived from the assessments (``investigations.derive_coverage``).
+    coverage: str = "not_assessed"
+    # Set when a person must act before another execution (e.g. "proposal").
+    blocked_reason: str | None = None
+    # The executive summary alone, and the technical execution dossier.
+    summary_markdown: str = ""
+    dossier_markdown: str = ""
 
     def summary(self) -> str:
         """One block for the CLI: what stopped, why, what was found, what is left, cost."""

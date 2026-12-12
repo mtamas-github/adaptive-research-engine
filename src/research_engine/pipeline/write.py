@@ -69,6 +69,18 @@ class Facts:
     review_reason: str | None = None
     retained_documents: int = 0
     pending_link_fetches: int = 0
+    # Derived research coverage (``investigations.derive_coverage``).
+    coverage: str = ""
+    # Programme criteria researched by a child: (criterion text, child question, child state).
+    delegated: tuple[tuple[str, str, str], ...] = ()
+    # Dossier only: child executions of a programme, one line each.
+    children: tuple[str, ...] = ()
+    # Dossier only: distinct searches run by the project's other executions.
+    earlier_searches: int = 0
+    # Open gaps of the research plan: (criterion, gap, status, what it waits for).
+    outstanding: tuple[tuple[str, str, str, str], ...] = ()
+    # Dossier only: each planning of this execution, and proposals refused or waiting.
+    planning: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -76,6 +88,9 @@ class Report:
     kind: ReportKind
     markdown: str
     rejected: int
+    summary: str = ""
+    # How the report was synthesised, and any degradation with its reason (dossier).
+    notes: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -108,6 +123,9 @@ class Narrative:
     answer: list[Line] = field(default_factory=list)
     tables: list[Table] = field(default_factory=list)
     rejected: int = 0
+    # How it was synthesised (dossier), and why there is no direct answer if so.
+    notes: list[str] = field(default_factory=list)
+    no_answer: str = ""
 
 
 # One claim with one stance, and every verified link that carries it.
@@ -124,7 +142,13 @@ def entries(evidence: list[EvidenceItem]) -> list[Entry]:
 
 async def write(stage: Stage, evidence: list[EvidenceItem], facts: Facts) -> Report:
     if not evidence:
-        return Report(ReportKind.NO_EVIDENCE, render(stage.brief, Narrative([]), facts), 0)
+        empty = Narrative([])
+        return Report(
+            ReportKind.NO_EVIDENCE,
+            render(stage.brief, empty, facts),
+            0,
+            render_summary(stage.brief, empty, facts),
+        )
     groups = _groups(stage, entries(evidence))
     parts: list[Narrative] = []
     stated: list[str] = []
@@ -133,7 +157,15 @@ async def write(stage: Stage, evidence: list[EvidenceItem], facts: Facts) -> Rep
         written = await _write_group(stage, group, stated, part)
         parts.append(written)
         stated.extend(line.text for section in written.sections for line in section.lines)
-    narrative = parts[0] if len(parts) == 1 else await consolidate(stage, parts)
+    if len(parts) == 1:
+        narrative = parts[0]
+        narrative.notes.insert(0, "Report written in one writer call.")
+    else:
+        narrative = await consolidate(stage, parts)
+    if not narrative.answer and not narrative.no_answer:
+        narrative.no_answer = "the writer gave no direct answer"
+    if narrative.no_answer:
+        narrative.notes.append(f"Degraded: no direct answer ({narrative.no_answer}).")
     answered = all(
         s.status is CriterionStatus.ANSWERED and not s.stale for s in facts.criteria.values()
     )
@@ -144,7 +176,13 @@ async def write(stage: Stage, evidence: list[EvidenceItem], facts: Facts) -> Rep
         if answered
         else ReportKind.PARTIAL_NARRATIVE
     )
-    return Report(kind, render(stage.brief, narrative, facts), narrative.rejected)
+    return Report(
+        kind,
+        render(stage.brief, narrative, facts),
+        narrative.rejected,
+        render_summary(stage.brief, narrative, facts),
+        tuple(narrative.notes),
+    )
 
 
 def _request(
@@ -211,8 +249,15 @@ async def _write_group(
             _validator(labels, last_rejected),
             purpose=Purpose.REPORT,
         )
-    except (ResourceLimit, ProviderUnavailable, ModelOutputInvalid, ConfigError):
-        return Narrative([_fallback(group)], rejected=last_rejected[0])
+    except (ResourceLimit, ProviderUnavailable, ModelOutputInvalid, ConfigError) as error:
+        failed = f"writer call failed ({type(error).__name__}: {error})"
+        where = f"part {part[0]} of {part[1]}" if part else "the report"
+        return Narrative(
+            [_fallback(group)],
+            rejected=last_rejected[0],
+            notes=[f"Degraded: {where} is listed as cited evidence; {failed}."],
+            no_answer="" if part else failed,
+        )
     sections, rejected = sections_from(result.value, labels)
     if part:  # a partial view of the evidence: answer and tables come from consolidation
         return Narrative(sections, rejected=rejected)
@@ -284,10 +329,16 @@ async def consolidate(stage: Stage, parts: list[Narrative]) -> Narrative:
     """Merge the parts' statements into one report with one more writer call.
 
     Bound to the parts' statements by label, so it can reorder, merge and drop but
-    never cite anything new. Falls back to the parts as written.
+    never cite anything new. When every statement does not fit one writer request,
+    the parts' sections are kept as written and the same call writes only the direct
+    answer and comparison tables from statements chosen across all criteria
+    (``summary_selection``). Every outcome is recorded in ``notes``; a failure keeps
+    the parts as written and says why there is no direct answer.
     """
     appended = Narrative(
-        [s for p in parts for s in p.sections], rejected=sum(p.rejected for p in parts)
+        [s for p in parts for s in p.sections],
+        rejected=sum(p.rejected for p in parts),
+        notes=[n for p in parts for n in p.notes],
     )
     written = [
         (section.title, line)
@@ -301,9 +352,66 @@ async def consolidate(stage: Stage, parts: list[Narrative]) -> Narrative:
         for n, (title, line) in enumerate(written, 1)
     ]
     if len(statements) < 2:
+        appended.no_answer = "fewer than two statements were written, so nothing was consolidated"
         return appended
-    by_ref = {s.ref: s for s in statements}
-    request = {
+    limit = stage.caller.profiles["writer"].max_context_chars
+    request = _consolidation_request(stage, statements)
+    summary_only = len(canonical(request)) > limit
+    if summary_only:
+        chosen = summary_selection(stage, statements, limit)
+        if len(chosen) < 2:
+            appended.no_answer = (
+                "the question and criteria leave no room for statements in one writer request"
+            )
+            return appended
+        request = _consolidation_request(stage, chosen, scope=(len(chosen), len(statements)))
+        by_ref = {s.ref: s for s in chosen}
+    else:
+        by_ref = {s.ref: s for s in statements}
+    try:
+        result = await stage.caller.call(
+            "writer",
+            request,
+            ConsolidatedReport,
+            _consolidation_validator(by_ref),
+            purpose=Purpose.REPORT,
+        )
+    except (ResourceLimit, ProviderUnavailable, ModelOutputInvalid, ConfigError) as error:
+        appended.no_answer = f"the consolidation call failed ({type(error).__name__}: {error})"
+        appended.notes.append(
+            f"Degraded: the {len(parts)} parts are kept as written, not consolidated."
+        )
+        return appended
+    if summary_only:
+        # Only the answer and tables are taken; every section stays as written.
+        bound = bind_consolidation(
+            result.value.model_copy(update={"sections": [], "dropped": []}), by_ref
+        )
+        appended.answer, appended.tables = bound.answer, bound.tables
+        appended.rejected += bound.rejected
+        appended.notes.append(
+            f"Summary consolidation: all {len(statements)} statements from {len(parts)} parts "
+            f"({len(canonical(_consolidation_request(stage, statements)))} characters) exceed "
+            f"the writer's request limit ({limit}); the direct answer and comparison tables "
+            f"were written from {len(chosen)} statements chosen across all criteria, and the "
+            "sections are kept as the parts wrote them."
+        )
+        return appended
+    merged = bind_consolidation(result.value, by_ref)
+    fallback = [s for p in parts for s in p.sections if s.fallback]
+    merged.sections.extend(fallback)
+    merged.rejected += appended.rejected
+    merged.notes = [
+        *appended.notes,
+        f"Consolidated {len(statements)} statements from {len(parts)} parts in one writer call.",
+    ]
+    return merged
+
+
+def _consolidation_request(
+    stage: Stage, statements: list[_Statement], scope: tuple[int, int] | None = None
+) -> dict[str, Any]:
+    request: dict[str, Any] = {
         "question": stage.brief.question,
         "reference_date": reference_date(stage),
         "criteria": [{"id": c.criterion_id, "text": c.text} for c in stage.brief.criteria],
@@ -314,28 +422,47 @@ async def consolidate(stage: Stage, parts: list[Narrative]) -> Narrative:
                 "text": s.line.text,
                 "classification": s.classification,
                 "qualifications": list(s.line.qualifications),
+                **({"criterion_ids": statement_criteria(s)} if scope else {}),
             }
             for s in statements
         ],
-        "refs": dict.fromkeys(by_ref, "statement"),
+        "refs": dict.fromkeys((s.ref for s in statements), "statement"),
     }
-    if len(canonical(request)) > stage.caller.profiles["writer"].max_context_chars:
-        return appended
-    try:
-        result = await stage.caller.call(
-            "writer",
-            request,
-            ConsolidatedReport,
-            _consolidation_validator(by_ref),
-            purpose=Purpose.REPORT,
-        )
-    except (ResourceLimit, ProviderUnavailable, ModelOutputInvalid, ConfigError):
-        return appended
-    merged = bind_consolidation(result.value, by_ref)
-    fallback = [s for p in parts for s in p.sections if s.fallback]
-    merged.sections.extend(fallback)
-    merged.rejected += appended.rejected
-    return merged
+    if scope:
+        request["scope"] = {"kind": "summary", "statements_shown": scope[0], "of": scope[1]}
+    return request
+
+
+def statement_criteria(statement: _Statement) -> list[str]:
+    return list(dict.fromkeys(i for e in statement.line.cited for i in e.criterion_ids))
+
+
+def summary_selection(stage: Stage, statements: list[_Statement], limit: int) -> list[_Statement]:
+    """Statements for a summary consolidation: one criterion at a time in brief order,
+    each criterion's statements with the most documents behind them first, while the
+    whole request fits ``limit`` characters. Report order is kept."""
+    queues = []
+    for criterion in stage.brief.criteria:
+        own = [s for s in statements if criterion.criterion_id in statement_criteria(s)]
+        own.sort(key=lambda s: -len({e.document_id for e in s.line.cited}))
+        queues.append(own)
+    queues.append([s for s in statements if not statement_criteria(s)])
+    chosen: list[_Statement] = []
+    taken: set[str] = set()
+    total = len(statements)
+    while any(queues):
+        for queue in queues:
+            while queue and queue[0].ref in taken:
+                queue.pop(0)
+            if not queue:
+                continue
+            candidate = queue.pop(0)
+            trial = sorted([*chosen, candidate], key=lambda s: int(s.ref[1:]))
+            request = _consolidation_request(stage, trial, scope=(len(trial), total))
+            if len(canonical(request)) <= limit:
+                chosen, taken = trial, taken | {candidate.ref}
+        queues = [q for q in queues if q]
+    return chosen
 
 
 def bind_consolidation(value: ConsolidatedReport, by_ref: dict[str, _Statement]) -> Narrative:
@@ -536,6 +663,20 @@ def _context(item: EvidenceItem) -> tuple[str, ...]:
 
 
 def render(brief: Brief, narrative: Narrative | list[Section], facts: Facts) -> str:
+    """The business report: executive summary first, then the material research
+    limitations, comparison tables, findings and sources. Execution details (stop
+    reason, searches, refused URLs, work left) are in the dossier (``render_dossier``)."""
+    return _render(brief, narrative, facts, summary_only=False)
+
+
+def render_summary(brief: Brief, narrative: Narrative | list[Section], facts: Facts) -> str:
+    """The executive summary alone, with its own source list."""
+    return _render(brief, narrative, facts, summary_only=True)
+
+
+def _render(
+    brief: Brief, narrative: Narrative | list[Section], facts: Facts, *, summary_only: bool
+) -> str:
     if isinstance(narrative, list):
         narrative = Narrative(narrative)
     sections = narrative.sections
@@ -546,45 +687,120 @@ def render(brief: Brief, narrative: Narrative | list[Section], facts: Facts) -> 
         return "".join(f"[{n}]" for n in dict.fromkeys(numbers))
 
     cited = [e for line in narrative.answer for e in line.cited]
-    cited += [e for t in narrative.tables for _, items in t.rows for e in items]
-    cited += [e for s in sections for line in s.lines for e in line.cited]
+    if not summary_only:
+        cited += [e for t in narrative.tables for _, items in t.rows for e in items]
+        cited += [e for s in sections for line in s.lines for e in line.cited]
     titles = source_titles(cited)
-    out = [f"# {brief.question}", "", f"Research stopped: {facts.stop}."]
-    out += _policy_limit(facts)
+    out = [f"# {brief.question}"]
     if facts.review_reason:
         out += ["", f"**Review required:** {facts.review_reason}"]
+    out += ["", "## Executive summary", ""]
     if not sections and not narrative.answer:
-        out += ["", "No verified evidence is available for this question yet."]
-    if narrative.answer:
-        out += ["", "## Answer", ""]
-        for line in narrative.answer:
-            out.append(f"- {line.text} {cite(line.cited)}".rstrip())
-            out += [f"  - {q}" for q in line.qualifications]
-    for table in narrative.tables:
-        out += ["", f"### {table.title}", ""]
-        out.append("| " + " | ".join(_cell(c) for c in [*table.columns, "Sources"]) + " |")
-        out.append("|" + "---|" * (len(table.columns) + 1))
-        for cells, items in table.rows:
-            out.append("| " + " | ".join(_cell(c) for c in [*cells, cite(items)]) + " |")
-    if sections:
-        out += ["", "## Findings"]
-    for section in sections:
-        out += ["", f"### {section.title}", ""]
-        for line in section.lines:
-            out.append(f"- {line.text} {cite(line.cited)}".rstrip())
-            out += [f"  - {q}" for q in line.qualifications]
-    out += ["", "## Criteria", ""]
-    for criterion in brief.criteria:
-        state = facts.criteria.get(criterion.criterion_id)
-        if state is None or state.answer == NOT_ASSESSED:
-            out.append(f"- **{criterion.text}**: not assessed; see the findings above")
-            continue
-        stale = " (stale: evidence changed since this assessment)" if state.stale else ""
-        missing = f" Missing: {'; '.join(state.gaps)}" if state.gaps else ""
-        out.append(f"- **{criterion.text}**: {state.status.value}{stale}.{missing}")
+        out.append("No verified evidence is available for this question yet.")
+    elif not narrative.answer:
+        out.append(
+            f"No direct answer was written: {narrative.no_answer or 'none was produced'}. "
+            + ("The detailed report lists the findings." if summary_only else "")
+            + ("" if summary_only else "The findings below are reported as written.")
+        )
+    for line in narrative.answer:
+        out.append(f"- {line.text} {cite(line.cited)}".rstrip())
+        out += [f"  - {q}" for q in line.qualifications]
+    out += ["", _coverage_line(brief, facts)] if out[-1] else [_coverage_line(brief, facts)]
+    if not summary_only:
+        limitations = _limitations(brief, facts)
+        if limitations:
+            out += ["", "## Research limitations", "", *limitations]
+        if facts.outstanding:
+            out += ["", "## Outstanding research", "", *_outstanding(facts)]
+        for table in narrative.tables:
+            out += ["", f"### {table.title}", ""]
+            out.append("| " + " | ".join(_cell(c) for c in [*table.columns, "Sources"]) + " |")
+            out.append("|" + "---|" * (len(table.columns) + 1))
+            for cells, items in table.rows:
+                out.append("| " + " | ".join(_cell(c) for c in [*cells, cite(items)]) + " |")
+        if sections:
+            out += ["", "## Findings"]
+        for section in sections:
+            out += ["", f"### {section.title}", ""]
+            for line in section.lines:
+                out.append(f"- {line.text} {cite(line.cited)}".rstrip())
+                out += [f"  - {q}" for q in line.qualifications]
     if sources:
         out += ["", "## Sources", ""]
         out += [f"{n}. {titles.get(url) or url} — {url}" for url, n in sources.items()]
+    return "\n".join(out) + "\n"
+
+
+def _coverage_line(brief: Brief, facts: Facts) -> str:
+    states = [facts.criteria.get(c.criterion_id) for c in brief.criteria]
+    answered = sum(1 for s in states if s and s.status is CriterionStatus.ANSWERED and not s.stale)
+    exhausted = sum(1 for s in states if s and s.exhausted)
+    line = f"Coverage: {answered} of {len(brief.criteria)} criteria answered"
+    if exhausted:
+        line += f"; {exhausted} incomplete with no further search value"
+    if facts.coverage == "stale":
+        line += (
+            " (overall: stale — findings from child investigations arrived after the"
+            " last assessment, which could not run again within the remaining resources)"
+        )
+    elif facts.coverage:
+        line += f" (overall: {facts.coverage.replace('_', ' ')})"
+    return line + "."
+
+
+def _outstanding(facts: Facts) -> list[str]:
+    """Every open gap with what it waits for: the next dependency, task or decision."""
+    rows = [
+        f"| {_cell(criterion)} | {_cell(gap)} | {status.replace('_', ' ')} | {_cell(waits)} |"
+        for criterion, gap, status, waits in facts.outstanding
+    ]
+    return ["| Criterion | Gap | Status | Waits for |", "|---|---|---|---|", *rows]
+
+
+def _limitations(brief: Brief, facts: Facts) -> list[str]:
+    """What a reader must know to rely on the findings: permission limits, criteria
+    not fully answered, and criteria researched by a child investigation."""
+    out = [line for line in _policy_limit(facts) if line]
+    delegated = {text for text, _, _ in facts.delegated}
+    rows = []
+    for criterion in brief.criteria:
+        state = facts.criteria.get(criterion.criterion_id)
+        if state is not None and state.status is CriterionStatus.ANSWERED and not state.stale:
+            continue
+        if criterion.text in delegated:
+            continue
+        if state is None or state.answer == NOT_ASSESSED:
+            label, gap = "not assessed", ""
+        else:
+            label = state.status.value + (" (stale)" if state.stale else "")
+            gap = state.gaps[0] if state.gaps else state.search_value_reason
+        rows.append(f"| {_cell(criterion.text)} | {label} | {_cell(gap) or '—'} |")
+    if rows:
+        if out:
+            out.append("")
+        out += ["| Criterion | State | Main gap |", "|---|---|---|", *rows]
+    if facts.delegated:
+        if out:
+            out.append("")
+        out += [
+            f"- **{_cell(text)}** is researched by the child investigation "
+            f"\u201c{_cell(question)}\u201d ({state})."
+            for text, question, state in facts.delegated
+        ]
+    return out
+
+
+def render_dossier(brief: Brief, facts: Facts, run_lines: list[str]) -> str:
+    """Technical execution details, kept out of the business report."""
+    out = [f"# Execution dossier: {brief.question}", ""]
+    out += [f"- {line}" for line in run_lines]
+    if facts.children:
+        out += ["", "## Child executions", ""]
+        out += [f"- {line}" for line in facts.children]
+    if facts.planning:
+        out += ["", "## Planning", ""]
+        out += [f"- {line}" for line in facts.planning]
     out += _appendix(facts)
     return "\n".join(out) + "\n"
 
@@ -620,8 +836,14 @@ def _policy_limit(facts: Facts) -> list[str]:
 
 
 def _appendix(facts: Facts) -> list[str]:
-    out = ["", "## Searches", ""]
+    out = ["", "## Searches in this execution", ""]
     out += [f"- {query} ({language})" for query, language in facts.searched] or ["- none"]
+    if facts.earlier_searches:
+        out += [
+            "",
+            f"Other executions of this project ran {facts.earlier_searches} further distinct "
+            "searches (listed in their own dossiers).",
+        ]
     if facts.denials:
         out += ["", "## Sources not used", ""]
         out += [f"- {url}: {reason}" for url, reason in facts.denials.items()]

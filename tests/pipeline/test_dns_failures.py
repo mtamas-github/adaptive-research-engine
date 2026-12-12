@@ -12,7 +12,7 @@ from typing import Any
 
 import httpx
 import pytest
-from pipeline_fakes import FakeWeb, ScriptedModel, html
+from pipeline_fakes import FakeWeb, ScriptedModel, html, plan_queries
 from pipeline_harness import PHASE_3, handlers
 from sqlalchemy import select
 from test_open_web_policy import open_web
@@ -151,7 +151,7 @@ async def test_research_continues_past_dns_failures_and_writes_its_report(harnes
         pages={url: html("Kit", "Rates [c1] [c2].") for url in hits},
         results_by_term={"kit": hits},
     )
-    model = ScriptedModel(handlers(planner=lambda r: _plan("media kit")))
+    model = ScriptedModel(handlers(planner=plan_queries(("media kit", "en"))))
     seen: list[str] = []
     brief = replace(
         harness.brief(max_rounds=3), required_languages=("en",), source_policy=open_web()
@@ -169,9 +169,3 @@ async def test_research_continues_past_dns_failures_and_writes_its_report(harnes
     flaky = [a for a in history.attempts if a.url == hits[1]]
     assert [a.kind for a in missing] == ["not_found"]  # not retried
     assert 1 <= len(flaky) <= 2 and {a.kind for a in flaky} == {"transient"}  # bounded
-
-
-def _plan(text: str) -> Any:
-    from research_engine.pipeline.schemas import PlannedQuery, QueryPlan
-
-    return QueryPlan(queries=[PlannedQuery(text=text, language="en", criterion_ids=["c1", "c2"])])

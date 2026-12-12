@@ -58,7 +58,7 @@ async def test_synthesis_only_marks_criteria_stale_instead_of_reassessing(harnes
     assert model.count("assessor") == 0
     assert all(c.stale for c in outcome.criteria.values())
     assert "50 million HUF" in outcome.report_markdown
-    assert outcome.report_markdown.count("not assessed; see the findings above") == 2
+    assert outcome.report_markdown.count("| not assessed |") == 2
 
 
 @pytest.mark.parametrize("crash_role", STAGE_ORDER)

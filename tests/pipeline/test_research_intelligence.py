@@ -1,5 +1,6 @@
-"""Group A: search intents, sufficiency, unreachable originals, challenge pages and
-the dispatch wording.
+"""Search approaches (code-owned gap identities, no model labels), stopping that
+never mistakes exhausted research for sufficient coverage, unreachable originals,
+challenge pages and the dispatch wording.
 
 All providers are simulated; nothing here is evidence of live model behaviour."""
 
@@ -12,16 +13,16 @@ from decimal import Decimal
 from typing import Any
 
 import pytest
-from pipeline_fakes import FakeWeb, Page, ScriptedModel, html
+from pipeline_fakes import FakeWeb, Page, ScriptedModel, html, open_gap
 from pipeline_harness import PHASE_3, handlers
 from pydantic import BaseModel
 from test_discovery_outcomes import brief_of
 from test_open_web_policy import open_web
 from test_stages import stage
 
+from research_engine.pipeline.approaches import approach, attempts, of_record, states
 from research_engine.pipeline.corpus import criterion_key
 from research_engine.pipeline.discovery import Query, search
-from research_engine.pipeline.intents import intent_entries, intent_id, resolve, states, tokens
 from research_engine.pipeline.knowledge import Knowledge
 from research_engine.pipeline.loop import run
 from research_engine.pipeline.outcome import (
@@ -42,7 +43,13 @@ from research_engine.pipeline.outcomes import (
     unreachable,
 )
 from research_engine.pipeline.retain import challenge_phrase, retain
-from research_engine.pipeline.schemas import CriterionAssessment, PlannedQuery, RoundAssessment
+from research_engine.pipeline.schemas import (
+    CriterionAssessment,
+    GapReport,
+    PlannedQuery,
+    ResearchPlan,
+    RoundAssessment,
+)
 
 INTEGRATION = PHASE_3[0]
 RUN = uuid.uuid4()
@@ -56,7 +63,7 @@ def at(minute: int) -> datetime:
 
 
 def searched(
-    n: int, text: str, *ids: str, intent: str | None = None, language: str = "en"
+    n: int, text: str, *ids: str, gaps: tuple[str, ...] = (), language: str = "en"
 ) -> SearchRecord:
     return SearchRecord(
         identity=f"s{n}",
@@ -67,7 +74,7 @@ def searched(
         run_id=RUN,
         at=at(n),
         outcome={"selected": []},
-        intent=intent,
+        gap_ids=gaps,
     )
 
 
@@ -91,91 +98,74 @@ def history(searches, documents=(), rounds: int = 0, attempts=()) -> History:
     return value
 
 
-# --------------------------------------------------------------------------- intents
+# --------------------------------------------------------------------------- approaches
 
 
-def test_explicit_intent_ids_survive_and_explicit_intents_never_merge_lexically():
-    first = searched(1, "caregiver newsletter media kit rates", "c1", intent="media kits")
-    again = searched(
-        2, "caregiver newsletter media kit rates 2", "c1", intent=intent_id("media kits")
-    )
-    other = searched(3, "caregiver newsletter media kit rates", "c1", intent="newsletter audience")
-    intents = resolve(history([first, again, other]), BRIEF)
-    assert intents.of_search["s1"] == intents.of_search["s2"] == intent_id("media kits")
-    assert intents.of_search["s3"] == intent_id("newsletter audience")  # same words, own aim
+def test_searches_for_different_gaps_are_different_approaches_however_alike():
+    same_words = "caregiver newsletter media kit rates"
+    a = searched(1, same_words, "c1", gaps=("G-aaaa1111",))
+    b = searched(2, same_words, "c1", gaps=("G-bbbb2222",))
+    reworded = searched(3, "newsletter sponsorship prices", "c1", gaps=("G-aaaa1111",))
+    site = searched(4, f"site:x.org {same_words}", "c1", gaps=("G-aaaa1111",))
+    spanish = searched(5, same_words, "c1", gaps=("G-aaaa1111",), language="es")
+    keys = {r.identity: of_record(BRIEF, r) for r in (a, b, reworded, site, spanish)}
+    assert keys["s1"] != keys["s2"]  # genuinely different purposes are never grouped
+    assert keys["s1"] == keys["s3"]  # rewording does not make a new approach
+    assert len({keys["s1"], keys["s4"], keys["s5"]}) == 3  # kind and language differ
 
 
-def test_lexical_fallback_needs_shared_criteria_approach_and_language():
-    base = searched(1, "employer caregiver benefit vendor partnership program", "c1")
-    same = searched(2, "employer caregiver benefit vendor partnership programs apply", "c1")
-    other_criterion = searched(3, "employer caregiver benefit vendor partnership program", "c2")
-    restricted = searched(4, "site:shrm.org employer caregiver benefit vendor partnership", "c1")
-    spanish = searched(
-        5, "employer caregiver benefit vendor partnership program", "c1", language="es"
-    )
-    unrelated = searched(6, "podcast sponsorship rates for caregivers", "c1")
-    intents = resolve(history([base, same, other_criterion, restricted, spanish, unrelated]), BRIEF)
-    ids = intents.of_search
-    assert ids["s1"] == ids["s2"]
-    assert len({ids["s1"], ids["s3"], ids["s4"], ids["s5"], ids["s6"]}) == 5
+def test_searches_recorded_without_gaps_group_by_their_criteria():
+    old = searched(1, "platform ad policy", "c1")
+    other = searched(2, "platform ad policy", "c2")
+    assert of_record(BRIEF, old) == approach((), {KEY["c1"]}, "platform ad policy", "en")
+    assert of_record(BRIEF, old) != of_record(BRIEF, other)
 
 
-def test_progress_is_evidence_for_the_intents_own_criteria():
-    # Evidence for another criterion is not progress towards this intent.
+def test_progress_is_evidence_for_the_searchs_own_criteria():
+    gap = ("G-aaaa1111",)
     searches = [
-        searched(i, f"media kit audience rates wording {w}", "c1")
+        searched(i, f"media kit audience rates wording {w}", "c1", gaps=gap)
         for i, w in ((1, "alpha"), (2, "beta"), (3, "gamma"))
     ]
     documents = [found(1, KEY["c2"]), found(2, KEY["c2"]), found(3, KEY["c2"])]
-    value = history(searches, documents, rounds=0)
-    intents = resolve(value, BRIEF)
-    entry = intent_entries(value, BRIEF, RUN)[0]
-    assert len(intents.by_id) == 1
-    assert entry["evidence"] == 3 and entry["progress"] == 0
-    assert entry["state"] == "exhausted" and entry["unproductive_streak"] == 3
+    value = history(searches, documents)
+    assert set(states(value, BRIEF, RUN).values()) == {"exhausted"}
+    [row] = attempts(value, BRIEF, RUN, gap[0])
+    assert row["evidence"] == 3 and row["state"] == "exhausted" and len(row["searches"]) == 3
 
 
-def test_repeatedly_productive_intents_never_cool():
+def test_repeatedly_productive_approaches_never_cool():
     searches = [
-        searched(i, f"directory listing providers {w}", "c1")
+        searched(i, f"directory listing providers {w}", "c1", gaps=("G-aaaa1111",))
         for i, w in enumerate(("alpha", "beta", "gamma", "delta", "omega"), 1)
     ]
     documents = [found(i, KEY["c1"]) for i in range(1, 6)]
-    value = history(searches, documents)
-    assert set(states(value, resolve(value, BRIEF), RUN).values()) == {"active"}
+    assert set(states(history(searches, documents), BRIEF, RUN).values()) == {"active"}
 
 
 def test_two_unproductive_cool_for_three_rounds_then_one_more_exhausts():
+    gap = ("G-aaaa1111",)
     searches = [
-        searched(1, "platform ad policy financial alpha", "c1"),
-        searched(2, "platform ad policy financial beta", "c1"),
+        searched(1, "platform ad policy financial alpha", "c1", gaps=gap),
+        searched(2, "platform ad policy financial beta", "c1", gaps=gap),
     ]
     value = history(searches, rounds=1)
-    intents = resolve(value, BRIEF)
-    assert set(states(value, intents, RUN).values()) == {"cooling"}
+    assert set(states(value, BRIEF, RUN).values()) == {"cooling"}
     value.rounds[RUN] = [at(100 + i) for i in range(3)]
-    assert set(states(value, intents, RUN).values()) == {"active"}  # cooling lapsed
-    value.searches.append(searched(200, "platform ad policy financial gamma", "c1"))
-    assert set(states(value, resolve(value, BRIEF), RUN).values()) == {"exhausted"}
-    # A later run starts active; the history stays visible.
-    assert set(states(value, resolve(value, BRIEF), uuid.uuid4()).values()) == {"active"}
+    assert set(states(value, BRIEF, RUN).values()) == {"active"}  # cooling lapsed
+    value.searches.append(searched(200, "platform ad policy financial gamma", "c1", gaps=gap))
+    assert set(states(value, BRIEF, RUN).values()) == {"exhausted"}
+    assert set(states(value, BRIEF, uuid.uuid4()).values()) == set()  # a later run: active
 
 
 def test_documents_still_being_processed_leave_a_search_undecided():
+    gap = ("G-aaaa1111",)
     searches = [
-        searched(1, "partner programme apply alpha", "c1"),
-        searched(2, "partner programme apply beta", "c1"),
+        searched(1, "partner programme apply alpha", "c1", gaps=gap),
+        searched(2, "partner programme apply beta", "c1", gaps=gap),
     ]
     value = history(searches, [found(1, pending=True), found(2, pending=True)], rounds=1)
-    assert set(states(value, resolve(value, BRIEF), RUN).values()) == {"active"}
-
-
-def test_tokens_drop_common_words_years_and_the_site_operator():
-    assert tokens("site:x.org The official 2026 media kit for caregivers") == {
-        "media",
-        "kit",
-        "caregivers",
-    }
+    assert set(states(value, BRIEF, RUN).values()) == {"active"}
 
 
 # --------------------------------------------------------------------------- unreachable
@@ -319,77 +309,56 @@ def scenario_web() -> FakeWeb:
     return FakeWeb(pages=pages, results_by_term=terms)
 
 
-def scenario_assessor(requests: list[dict[str, Any]]):
-    """c1: reworded, undeclared media-kit searches that find nothing for c1; once its
-    intent is exhausted the assessor gives it no further search value. c2: a declared
-    intent that keeps producing evidence until answered."""
+def scenario_assessor(request: dict[str, Any]) -> BaseModel:
+    """c2 is answered once eight evidence items support it; c1 never gets evidence.
+    The further search value always stays high: exhaustion is code's decision."""
+    rows = []
+    for criterion in request["criteria"]:
+        cid = criterion["id"]
+        refs = [e["ref"] for e in request.get("evidence", []) if cid in e["criterion_ids"]]
+        answered = cid == "c2" and len(refs) >= 8
+        rows.append(
+            CriterionAssessment(
+                criterion_id=cid,
+                state="answered" if answered else ("partial" if refs else "unanswered"),
+                answer="fixture" if refs else "nothing",
+                evidence_refs=refs,
+                gaps=[] if answered else [GapReport(text="more", continues=open_gap(request, cid))],
+                further_search_value="none" if answered else "high",
+            )
+        )
+    return RoundAssessment(criteria=rows)
+
+
+def scenario_planner(requests: list[dict[str, Any]]):
+    """Per gap to plan now: c1 gets a reworded media-kit search (same approach, never
+    productive for c1); c2 gets a new employer-programme batch (productive)."""
 
     def handler(request: dict[str, Any]) -> BaseModel:
         requests.append(request)
         k = len(requests)
-        intents = request.get("discovery", {}).get("intents", [])
-        c1_done = any(i["state"] == "exhausted" and "c1" in i["criteria"] for i in intents)
-        rows = []
-        for criterion in request["criteria"]:
-            cid = criterion["id"]
-            refs = [e["ref"] for e in request.get("evidence", []) if cid in e["criterion_ids"]]
-            answered = cid == "c2" and len(refs) >= 8
-            rows.append(
-                CriterionAssessment(
-                    criterion_id=cid,
-                    state="answered" if answered else ("partial" if refs else "unanswered"),
-                    answer="fixture" if refs else "nothing",
-                    evidence_refs=refs,
-                    gaps=[] if answered else ["more"],
-                    next_queries=[]
-                    if answered
-                    else [
-                        PlannedQuery(
-                            text=f"family media kit audience rates wording{k}",
-                            language="en",
-                            criterion_ids=["c1"],
-                        )
-                        if cid == "c1"
-                        else PlannedQuery(
-                            text=f"employer programme terms batch{k}",
-                            language="en",
-                            criterion_ids=["c2"],
-                            intent="employer programme terms",
-                        )
-                    ],
-                    further_search_value="none"
-                    if answered or (cid == "c1" and c1_done)
-                    else "high",
-                    further_search_reason="diminishing returns: intent exhausted"
-                    if cid == "c1" and c1_done
-                    else "",
-                )
+        queries = []
+        for gap in request["gaps"]:
+            if not gap["plan_now"]:
+                continue
+            cid = gap["criterion_id"]
+            text = (
+                f"family media kit audience rates wording{k}"
+                if cid == "c1"
+                else f"employer programme terms batch{k}"
             )
-        return RoundAssessment(criteria=rows)
+            queries.append(
+                PlannedQuery(text=text, language="en", criterion_ids=[cid], gap_refs=[gap["ref"]])
+            )
+        return ResearchPlan(queries=queries)
 
     return handler
 
 
-def _plan(request: dict[str, Any]) -> BaseModel:
-    from research_engine.pipeline.schemas import QueryPlan
-
-    return QueryPlan(
-        queries=[
-            PlannedQuery(
-                text="family media kit audience rates wording0", language="en", criterion_ids=["c1"]
-            ),
-            PlannedQuery(
-                text="employer programme terms batch0",
-                language="en",
-                criterion_ids=["c2"],
-                intent="employer programme terms",
-            ),
-        ]
-    )
-
-
 @INTEGRATION
-async def test_intents_cool_productive_work_continues_and_the_run_stops_sufficient(harness):
+async def test_unproductive_approaches_cool_productive_work_continues_and_nothing_is_sufficient(
+    harness,
+):
     brief = replace(
         harness.brief(max_rounds=10, queries_per_round=2),
         required_languages=("en",),
@@ -397,26 +366,37 @@ async def test_intents_cool_productive_work_continues_and_the_run_stops_sufficie
     )
     requests: list[dict[str, Any]] = []
     web = scenario_web()
-    model = ScriptedModel(handlers(planner=_plan, assessor=scenario_assessor(requests)))
+    model = ScriptedModel(handlers(planner=scenario_planner(requests), assessor=scenario_assessor))
     outcome = await run(brief, harness.deps(model, web))
 
     kits = [t for t, _ in web.searches if "media kit" in t]
     programmes = [t for t, _ in web.searches if "employer programme" in t]
-    assert 3 <= len(kits) <= 4, kits  # two unproductive, cooled, one retry: exhausted
-    assert len(programmes) >= 3  # the productive intent is never cooled
-    assert outcome.stop is StopReason.SUFFICIENT and outcome.report_markdown
-    assert outcome.criteria["c1"].exhausted and "1 incomplete but exhausted" in outcome.summary()
+    assert 2 <= len(kits) <= 3, kits  # unproductive: cooled, then the gap is exhausted
+    assert len(set(web.searches)) == len(web.searches)  # nothing repeated
+    assert len(programmes) >= 3  # the productive approach never cooled
+    assert outcome.criteria["c2"].status is CriterionStatus.ANSWERED
+    # c1 is incomplete and its approaches are exhausted: that is never "sufficient".
+    assert outcome.stop is StopReason.EXHAUSTED
+    assert "## Outstanding research" in outcome.report_markdown
+    assert "exhausted" in outcome.report_markdown.split("## Outstanding research")[1]
     assert web.fetches.count(WALL) == 1  # the refused original is not fetched again
-    last = requests[-1]["discovery"]
-    assert {"url": WALL, "outcome": "access"} in last["unreachable"]
-    kit_intent = next(i for i in last["intents"] if "c1" in i["criteria"])
-    assert kit_intent["state"] == "exhausted" and kit_intent["progress"] == 0
-    programme = next(i for i in last["intents"] if i["id"] == intent_id("employer programme terms"))
-    assert programme["explicit"] and programme["progress"] >= 3
+    c1_rows = [
+        row
+        for r in requests
+        for g in r["gaps"]
+        if g["criterion_id"] == "c1"
+        for row in g["approaches"]
+    ]
+    assert any(row["state"] in {"cooling", "exhausted"} for row in c1_rows)
+    later = [r for r in requests if r.get("background", {}).get("discovery")]
+    assert any(
+        {"url": WALL, "outcome": "access"} in r["background"]["discovery"]["unreachable"]
+        for r in later
+    )
 
     # A later run in the same project: the refused URL stays unreachable (exact URL).
     web2 = scenario_web()
-    model2 = ScriptedModel(handlers(planner=_plan, assessor=scenario_assessor([])))
+    model2 = ScriptedModel(handlers(planner=scenario_planner([]), assessor=scenario_assessor))
     await run(
         replace(brief, limits=replace(brief.limits, max_rounds=2)), harness.deps(model2, web2)
     )
@@ -424,8 +404,7 @@ async def test_intents_cool_productive_work_continues_and_the_run_stops_sufficie
 
 
 def none_assessor(request: dict[str, Any]) -> BaseModel:
-    """Every criterion partial with no further search value; each round proposes one
-    new search that finds nothing, so rounds keep doing work."""
+    """Every criterion partial; no further search value from the second assessment."""
     none_assessor.calls += 1  # type: ignore[attr-defined]
     return RoundAssessment(
         criteria=[
@@ -434,13 +413,8 @@ def none_assessor(request: dict[str, Any]) -> BaseModel:
                 state="partial",
                 answer="fixture",
                 evidence_refs=[e["ref"] for e in request.get("evidence", [])][:1],
-                gaps=["not publicly documented"],
-                next_queries=[
-                    PlannedQuery(
-                        text=f"nothing here {none_assessor.calls}",  # type: ignore[attr-defined]
-                        language="en",
-                        criterion_ids=[c["id"], "c9"],
-                    )
+                gaps=[
+                    GapReport(text="not publicly documented", continues=open_gap(request, c["id"]))
                 ],
                 further_search_value="low" if none_assessor.calls < 2 else "none",  # type: ignore[attr-defined]
                 further_search_reason="not publicly documented",
@@ -460,49 +434,33 @@ def one_page() -> FakeWeb:
 
 
 @INTEGRATION
-async def test_sufficient_is_reported_when_nothing_useful_remains(harness):
+async def test_no_further_search_value_never_makes_partial_research_sufficient(harness):
     none_assessor.calls = 0  # type: ignore[attr-defined]
     brief = replace(
         harness.brief(max_rounds=6), required_languages=("en",), source_policy=open_web()
     )
-    outcome = await run(
-        brief, harness.deps(ScriptedModel(handlers(assessor=none_assessor)), one_page())
+    planned = ScriptedModel(
+        handlers(
+            planner=lambda r: ResearchPlan(
+                queries=[
+                    PlannedQuery(
+                        text=f"nothing here {len(r['gaps'])}",
+                        language="en",
+                        criterion_ids=[g["criterion_id"]],
+                        gap_refs=[g["ref"]],
+                    )
+                    for g in r["gaps"]
+                    if g["plan_now"]
+                ][:1]
+            ),
+            assessor=none_assessor,
+        )
     )
-    assert outcome.stop is StopReason.SUFFICIENT
+    outcome = await run(brief, harness.deps(planned, one_page()))
+    assert outcome.stop is StopReason.EXHAUSTED  # not SUFFICIENT
     assert all(c.exhausted for c in outcome.criteria.values())
     assert "2 incomplete but exhausted" in outcome.summary()
-
-
-@INTEGRATION
-async def test_sufficient_waits_while_extraction_or_verification_is_pending(harness):
-    from research_engine.pipeline.assess import Assessment
-    from research_engine.pipeline.extract import extract
-    from research_engine.pipeline.loop import _sufficient
-    from research_engine.pipeline.verify import verify
-
-    brief = replace(harness.brief(), required_languages=("en",), source_policy=open_web())
-    s = await stage(harness, one_page(), brief=brief)
-    await retain(s, await search(s, [Query("x", "en", ("c1",))]))
-    done = Assessment(
-        {
-            c.criterion_id: CriterionState(
-                c.criterion_id,
-                CriterionStatus.PARTIAL,
-                "x",
-                search_value="none",
-                search_value_reason="not publicly documented",
-            )
-            for c in brief.criteria
-        },
-        "sig",
-    )
-    knowledge = Knowledge(harness.database)
-    assert not await _sufficient(s, knowledge, done, None)  # passages not extracted
-    await extract(s)
-    assert not await _sufficient(s, knowledge, done, None)  # links not verified
-    await verify(s)
-    assert await _sufficient(s, knowledge, done, None)
-    assert not await _sufficient(s, knowledge, done, 2)  # never in the first two rounds
+    assert "## Outstanding research" in outcome.report_markdown
 
 
 def test_none_without_a_reason_counts_as_low():
@@ -514,7 +472,6 @@ def test_none_without_a_reason_counts_as_low():
         answer="x",
         evidence_refs=[],
         gaps=[],
-        next_queries=[],
         further_search_value="none",
     )
     assert _search_value(row, CriterionStatus.PARTIAL) == "low"

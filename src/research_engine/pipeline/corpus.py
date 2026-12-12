@@ -152,7 +152,6 @@ class Corpus:
                 AuditEvent(
                     project_id=run.project_id,
                     run_id=run.run_id,
-                    task_id=run.task_id,
                     actor="pipeline",
                     event="source_denied",
                     details={
@@ -183,7 +182,6 @@ class Corpus:
                 AuditEvent(
                     project_id=run.project_id,
                     run_id=run.run_id,
-                    task_id=run.task_id,
                     actor="pipeline",
                     event=event,
                     details=details,
@@ -394,13 +392,8 @@ class Corpus:
 
     # ------------------------------------------------------------------ extraction queue
 
-    async def criterion_tasks(
-        self, brief: Brief, task_id: uuid.UUID | None = None
-    ) -> dict[str, uuid.UUID]:
-        """One task per criterion text, created on first use. Inside a strategic run,
-        every criterion belongs to the strategic task."""
-        if task_id is not None:
-            return {c.criterion_id: task_id for c in brief.criteria}
+    async def criterion_tasks(self, brief: Brief) -> dict[str, uuid.UUID]:
+        """One task per criterion text, created on first use."""
         async with self.db.transaction() as session:
             tasks: dict[str, uuid.UUID] = {}
             for criterion in brief.criteria:
@@ -423,7 +416,9 @@ class Corpus:
                 tasks[criterion.criterion_id] = task.id
             return tasks
 
-    async def unextracted(self, brief: Brief) -> list[PassageRow]:
+    async def unextracted(
+        self, brief: Brief, exclude: frozenset[uuid.UUID] = frozenset()
+    ) -> list[PassageRow]:
         """Permitted passages not yet extracted for every criterion of the brief.
 
         A follow-up (a brief with parent criteria) only takes passages of eligible
@@ -452,6 +447,8 @@ class Corpus:
             if keys <= set(row.provenance.get("extracted_for", [])):
                 continue
             if eligible is not None and row.acquisition_document_id not in eligible:
+                continue
+            if row.acquisition_document_id in exclude:
                 continue
             text = row.text or ""
             if digest(text) != row.content_hash:
@@ -562,14 +559,94 @@ class Corpus:
                     .order_by(Claim.created_at, Claim.id)
                 )
             ).all()
-        seen: dict[uuid.UUID, ReusableClaim] = {}
+            roots, served = await _served_roots(session, brief.project_id, keys)
+        seen: dict[str, ReusableClaim] = {}
         for claim, passage_id in rows:
-            if set(claim.provenance.get("criterion_keys", ())) & keys or claim.id in seen:
-                continue
-            seen[claim.id] = ReusableClaim(
+            root = roots[str(claim.id)]
+            if root in served or root in seen:
+                continue  # the same fact already serves these criteria, or is offered
+            seen[root] = ReusableClaim(
                 claim.id, passage_id, claim.text, claim.time_period, claim.units
             )
         return list(seen.values())
+
+    async def reoffers(self, brief: Brief) -> tuple[list[PassageRow], list[ReusableClaim]]:
+        """Reintegration only (a one-criterion view whose ``parents`` are the
+        contributing child criteria): verified claims for those criteria on passages
+        already extracted for this criterion, not yet copied for it and not yet
+        offered for it (``reuse_offered`` on the passage)."""
+        if not brief.parent_keys:
+            return [], []
+        keys = {criterion_key(c) for c in brief.criteria}
+        async with self.db.transaction() as session:
+            rows = (
+                await session.execute(
+                    select(Claim, SourcePassage)
+                    .join(Evidence, Evidence.claim_id == Claim.id)
+                    .join(SourcePassage, SourcePassage.id == Evidence.passage_id)
+                    .where(
+                        Claim.project_id == brief.project_id,
+                        Evidence.verification_status == "verified",
+                        SourcePassage.text.is_not(None),
+                    )
+                    .order_by(Claim.created_at, Claim.id)
+                )
+            ).all()
+            roots, served = await _served_roots(session, brief.project_id, keys)
+        passages: dict[uuid.UUID, PassageRow] = {}
+        claims: dict[str, ReusableClaim] = {}
+        for claim, passage in rows:
+            serves = set(claim.provenance.get("criterion_keys", ()))
+            root = roots[str(claim.id)]
+            if not serves & brief.parent_keys or root in served or root in claims:
+                continue  # the same fact already serves this criterion, or is offered
+            if not keys <= set(passage.provenance.get("extracted_for", [])):
+                continue  # not yet processed: ordinary extraction offers it
+            offered = passage.provenance.get("reuse_offered", {})
+            if all(str(claim.id) in offered.get(k, []) for k in keys):
+                continue
+            text = passage.text or ""
+            if digest(text) != passage.content_hash:
+                raise IntegrityViolation(f"Passage {passage.id} text no longer matches its hash")
+            passages[passage.id] = PassageRow(
+                passage.id,
+                passage.source_id,
+                passage.acquisition_document_id,
+                passage.locator,
+                text,
+            )
+            claims[root] = ReusableClaim(
+                claim.id, passage.id, claim.text, claim.time_period, claim.units
+            )
+        return list(passages.values()), list(claims.values())
+
+    async def save_reoffer(
+        self,
+        brief: Brief,
+        passages: list[PassageRow],
+        picks: list[tuple[uuid.UUID, tuple[str, ...]]],
+        offered: list[ReusableClaim],
+    ) -> int:
+        """Copy the picked claims (``_reuse``) and record every claim offered on these
+        passages, picked or not, so the same offer is not made again. The passages'
+        ``extracted_for`` is left as it is."""
+        tasks = await self.criterion_tasks(brief) if picks else {}
+        keys = sorted(criterion_key(c) for c in brief.criteria)
+        ids = {p.passage_id for p in passages}
+        links = 0
+        async with self.db.transaction() as session:
+            if picks:
+                links += await self._reuse(session, brief, picks, tasks)
+            for passage_id in ids:
+                row = await session.get(SourcePassage, passage_id, with_for_update=True)
+                if row is None:
+                    continue
+                mine = [str(c.claim_id) for c in offered if c.passage_id == passage_id]
+                done = dict(row.provenance.get("reuse_offered", {}))
+                for key in keys:
+                    done[key] = sorted({*done.get(key, []), *mine})
+                row.provenance = {**row.provenance, "reuse_offered": done}
+        return links
 
     async def _reuse(
         self,
@@ -632,12 +709,11 @@ class Corpus:
         passages: list[PassageRow],
         claims: list[ClaimDraft],
         *,
-        task_id: uuid.UUID | None = None,
         reused: list[tuple[uuid.UUID, tuple[str, ...]]] | None = None,
     ) -> int:
         """Persist accepted claims and their links, then mark the passages extracted.
         One transaction, so a crash leaves the passages pending and nothing half-saved."""
-        tasks = await self.criterion_tasks(brief, task_id)
+        tasks = await self.criterion_tasks(brief)
         keys = sorted(criterion_key(c) for c in brief.criteria)
         by_id = {p.passage_id: p for p in passages}
         links = 0
@@ -705,7 +781,11 @@ class Corpus:
 
     # ------------------------------------------------------------------ verification queue
 
-    async def pending_links(self, project_id: uuid.UUID) -> list[LinkRow]:
+    async def pending_links(
+        self, project_id: uuid.UUID, keys: frozenset[str] | None = None
+    ) -> list[LinkRow]:
+        """Unverified evidence links; with ``keys``, only those of claims serving one of
+        these criteria (a verification set is one claim, so sets stay whole)."""
         async with self.db.transaction() as session:
             rows = (
                 await session.execute(
@@ -719,6 +799,7 @@ class Corpus:
                         Evidence.claim_id,
                         SourcePassage.acquisition_document_id,
                         SourcePassage.start_offset,
+                        Claim.provenance,
                     )
                     .join(Claim, Claim.id == Evidence.claim_id)
                     .outerjoin(SourcePassage, SourcePassage.id == Evidence.passage_id)
@@ -742,6 +823,7 @@ class Corpus:
                 start=r[8] or 0,
             )
             for r in rows
+            if keys is None or set((r[9] or {}).get("criterion_keys") or ()) & keys
         ]
 
     async def save_verdicts(
@@ -788,3 +870,29 @@ def _reading(read: SourceText | None, search_title: str, own_title: str | None) 
 def _keys(brief: Brief, criterion_ids: tuple[str, ...]) -> list[str]:
     by_id = {c.criterion_id: c for c in brief.criteria}
     return [criterion_key(by_id[i]) for i in criterion_ids]
+
+
+async def _served_roots(
+    session: AsyncSession, project_id: uuid.UUID, keys: set[str]
+) -> tuple[dict[str, str], set[str]]:
+    """Each claim's original (following ``reused_from`` copies back to the claim first
+    written from a passage), and the originals already serving any of ``keys``. A
+    reused copy is the same fact as its original, so it is never offered back to a
+    criterion its original (or another copy of it) already serves."""
+    rows = (
+        await session.execute(
+            select(Claim.id, Claim.provenance).where(Claim.project_id == project_id)
+        )
+    ).all()
+    parent = {str(i): p.get("reused_from") for i, p in rows}
+
+    def root(claim_id: str) -> str:
+        seen: set[str] = set()
+        while (up := parent.get(claim_id)) and claim_id not in seen:
+            seen.add(claim_id)
+            claim_id = up
+        return claim_id
+
+    roots = {str(i): root(str(i)) for i, _ in rows}
+    served = {roots[str(i)] for i, p in rows if set(p.get("criterion_keys", ())) & keys}
+    return roots, served

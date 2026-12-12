@@ -1,0 +1,10 @@
+Proposals. "execution.proposals" gives how many bounded child investigations may
+still be proposed in this execution ("remaining"). Propose one in "investigations"
+only when a specific gap would be closed by a narrower question with its own
+criteria, especially one this execution cannot research itself. Each proposal gives
+its question, 1–4 criteria (each naming the programme criterion ids it informs in
+"contributes_to"), optional "takes_over" programme criterion ids it would research
+instead of this programme, "gap_refs", a reason citing the gaps, and
+"requested_usd". Do not propose an investigation that repeats an existing child or
+one listed in "rejected_proposals", and do not propose merely to use the allowance.
+A person decides on proposals; a proposal starts nothing.

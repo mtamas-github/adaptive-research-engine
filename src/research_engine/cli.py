@@ -10,6 +10,7 @@ import shutil
 import sys
 import uuid
 from collections.abc import Coroutine
+from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -18,20 +19,15 @@ import typer
 from alembic import command
 from alembic.config import Config as AlembicConfig
 from dotenv import load_dotenv
-from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 from pydantic import ValidationError
 from rich.console import Console
 from sqlalchemy import select, text
 
-from research_engine.config import Configuration, Settings, load_configuration
+from research_engine.config import Settings, load_configuration
 from research_engine.db.models import (
     AuditEvent,
     DocumentationEvent,
-    HumanReview,
-    InvestigationPlan,
     ProjectDocument,
-    ResearchAssessment,
-    ResearchBudget,
     ResearchDomain,
     ResearchProject,
     ResearchRun,
@@ -39,14 +35,12 @@ from research_engine.db.models import (
 )
 from research_engine.db.session import Database
 from research_engine.observability import configure_logging
-from research_engine.providers.openai import StructuredProvider
+from research_engine.pipeline.errors import ConfigError
 from research_engine.services.documentation import DocumentationService, DocumentGenerationError
 from research_engine.services.documents import DocumentStore
 from research_engine.services.importing import import_project
 from research_engine.services.reporting import export_project, json_value, row_dict
-from research_engine.services.reviews import resolve_review
 from research_engine.services.tasks import TaskRepository
-from research_engine.workflow.engine import Engine
 
 app = typer.Typer(no_args_is_help=True, pretty_exceptions_enable=False)
 console = Console()
@@ -57,12 +51,10 @@ for group_name in (
     "project",
     "task",
     "run",
-    "review",
     "budget",
     "documents",
     "domain",
-    "plan",
-    "assessment",
+    "investigation",
 ):
     group = typer.Typer(no_args_is_help=True)
     app.add_typer(group, name=group_name)
@@ -109,17 +101,11 @@ def identifier(value: str) -> uuid.UUID:
         raise typer.BadParameter("Expected a UUID") from None
 
 
-async def init_checkpoints(settings: Settings) -> None:
-    async with AsyncPostgresSaver.from_conn_string(settings.checkpoint_url) as saver:
-        await saver.setup()
-
-
 @for_group["db"].command("init")
 def db_init() -> None:
-    """Apply application migrations and initialise isolated graph checkpoint tables."""
+    """Apply application migrations."""
     db_migrate()
-    execute(init_checkpoints(Settings()))
-    console.print("Database and checkpoints initialised")
+    console.print("Database initialised")
 
 
 @for_group["db"].command("migrate")
@@ -147,8 +133,6 @@ def doctor(
         for package in (
             "sqlalchemy",
             "alembic",
-            "langgraph",
-            "langgraph-checkpoint-postgres",
             "openai",
         ):
             console.print(f"{package}: {importlib.metadata.version(package)}")
@@ -158,7 +142,7 @@ def doctor(
                 await connection.execute(text("SELECT 1"))
                 ready = await connection.scalar(
                     text(
-                        "SELECT to_regclass('research.projects') IS NOT NULL AND to_regclass('checkpoints.checkpoints') IS NOT NULL AND to_regclass('research.document_revisions') IS NOT NULL AND to_regclass('research.task_domains') IS NOT NULL AND (SELECT count(*) FROM information_schema.columns WHERE table_schema='research' AND table_name='runs' AND column_name IN ('active_seconds','active_started_at')) = 2"
+                        "SELECT to_regclass('research.projects') IS NOT NULL AND to_regclass('research.document_revisions') IS NOT NULL AND to_regclass('research.task_domains') IS NOT NULL AND (SELECT count(*) FROM information_schema.columns WHERE table_schema='research' AND table_name='runs' AND column_name IN ('active_seconds','active_started_at')) = 2"
                     )
                 )
                 if not ready:
@@ -288,39 +272,6 @@ def project_show(project_id: str) -> None:
     execute(show_record(ResearchProject, project_id))
 
 
-@for_group["task"].command("add")
-def task_add(
-    project_id: str,
-    question: str,
-    priority: int = typer.Option(50, min=0, max=100),
-    cost: float = typer.Option(1, min=0.000001),
-    depends_on: list[str] = typer.Option([]),
-    criteria: str = "Source-backed answer or explicit blocker",
-    domain: list[str] = typer.Option([], help="Project domain UUID; repeat for multiple domains"),
-) -> None:
-    async def work() -> None:
-        from decimal import Decimal
-
-        database = Database(Settings().database_url)
-        try:
-            async with database.transaction() as session:
-                repo = TaskRepository(session, identifier(project_id))
-                task, created = await repo.add(
-                    question,
-                    priority=priority,
-                    estimated_cost=Decimal(str(cost)),
-                    completion_criteria=criteria,
-                    domain_ids=[identifier(key) for key in domain] or None,
-                )
-                for dependency in depends_on:
-                    await repo.depend(task.id, identifier(dependency))
-                show({"created": created, "task": row_dict(task)})
-        finally:
-            await database.close()
-
-    execute(work())
-
-
 @for_group["task"].command("list")
 def task_list(project_id: str) -> None:
     execute(list_records(ResearchTask, project_id))
@@ -331,227 +282,55 @@ def task_show(project_id: str, task_id: str) -> None:
     execute(show_record(ResearchTask, task_id, project_id))
 
 
-async def drive_run(
-    project_id: str | None,
-    run_id: str | None,
-    profile: str | None = None,
-    approved_models: list[str] | None = None,
-    *,
-    allow_paid: bool = False,
-) -> None:
-    if not allow_paid:
-        raise ValueError("Live execution requires --allow-paid. Validation and exports are unpaid.")
-    settings = Settings()
-    database = Database(settings.database_url)
-    try:
-        run = None
-        if run_id:
-            async with database.transaction() as session:
-                run = await session.get(ResearchRun, identifier(run_id))
-                if run is None:
-                    raise ValueError("Unknown run")
-                if run.provenance.get("execution_protocol") != "canonical-v1":
-                    raise ValueError(
-                        "Historical investigation is archived and readable/exportable; create a fresh canonical run"
-                    )
-                config = Configuration.model_validate(run.settings)
-        else:
-            config = load_configuration(settings.config_dir, profile or settings.execution_profile)
-        for name in approved_models or []:
-            if name not in config.models or not config.models[name].requires_approval:
-                raise ValueError(
-                    "--approve-model must name an approval-required configured profile"
-                )
-        # Each actual operation validates its own endpoint/credential. Unused legacy or
-        # disabled optional assignments do not become mandatory installation requirements.
-        engine = Engine(
-            database,
-            settings,
-            config,
-            StructuredProvider(
-                config, settings.prompt_dir, approved_profiles=frozenset(approved_models or [])
-            ),
-        )
-        if not run_id:
-            run = await engine.create_run(identifier(project_id or ""), mode="live")
-            console.print(f"Run: {run.id}")
-        assert run is not None
-        if approved_models:
-            async with database.transaction() as session:
-                session.add(
-                    AuditEvent(
-                        project_id=run.project_id,
-                        run_id=run.id,
-                        actor="human",
-                        event="premium_model_approved",
-                        details={
-                            "profiles": approved_models,
-                            "scope": "this driver invocation",
-                            "automatic_escalation": False,
-                        },
-                    )
-                )
-        await engine.invoke(run.id, resume=bool(run_id))
-        await show_record(ResearchRun, str(run.id))
-        from research_engine.services.run_diagnostics import run_diagnostics
-
-        diagnostics = await run_diagnostics(database, run.id)
-        for failed in diagnostics["executions"]:
-            if failed.get("status") == "failed":
-                failure = failed.get("failure") or {}
-                console.print(
-                    f"Operation {failed['operation_key']}: {failure.get('category', failed.get('error'))}; stage: {failure.get('stage', 'not recorded')}. {failure.get('message', '')}"
-                )
-        if diagnostics["status"] == "failed":
-            failure = diagnostics.get("failure") or {}
-            raise ValueError(
-                f"Run {run.id} failed: {failure.get('message', diagnostics['stop_reason'])}. Inspect: research-engine run diagnostics {run.id}"
-            )
-    finally:
-        await database.close()
-
-
-@for_group["run"].command("start")
-def run_start(
-    project_id: str,
-    profile: str | None = typer.Option(None),
-    approve_model: list[str] = typer.Option([]),
-    allow_paid: bool = False,
-) -> None:
-    execute(drive_run(project_id, None, profile, approve_model, allow_paid=allow_paid))
-
-
-@for_group["run"].command("resume")
-def run_resume(
-    run_id: str, approve_model: list[str] = typer.Option([]), allow_paid: bool = False
-) -> None:
-    execute(drive_run(None, run_id, approved_models=approve_model, allow_paid=allow_paid))
-
-
 @for_group["run"].command("status")
 def run_status(run_id: str) -> None:
     execute(show_record(ResearchRun, run_id))
 
 
-async def control_run(run_id: str, status: str) -> None:
-    database = Database(Settings().database_url)
-    try:
-        async with database.transaction() as session:
-            candidate = await session.get(ResearchRun, identifier(run_id))
-            if candidate is None:
-                raise ValueError("Unknown run")
-            await TaskRepository(session, candidate.project_id).project_lock()
-            run = await session.scalar(
-                select(ResearchRun)
-                .where(ResearchRun.id == identifier(run_id))
-                .with_for_update()
-                .execution_options(populate_existing=True)
-            )
-            if run is None or run.status not in {"created", "running", "paused", "review"}:
-                raise ValueError("Run is not active")
-            if status == "cancelled":
-                from research_engine.services.budgets import BudgetManager
-                from research_engine.services.tasks import transition
-
-                running = list(
-                    await session.scalars(
-                        select(ResearchTask).where(
-                            ResearchTask.project_id == run.project_id,
-                            ResearchTask.status == "running",
-                        )
-                    )
-                )
-                for task in running:
-                    if task.provenance.get("run_id") == str(run.id):
-                        await BudgetManager(session, run.project_id).settle(
-                            run.id,
-                            task.id,
-                            Decimal(str(task.provenance.get("reservation", task.estimated_cost))),
-                            Decimal(str(task.provenance.get("reservation", task.estimated_cost))),
-                            operation_key=f"{task.id}:attempt:{task.attempt_count}",
-                            provider="unknown",
-                            cost_kind="estimated",
-                        )
-                        transition(task, "cancelled")
-            run.status = status
-            run.stop_reason = "human_" + status
-            if status == "cancelled":
-                from research_engine.services.runtime import utc_now
-
-                run.ended_at = utc_now()
-            session.add(
-                AuditEvent(
-                    project_id=run.project_id, run_id=run.id, actor="human", event="run_" + status
-                )
-            )
-            console.print(f"Run {status}; in-flight operations finish at the next task boundary")
-    finally:
-        await database.close()
-
-
-@for_group["run"].command("pause")
-def run_pause(run_id: str) -> None:
-    execute(control_run(run_id, "paused"))
-
-
 @for_group["run"].command("cancel")
 def run_cancel(run_id: str) -> None:
-    execute(control_run(run_id, "cancelled"))
+    """Cancel an unfinished run (a waiting programme included); its execution closes."""
 
-
-@for_group["review"].command("list")
-def review_list(project_id: str) -> None:
-    execute(list_records(HumanReview, project_id))
-
-
-@for_group["review"].command("resolve")
-def review_resolve(
-    review_id: str,
-    action: str,
-    note: str = typer.Option(...),
-    modification: str | None = None,
-    investigation: str | None = None,
-    investigation_task_id: str | None = None,
-) -> None:
     async def work() -> None:
+        from research_engine.pipeline.investigations import cancel as cancel_execution
+
         database = Database(Settings().database_url)
         try:
-            await resolve_review(
-                database,
-                identifier(review_id),
-                action,
-                note=note,
-                modification=modification,
-                investigation=investigation,
-                investigation_task_id=identifier(investigation_task_id)
-                if investigation_task_id
-                else None,
-            )
-            from research_engine.services.documentation import DocumentationService
-
             async with database.transaction() as session:
-                review_record = await session.get(HumanReview, identifier(review_id))
-                assert review_record
-                review_project_id = review_record.project_id
-            settings = Settings()
-            defaults = load_configuration(
-                settings.config_dir, settings.execution_profile
-            ).documentation
-            await DocumentationService(database, settings.artifact_dir, defaults).process_pending(
-                review_project_id
-            )
-            console.print(
-                "Human resolution recorded and affected documents updated; use run resume to continue"
-            )
+                candidate = await session.get(ResearchRun, identifier(run_id))
+                if candidate is None:
+                    raise ValueError("Unknown run")
+                await TaskRepository(session, candidate.project_id).project_lock()
+                run = await session.scalar(
+                    select(ResearchRun)
+                    .where(ResearchRun.id == identifier(run_id))
+                    .with_for_update()
+                    .execution_options(populate_existing=True)
+                )
+                if run is None or run.status not in {
+                    "created",
+                    "running",
+                    "paused",
+                    "review",
+                    "waiting",
+                }:
+                    raise ValueError("Run is not active")
+                await cancel_execution(session, run)
+                run.status, run.stop_reason = "cancelled", "human_cancelled"
+                run.ended_at = datetime.now(UTC)
+                session.add(
+                    AuditEvent(
+                        project_id=run.project_id,
+                        run_id=run.id,
+                        actor="human",
+                        event="run_cancelled",
+                    )
+                )
+                console.print("Run cancelled; an in-flight call finishes before the driver stops")
         finally:
             await database.close()
 
     execute(work())
-
-
-@for_group["budget"].command("show")
-def budget_show(project_id: str) -> None:
-    execute(list_records(ResearchBudget, project_id))
 
 
 @app.command("export")
@@ -795,15 +574,12 @@ def main() -> None:
     load_dotenv(override=False)
     configure_logging()
     try:
-        settings = Settings()
+        Settings()
     except ValidationError:
         console.print(
             "[red]Invalid application settings; inspect environment variables and .env[/red]"
         )
         raise typer.Exit(2) from None
-    if not settings.langsmith_tracing:
-        os.environ["LANGCHAIN_TRACING_V2"] = "false"
-        os.environ["LANGSMITH_TRACING"] = "false"
 
 
 @for_group["project"].command("schema")
@@ -846,111 +622,6 @@ def project_validate(spec: Path = typer.Argument(..., exists=True)) -> None:
         work()
 
     execute(validate())
-
-
-@for_group["plan"].command("list")
-def plan_list(project_id: str) -> None:
-    execute(list_records(InvestigationPlan, project_id))
-
-
-@for_group["plan"].command("show")
-def plan_show(project_id: str, plan_id: str) -> None:
-    execute(show_record(InvestigationPlan, plan_id, project_id))
-
-
-@for_group["assessment"].command("list")
-def assessment_list(project_id: str) -> None:
-    execute(list_records(ResearchAssessment, project_id))
-
-
-@for_group["run"].command("completion")
-def run_completion(run_id: str) -> None:
-    """Show the persisted distinction between run termination and investigation completion."""
-
-    async def work() -> None:
-        database = Database(Settings().database_url)
-        try:
-            async with database.transaction() as session:
-                run = await session.get(ResearchRun, identifier(run_id))
-                if run is None:
-                    raise ValueError("Unknown run")
-                from research_engine.services.runtime import timing_summary
-
-                show(
-                    {
-                        **run.provenance.get(
-                            "completion_assessment",
-                            {"investigation_status": "in_progress", "run_status": run.status},
-                        ),
-                        **timing_summary(run),
-                        "run_status": run.status,
-                        "stop_reason": run.stop_reason,
-                    }
-                )
-        finally:
-            await database.close()
-
-    execute(work())
-
-
-@for_group["run"].command("diagnostics")
-def run_failure_diagnostics(run_id: str) -> None:
-    """Inspect safe failure causes, attempts, input artifacts and budget state; no API calls."""
-    from research_engine.services.run_diagnostics import run_diagnostics
-
-    async def work() -> None:
-        database = Database(Settings().database_url)
-        try:
-            show(await run_diagnostics(database, identifier(run_id)))
-        finally:
-            await database.close()
-
-    execute(work())
-
-
-@for_group["plan"].command("repair")
-def plan_repair(
-    plan_id: str,
-    file: Path = typer.Option(..., exists=True),
-    note: str = typer.Option(...),
-    validate_only: bool = False,
-) -> None:
-    """Validate a bounded replacement proposal; submit for human review without inference."""
-    import yaml
-
-    from research_engine.services.strategy import submit_repair
-
-    async def work() -> None:
-        database = Database(Settings().database_url)
-        try:
-            show(
-                await submit_repair(
-                    database,
-                    identifier(plan_id),
-                    yaml.safe_load(await asyncio.to_thread(file.read_text)),
-                    note,
-                    validate_only=validate_only,
-                )
-            )
-        finally:
-            await database.close()
-
-    execute(work())
-
-
-@for_group["budget"].command("reconcile")
-def budget_reconcile(run_id: str) -> None:
-    """Inspect actual, estimated, reserved and unknown costs without editing the ledger."""
-    from research_engine.services.expenditure import reconcile
-
-    async def work() -> None:
-        database = Database(Settings().database_url)
-        try:
-            show(await reconcile(database, identifier(run_id)))
-        finally:
-            await database.close()
-
-    execute(work())
 
 
 @for_group["budget"].command("summary")
@@ -1117,7 +788,7 @@ def export_research_command(
     execute(work())
 
 
-pipeline_group = typer.Typer(no_args_is_help=True, help="Replacement research pipeline.")
+pipeline_group = typer.Typer(no_args_is_help=True, help="Factual research pipeline.")
 app.add_typer(pipeline_group, name="pipeline")
 
 
@@ -1171,6 +842,7 @@ async def _pipeline_run(
                 preferred_domains=tuple(scope.preferred_domains),
             ),
             fetch=SafeFetch(loaded.brief.source_policy),
+            artifact_dir=settings.artifact_dir,
         )
         outcome = await run_pipeline(
             loaded.brief, deps, run_id=identifier(run_id) if run_id else None
@@ -1181,8 +853,113 @@ async def _pipeline_run(
     finally:
         await database.close()
     report = settings.artifact_dir / "pipeline" / f"{outcome.run_id}.md"
-    report.parent.mkdir(parents=True, exist_ok=True)
-    report.write_text(outcome.report_markdown)
     console.print(f"Run: {outcome.run_id}")
     console.print(outcome.summary())
     console.print(f"Report: {report}")
+    if outcome.dossier_markdown:
+        console.print(f"Dossier: {report.with_suffix('.dossier.md')}")
+
+
+# --------------------------------------------------------------------------- investigations
+# A person's actions on persistent investigations (programmes and their children).
+# Automation never closes, defers, cancels, blocks or reopens one.
+
+
+async def _investigation_action(task_id: str, action: str, *args: str) -> None:
+    from research_engine.pipeline import investigations
+
+    database = Database(Settings().database_url)
+    try:
+        async with database.transaction() as session:
+            task = await getattr(investigations, action)(session, identifier(task_id), *args)
+            console.print(f"Investigation {task.id}: {task.status}")
+    except ConfigError as error:
+        console.print(f"[red]{error}[/red]")
+        raise typer.Exit(2) from None
+    finally:
+        await database.close()
+
+
+@for_group["investigation"].command("list")
+def investigation_list(project_id: str) -> None:
+    async def work() -> None:
+        database = Database(Settings().database_url)
+        try:
+            async with database.transaction() as session:
+                rows = await session.scalars(
+                    select(ResearchTask)
+                    .where(
+                        ResearchTask.project_id == identifier(project_id),
+                        ResearchTask.reason == "investigation",
+                    )
+                    .order_by(ResearchTask.depth, ResearchTask.created_at)
+                )
+                for task in rows:
+                    record = task.provenance
+                    reason = record.get("blocked_reason")
+                    console.print(
+                        f"{task.id}  {record.get('role')}  {task.status}"
+                        + (f" ({reason})" if task.status == "blocked" and reason else "")
+                        + f"  coverage {record.get('coverage', 'not_assessed')}  {task.text}"
+                    )
+        finally:
+            await database.close()
+
+    execute(work())
+
+
+@for_group["investigation"].command("show")
+def investigation_show(task_id: str) -> None:
+    async def work() -> None:
+        database = Database(Settings().database_url)
+        try:
+            async with database.transaction() as session:
+                task = await session.get(ResearchTask, identifier(task_id))
+                if task is None or task.provenance.get("kind") != "investigation":
+                    raise ConfigError(f"No investigation {task_id}")
+                console.print(json.dumps({"status": task.status, **task.provenance}, indent=2))
+        except ConfigError as error:
+            console.print(f"[red]{error}[/red]")
+            raise typer.Exit(2) from None
+        finally:
+            await database.close()
+
+    execute(work())
+
+
+@for_group["investigation"].command("approve")
+def investigation_approve(task_id: str, usd: str = typer.Option(...)) -> None:
+    """Approve a proposed child and authorise one execution of it."""
+    execute(_investigation_action(task_id, "approve", usd))
+
+
+@for_group["investigation"].command("reject")
+def investigation_reject(task_id: str) -> None:
+    execute(_investigation_action(task_id, "reject"))
+
+
+@for_group["investigation"].command("defer")
+def investigation_defer(task_id: str) -> None:
+    execute(_investigation_action(task_id, "defer"))
+
+
+@for_group["investigation"].command("authorise")
+def investigation_authorise(task_id: str, usd: str = typer.Option(...)) -> None:
+    """Authorise one more execution of a child investigation."""
+    execute(_investigation_action(task_id, "authorise", usd))
+
+
+@for_group["investigation"].command("close")
+def investigation_close(task_id: str) -> None:
+    execute(_investigation_action(task_id, "close"))
+
+
+@for_group["investigation"].command("reopen")
+def investigation_reopen(task_id: str) -> None:
+    execute(_investigation_action(task_id, "reopen"))
+
+
+@for_group["investigation"].command("block")
+def investigation_block(task_id: str, reason: str = typer.Option(...)) -> None:
+    """Block an investigation: awaiting_input or access_blocked."""
+    execute(_investigation_action(task_id, "block", reason))

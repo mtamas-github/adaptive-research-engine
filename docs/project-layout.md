@@ -14,7 +14,7 @@ projects/<project UUID>/
       manifest.json
 ```
 
-The PostgreSQL project owns the knowledge, source permissions, task states, decisions, budget ledger and audit trail. LangGraph stores checkpoints by run UUID. The database stores the hash and location of each managed object. Exported files are read-only views. Exporting a second time creates a new timestamped view. Keep credentials in the application environment and shared migrations, model profiles and operating documentation at application level.
+The PostgreSQL project owns the knowledge, source permissions, task states, decisions, budget ledger and audit trail. Pipeline runs resume from their persisted state in that database. The database stores the hash and location of each managed object. Exported files are read-only views. Exporting a second time creates a new timestamped view. Keep credentials in the application environment and shared migrations, model profiles and operating documentation at application level.
 
 Before project creation a reviewed definition can live in a named folder under `projects/`. After import, place its inputs under the assigned UUID or link the UUID's `inputs` directory to that reviewed input directory. The application freezes the specification hash and effective settings at import. This avoids a second editable definition. A new import starts with its own UUID and empty research knowledge.
 

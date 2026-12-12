@@ -24,8 +24,8 @@ from research_engine.pipeline import errors
 from research_engine.pipeline.brief import Action, Brief, Criterion, Limits, Mode, SourcePolicy
 from research_engine.pipeline.schemas import (
     ExtractionChoices,
-    QueryPlan,
     ResearchNarrative,
+    ResearchPlan,
     RoundAssessment,
     VerificationChoices,
 )
@@ -107,12 +107,12 @@ async def test_reply_builders_produce_valid_schema_json():
             "planner": plan_queries(("loans", "en")),
             "extractor": extract_each_passage(),
             "verifier": verify_all(),
-            "assessor": assess_from_evidence([("more", "hu")]),
+            "assessor": assess_from_evidence(),
             "writer": write_per_evidence(invalid=1),
         }
     )
-    plan = QueryPlan.model_validate_json(
-        (await model.complete("planner", {"criteria": CRITERIA}, QueryPlan)).text
+    plan = ResearchPlan.model_validate_json(
+        (await model.complete("planner", {"criteria": CRITERIA}, ResearchPlan)).text
     )
     assert plan.queries[0].criterion_ids == ["c1", "c2"]
 
@@ -144,7 +144,7 @@ async def test_reply_builders_produce_valid_schema_json():
     states = {a.criterion_id: a for a in assessment.criteria}
     assert states["c1"].state == "answered"
     assert states["c2"].state == "unanswered"
-    assert states["c2"].next_queries[0].language == "hu"
+    assert states["c2"].gaps[0].text == "No supporting evidence"
 
     narrative = ResearchNarrative.model_validate_json(
         (
@@ -163,9 +163,9 @@ async def test_scripted_model_sequences_errors_crashes_and_tokens():
         tokens_by_role={"planner": [(1, 2), (3, None)]},
     )
     with pytest.raises(errors.ProviderError) as failure:
-        await model.complete("planner", {}, QueryPlan)
+        await model.complete("planner", {}, ResearchPlan)
     assert failure.value.retryable and failure.value.status == 429
-    reply = await model.complete("planner", {}, QueryPlan)
+    reply = await model.complete("planner", {}, ResearchPlan)
     assert reply.input_tokens == 3 and not reply.usage_known
     assert model.count("planner") == 2
 

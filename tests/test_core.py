@@ -12,11 +12,11 @@ from research_engine.cli import app
 from research_engine.config import Configuration, ModelProfile, Settings, load_configuration
 from research_engine.db.models import Base, ResearchTask
 from research_engine.observability import metadata_only
-from research_engine.providers.openai import strict_schema
+from research_engine.pipeline.adapters import strict_schema
+from research_engine.pipeline.investigations import transition
 from research_engine.services.documents import DocumentStore
-from research_engine.services.knowledge import passage_present
 from research_engine.services.retrieval import UnsafeURL, canonical_url, extract_text
-from research_engine.services.tasks import canonical_key, transition, would_cycle
+from research_engine.services.tasks import canonical_key
 
 
 @pytest.mark.parametrize(
@@ -62,11 +62,6 @@ def test_config_files():
     assert config.fingerprint() == load_configuration(Path("config")).fingerprint()
 
 
-def test_tracing_explicit_consent():
-    with pytest.raises(ValidationError):
-        Settings(langsmith_tracing=True, allow_sensitive_tracing=False)
-
-
 def test_database_backend_required():
     with pytest.raises(ValidationError):
         Settings(database_url="sqlite://")
@@ -109,18 +104,6 @@ def test_document_storage(tmp_path):
     Path(location).write_bytes(b"tampered")
     with pytest.raises(ValueError):
         store.read(project, location, digest)
-
-
-def test_empty_passage_is_not_evidence():
-    assert not passage_present("", "anything")
-    assert passage_present("retained", "exact retained original")
-
-
-def test_task_dag_cycle():
-    a, b, c = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
-    assert would_cycle([(a, b), (b, c)], c, a)
-    assert not would_cycle([(a, b)], c, a)
-    assert would_cycle([], a, a)
 
 
 def test_duplicate_normalisation():
@@ -174,8 +157,25 @@ def test_logs_metadata_only():
     assert result == {"event": "test", "project_id": "x"}
 
 
-def test_cli_help():
+def test_cli_offers_pipeline_operations_and_not_the_retired_controller():
     result = CliRunner().invoke(app, ["--help"])
     assert result.exit_code == 0
-    for name in ("doctor", "db", "models", "project", "task", "run", "review", "budget", "export"):
+    for name in (
+        "doctor",
+        "db",
+        "models",
+        "project",
+        "task",
+        "run",
+        "budget",
+        "export",
+        "documents",
+        "domain",
+        "investigation",
+        "pipeline",
+    ):
         assert name in result.stdout
+    groups = {group.name for group in app.registered_groups}
+    assert not {"review", "plan", "assessment"} & groups
+    run = next(g.typer_instance for g in app.registered_groups if g.name == "run")
+    assert {c.name for c in run.registered_commands} == {"status", "cancel", "export-research"}

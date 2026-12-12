@@ -10,14 +10,12 @@ Application settings use Pydantic Settings, environment prefix `ARE_`, and optio
 | Setting | Default | Purpose |
 |---|---|---|
 | `ARE_DATABASE_URL` | local asyncpg PostgreSQL URL | Application records |
-| `ARE_CHECKPOINT_URL` | local psycopg URL with checkpoints search path | Durable LangGraph state |
 | `ARE_CONFIG_DIR` | `config` | Independent configuration files |
 | `ARE_EXECUTION_PROFILE` | execution.yaml default (balanced) | Economy/Balanced/Deep selection |
 | `ARE_STORAGE_DIR` | `data/documents` | Original immutable snapshots |
 | `ARE_ARTIFACT_DIR` | `artifacts` | Reports and external-result receipts |
-| `ARE_PROMPT_DIR` | packaged prompts | Optional `ROLE.txt` overrides |
-| `ARE_LANGSMITH_TRACING` | false | Opt-in graph tracing |
-| `ARE_ALLOW_SENSITIVE_TRACING` | false | Required explicit consent for tracing |
+
+The retired strategic controller's `ARE_CHECKPOINT_URL`, `ARE_PROMPT_DIR`, `ARE_LANGSMITH_TRACING` and `ARE_ALLOW_SENSITIVE_TRACING` are no longer read; an environment that still sets them is accepted and ignored.
 
 Unknown YAML fields fail validation. Configuration snapshots and hashes are stored on each run. Resume uses the stored settings; editing YAML affects new runs. Secrets are read from the current environment and are never copied into snapshots. Prompt hashes are recorded per execution.
 

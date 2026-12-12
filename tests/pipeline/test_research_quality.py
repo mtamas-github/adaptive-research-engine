@@ -589,7 +589,7 @@ async def test_a_split_report_is_consolidated_into_one(harness):
     writer_calls = [r for role, r in model.calls if role == "writer"]
     assert len(writer_calls) >= 3 and "statements" in writer_calls[-1]
     assert all("part" in r for r in writer_calls[:-1])
-    assert "## Answer" in report.markdown and "Direct answer from S1." in report.markdown
+    assert "## Executive summary" in report.markdown and "Direct answer from S1." in report.markdown
     assert "No drought dataset was identified." not in report.markdown
     assert "| Subject | Detail | Sources |" in report.markdown
     headings = re.findall(r"^### (.+)$", report.markdown, re.M)

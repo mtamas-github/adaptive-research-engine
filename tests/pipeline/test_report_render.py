@@ -42,7 +42,7 @@ def facts(denials: dict[str, str], retained: int) -> Facts:
 
 def test_criteria_show_status_and_gaps_not_the_assessor_answer():
     markdown = render(BRIEF, [], facts({}, 0))
-    assert "**Name the loans**: partial. Missing: Interest rates are not established" in markdown
+    assert "| Name the loans | partial | Interest rates are not established |" in markdown
     assert "E3" not in markdown and "Answer text" not in markdown
 
 
@@ -71,10 +71,13 @@ def test_gaps_citing_request_labels_are_dropped():
         state="partial",
         answer="Loan A exists",
         evidence_refs=["E1"],
-        gaps=["E1 gives no rate", "Interest rates are not established", "Route E75 detail"],
-        next_queries=[],
+        gaps=[
+            {"text": "E1 gives no rate"},
+            {"text": "Interest rates are not established"},
+            {"text": "Route E75 detail"},
+        ],
     )
 
-    state = _state(row, {"E1": item})
+    state = _state(row, {"E1": [item]})
 
     assert state.gaps == ("Interest rates are not established", "Route E75 detail")

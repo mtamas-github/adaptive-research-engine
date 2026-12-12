@@ -24,14 +24,34 @@ from research_engine.pipeline.boundary import FetchedPage, ModelReply, Role, Sea
 from research_engine.pipeline.brief import SourcePolicy
 from research_engine.pipeline.errors import ConfigError, ProviderError
 from research_engine.pipeline.policy import decide
-from research_engine.providers.openai import strict_schema
 from research_engine.services.retrieval import (
     HostNotFound,
+    InvalidRedirect,
     SafeRetriever,
     SourceTooLarge,
     UnsafeURL,
 )
 from research_engine.services.robots import MAX_ROBOTS_BYTES, USER_AGENT, RobotsRules, parse
+
+
+def strict_schema(schema: type[BaseModel]) -> dict[str, Any]:
+    """The model's JSON schema with every object closed and every property required."""
+    value = schema.model_json_schema()
+
+    def walk(node: Any) -> None:
+        if isinstance(node, dict):
+            if node.get("type") == "object":
+                node["additionalProperties"] = False
+                node["required"] = list(node.get("properties", {}))
+            for child in node.values():
+                walk(child)
+        elif isinstance(node, list):
+            for child in node:
+                walk(child)
+
+    walk(value)
+    return value
+
 
 RETRYABLE = frozenset({408, 409, 429, 500, 502, 503, 504})
 OPENROUTER = "https://openrouter.ai/api/v1"
@@ -252,6 +272,8 @@ class SafeFetch:
             return replace(_empty(url, visited, 0), blocked=str(blocked), robots_requests=requests)
         except HostNotFound as missing:  # on any hop, or for its robots.txt
             raise ProviderError(str(missing), retryable=False) from missing
+        except InvalidRedirect as broken:  # the source's own redirect is unusable
+            raise ProviderError(str(broken), retryable=False) from broken
         except UnsafeURL:
             return replace(_empty(url, visited, 0), robots_requests=requests)
         except SourceTooLarge:

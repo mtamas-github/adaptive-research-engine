@@ -40,6 +40,14 @@ class HostNotFound(ValueError):
     """DNS says the host does not exist (or has no address)."""
 
 
+INVALID_REDIRECT = "invalid redirect"
+
+
+class InvalidRedirect(ValueError):
+    """A redirect response gave no usable destination: no or an empty Location
+    header, a malformed destination, or a destination already visited (a loop)."""
+
+
 async def resolve(resolver: Callable[..., Awaitable[Any]], host: str, port: int) -> list[Any]:
     """Resolve ``host``: a nonexistent host raises ``HostNotFound``; a temporary
     resolver failure raises ``httpx.ConnectError`` so the usual network-error
@@ -184,7 +192,9 @@ class SafeRetriever:
                 ) as response:
                     if response.status_code in {301, 302, 303, 307, 308}:
                         redirects.append(current)
-                        current = canonical_url(urljoin(current, response.headers["location"]))
+                        current = _redirect_target(current, response.headers.get("location"))
+                        if current in redirects:
+                            raise InvalidRedirect(f"{INVALID_REDIRECT}: loop back to {current}")
                         continue
                     response.raise_for_status()
                     if int(response.headers.get("content-length", "0")) > self.max_bytes:
@@ -219,6 +229,21 @@ class SafeRetriever:
                         list(dict.fromkeys(licenses)),
                     )
             raise UnsafeURL("Too many source redirects")
+
+
+def _redirect_target(current: str, location: str | None) -> str:
+    """The canonical destination of a redirect from ``current``. Safety checks are
+    unchanged: an unsafe destination still raises ``UnsafeURL``."""
+    if not (location or "").strip():
+        raise InvalidRedirect(f"{INVALID_REDIRECT}: no destination from {current}")
+    try:
+        return canonical_url(urljoin(current, (location or "").strip()))
+    except UnsafeURL:
+        raise
+    except ValueError as error:  # urlsplit/urljoin/IDNA reject the destination
+        raise InvalidRedirect(
+            f"{INVALID_REDIRECT}: malformed destination from {current}"
+        ) from error
 
 
 def extract_text(content: bytes, *, normalize: bool = True) -> str:

@@ -204,10 +204,9 @@ async def test_report_hash_mismatch_remains_a_provenance_failure(monkeypatch, tm
 
 
 def canonical_fixture(monkeypatch, tmp_path):
-    """A canonical-v1 run with saved inputs and report; constructing an engine is spied."""
+    """A canonical-v1 run of the retired controller, with saved inputs and report."""
 
     from research_engine.config import Configuration
-    from research_engine.workflow import engine as workflow
 
     db, settings, run, data = export_fixture(monkeypatch, tmp_path)
     config = Configuration()
@@ -237,14 +236,7 @@ def canonical_fixture(monkeypatch, tmp_path):
         json.dumps({"report": "# Saved pre-evidence answer\n", "coverage": coverage}).encode(),
     )
     data["artifacts"][-1].update(content_hash=digest, location=location)
-    calls = []
-
-    class ExistingEngine:
-        def __init__(self, *args):
-            calls.append("construct-existing-engine")
-
-    monkeypatch.setattr(workflow, "Engine", ExistingEngine)
-    return db, settings, run, data, calls
+    return db, settings, run, data
 
 
 async def test_saved_synthesis_supersedes_the_attempts_it_lists(monkeypatch, tmp_path):
@@ -301,11 +293,9 @@ async def test_canonical_export_copies_saved_report_without_regenerating(monkeyp
     import copy
     from pathlib import Path
 
-    db, settings, run, data, calls = canonical_fixture(monkeypatch, tmp_path)
+    db, settings, run, data = canonical_fixture(monkeypatch, tmp_path)
     before = copy.deepcopy(data)
     root = Path(await exports.export_research_run(db, settings, run.id, tmp_path / "export"))
-    # No engine, controller, restore or reporter is constructed.
-    assert calls == []
     current = (root / "research/research-report.md").read_text()
     assert "# Saved pre-evidence answer" in current
     assert "Persisted fictional verified finding" not in current
@@ -328,7 +318,7 @@ async def test_canonical_redistribution_does_not_construct_or_open_private_repor
 ):
     from pathlib import Path
 
-    db, settings, run, _, calls = canonical_fixture(monkeypatch, tmp_path)
+    db, settings, run, _ = canonical_fixture(monkeypatch, tmp_path)
 
     def blocked(*args):
         raise AssertionError("Redistribution must not open raw artifacts")
@@ -339,7 +329,6 @@ async def test_canonical_redistribution_does_not_construct_or_open_private_repor
             db, settings, run.id, tmp_path / "export", redistribution=True
         )
     )
-    assert calls == []
     assert "Research report unavailable" in (root / "research/research-report.md").read_text()
     assert json.loads((root / "technical/report-generation.json").read_text()) == []
     assert (

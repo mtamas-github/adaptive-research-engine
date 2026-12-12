@@ -9,10 +9,19 @@ from typing import Any
 from sqlalchemy import select, text
 
 from research_engine.config_base import StrictModel
-from research_engine.db.models import AccountingAdjustment, AuditEvent, ResearchRun, UsageRecord
+from research_engine.db.models import (
+    AccountingAdjustment,
+    AuditEvent,
+    ResearchBudget,
+    ResearchRun,
+    UsageRecord,
+)
 from research_engine.db.session import Database
-from research_engine.services.accounting import CostComponents, effective_components
-from research_engine.services.budgets import BudgetManager
+from research_engine.services.accounting import (
+    CostComponents,
+    effective_components,
+    unique_receipts,
+)
 from research_engine.services.tasks import TaskRepository
 
 
@@ -92,9 +101,7 @@ async def adjust(
         assert run
         if run.active_started_at is not None:
             raise ValueError("Do not reconcile while a driver is active")
-        budgets = await BudgetManager(session, usage.project_id).budgets(
-            usage.run_id, usage.task_id
-        )
+        budgets = await historical_budgets(session, usage)
         if any(b.spent + delta < Decimal(0) for b in budgets):
             raise ValueError(
                 "Adjustment would make exposure negative; inspect historical accounting"
@@ -131,9 +138,28 @@ async def adjust(
         return {**summary, "applied": True}
 
 
-def stored_receipts(usage: UsageRecord) -> list[dict[str, Any]]:
-    from research_engine.providers.usage import unique_receipts
+async def historical_budgets(session: Any, usage: UsageRecord) -> list[ResearchBudget]:
+    """The project, run and task budget rows a historical charge was reserved against;
+    an adjustment moves their ``spent`` with it."""
+    rows = list(
+        await session.scalars(
+            select(ResearchBudget)
+            .where(
+                ResearchBudget.project_id == usage.project_id,
+                ResearchBudget.scope_id.in_([usage.project_id, usage.run_id, usage.task_id]),
+            )
+            .order_by(ResearchBudget.scope, ResearchBudget.id)
+            .with_for_update()
+        )
+    )
+    if {b.scope for b in rows} != (
+        {"project", "run", "task"} if usage.task_id else {"project", "run"}
+    ):
+        raise ValueError("Project, run and task budgets must exist before dispatch")
+    return rows
 
+
+def stored_receipts(usage: UsageRecord) -> list[dict[str, Any]]:
     receipts = [
         *usage.details.get("usage_receipts", []),
         *usage.details.get("worker_usage", {}).get("usage_receipts", []),
