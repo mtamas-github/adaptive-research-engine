@@ -351,10 +351,16 @@ then the first of: awaiting approval, awaiting input, deferred, blocked,
 exhausted. A further search value of none, a planning limit, refused sources and
 human input never produce sufficient.
 
-**Planning limit.** A gap planned `PLAN_ATTEMPTS` (3) times without new evidence
-for its criterion is exhausted, with the reason recorded. A planner reply that
-leaves gaps without work gets one correction naming them; still unaddressed,
-they are recorded as a planning limitation. A new execution may plan them again.
+**Planning limit.** A gap planned `PLAN_ATTEMPTS` (3) times without meaningful
+progress is exhausted, with the reason recorded, and its queued work is dropped.
+Progress is gap-specific: verified evidence from documents the gap's own searches
+and links retained, cited by the assessment of its criterion; evidence another
+gap's work found does not count. A planner reply that leaves gaps without work
+gets one correction naming them; still unaddressed, they are recorded as a
+planning limitation. The count is kept across executions: a new execution may
+plan an exhausted gap once more, up to `MAX_ATTEMPTS` (6) plannings in all. The
+planner may divide a gap too broad to act on into two to four narrower gaps,
+once; the parts keep its queued work and see its earlier approaches.
 
 **Persistence.** The plan is saved after planning, before dispatching work (gaps
 marked worked) and at the end of each round, so a resumed run neither plans
