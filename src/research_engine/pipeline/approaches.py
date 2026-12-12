@@ -27,7 +27,17 @@ from research_engine.pipeline.outcomes import (
     COOL_ROUNDS,
     History,
     SearchRecord,
+    search_entry,
     site_of,
+)
+
+OUTCOME_FIELDS = (
+    ("new_documents", "new documents"),
+    ("evidence", "evidence"),
+    ("already_known", "already known"),
+    ("refused", "refused"),
+    ("failed", "failed"),
+    ("unreadable", "unreadable"),
 )
 
 
@@ -91,14 +101,56 @@ def states(history: History, brief: Brief, run_id: uuid.UUID | None) -> dict[str
     return result
 
 
+def line(history: History, record: SearchRecord, run_id: uuid.UUID | None) -> str:
+    """One search and what it achieved, compactly: ``query [en]: 2 new documents, 3
+    evidence``. History for the planner; never evidence."""
+    entry = search_entry(history, record, run_id)
+    if entry.get("outcome") == "not recorded":
+        result = "outcome not recorded"
+    else:
+        parts = [f"{entry[k]} {label}" for k, label in OUTCOME_FIELDS if entry.get(k)]
+        result = ", ".join(parts) or ("no results" if not record.hits else "nothing new")
+    return f"{record.query} [{record.language}]: {result}"
+
+
+def criterion_history(
+    history: History,
+    brief: Brief,
+    run_id: uuid.UUID | None,
+    criteria: Iterable[str],
+    shown_gaps: Iterable[str],
+) -> dict[str, list[str]]:
+    """Earlier searches for each of ``criteria`` (ids), newest first, from every run of
+    the project: the searches a gap's approaches do not already show. A search
+    serving several criteria is listed under the first of them."""
+    keys = {c.criterion_id: criterion_key(c) for c in brief.criteria}
+    wanted = [c for c in criteria if c in keys]
+    shown = set(shown_gaps)
+    result: dict[str, list[str]] = {c: [] for c in wanted}
+    for record in sorted(history.searches, key=lambda r: r.at, reverse=True):
+        if shown & set(record.gap_ids):
+            continue
+        served = record_keys(brief, record)
+        owner = next((c for c in wanted if keys[c] in served), None)
+        if owner is not None:
+            result[owner].append(line(history, record, run_id))
+    return {c: lines for c, lines in result.items() if lines}
+
+
 def attempts(
-    history: History, brief: Brief, run_id: uuid.UUID | None, gap: str
+    history: History,
+    brief: Brief,
+    run_id: uuid.UUID | None,
+    gap: str,
+    lineage: Iterable[str] = (),
 ) -> list[dict[str, Any]]:
-    """What searching for one gap has achieved, per approach, for the planner."""
+    """What searching for one gap (and the broader gaps it was divided from) has
+    achieved, per approach, for the planner."""
     current = states(history, brief, run_id)
     rows: dict[str, dict[str, Any]] = {}
+    own = {gap, *lineage}
     for record in history.searches:
-        if gap not in record.gap_ids:
+        if not own & set(record.gap_ids):
             continue
         key = of_record(brief, record)
         found = [d for d in history.documents if d.found_by == record.identity]

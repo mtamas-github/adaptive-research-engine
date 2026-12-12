@@ -429,3 +429,25 @@ async def test_a_programme_continues_its_plan_in_the_next_execution(harness):
     # c1 had queued work, so the next execution's first planning did not plan it.
     first_plan = next(r for role, r in second.calls if role == "planner")
     assert not any(g["criterion_id"] == "c1" and g["plan_now"] for g in first_plan["gaps"])
+
+
+def test_childrens_research_is_bounded_oldest_searches_first():
+    from research_engine.pipeline.caller import canonical
+    from research_engine.pipeline.plan import _children
+
+    def child(n: int, searches: int) -> dict[str, Any]:
+        return {
+            "ref": f"I{n}",
+            "task": "t",
+            "research": {
+                "searched": [f"child {n} search {i} [en]: nothing new" for i in range(searches)],
+                "criteria": [{"text": "x", "state": "partial", "established": "y"}],
+            },
+        }
+
+    rows = _children((child(1, 40), child(2, 5), {"ref": "I3", "task": "t"}), 1_000)
+    assert all("task" not in r for r in rows)
+    assert len(canonical([r["research"] for r in rows[:2]])) <= 1_000
+    first, second = rows[0]["research"], rows[1]["research"]
+    assert first["searched"][0] == "child 1 search 0 [en]: nothing new"  # newest kept
+    assert first["searches_omitted"] > 0 and len(second["searched"]) == 5

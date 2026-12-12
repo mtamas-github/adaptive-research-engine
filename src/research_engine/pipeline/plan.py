@@ -25,7 +25,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
 
-from research_engine.pipeline.approaches import attempts
+from research_engine.pipeline.approaches import attempts, criterion_history
 from research_engine.pipeline.brief import Mode
 from research_engine.pipeline.caller import Validation, canonical
 from research_engine.pipeline.discovery import Query
@@ -42,6 +42,8 @@ from research_engine.pipeline.stage import Stage
 from research_engine.pipeline.work import Plan, Status
 
 BACKGROUND_CHARS = 14_000  # pending work, discovery and parent findings, at most
+HISTORY_CHARS = 8_000  # earlier searches listed under the criteria, at most
+HISTORY_SHARE = 6  # and at most 1/HISTORY_SHARE of the planner context; children's research too
 LINK_SHARE = 4  # links take at most 1/LINK_SHARE of the planner context
 ANSWER_CHARS, GAP_CHARS, GAPS = 300, 200, 3
 
@@ -79,9 +81,21 @@ async def research_plan(
     # when this execution's fetches are used up: a chosen link stays queued work.
     unread = await offers(view) if view is not None else []
     history = await load(stage.corpus.db, brief.project_id)
+    limit = stage.caller.profiles["planner"].max_context_chars
+    open_criteria = {plan.gaps[g].criterion_id for g in shown_ids}
+    searched = _searched(
+        criterion_history(history, brief, stage.run.run_id, open_criteria, shown_ids),
+        min(HISTORY_CHARS, limit // HISTORY_SHARE),
+    )
     base = {
         "question": brief.question,
-        "criteria": [_criterion(c.criterion_id, c.text, latest) for c in brief.criteria],
+        "criteria": [
+            {
+                **_criterion(c.criterion_id, c.text, latest),
+                **({"searched": searched[c.criterion_id]} if c.criterion_id in searched else {}),
+            }
+            for c in brief.criteria
+        ],
         "required_languages": list(brief.required_languages),
         "jurisdiction": brief.jurisdiction,
         "researched_here": [c.criterion_id for c in view.brief.criteria] if view else [],
@@ -98,11 +112,7 @@ async def research_plan(
         ],
         "execution": dict(stage.execution),
         **(
-            {
-                "investigations": [
-                    {k: v for k, v in i.items() if k != "task"} for i in stage.investigations
-                ]
-            }
+            {"investigations": _children(stage.investigations, limit // HISTORY_SHARE)}
             if stage.investigations
             else {}
         ),
@@ -116,7 +126,6 @@ async def research_plan(
             **{str(i["ref"]): "investigation" for i in stage.investigations},
         },
     }
-    limit = stage.caller.profiles["planner"].max_context_chars
     room = limit - len(canonical(base)) - 200
     extra = await background(stage, min(BACKGROUND_CHARS, max(room - limit // LINK_SHARE, 0)))
     request = {**base, **({"background": extra} if extra else {})}
@@ -157,6 +166,40 @@ async def research_plan(
         plan.gaps[gap_id].attempts += 1
     plan.log.append(entry)
     return planned
+
+
+def _searched(by_criterion: Mapping[str, list[str]], budget: int) -> dict[str, list[str]]:
+    """The newest earlier searches of each criterion, taken in turn across criteria,
+    within ``budget`` characters; an older search is left out before a newer one."""
+    kept: dict[str, list[str]] = {c: [] for c in by_criterion}
+    used = 0
+    for rank in range(max((len(v) for v in by_criterion.values()), default=0)):
+        for criterion, lines in by_criterion.items():
+            if rank < len(lines) and used + len(lines[rank]) + 3 <= budget:
+                kept[criterion].append(lines[rank])
+                used += len(lines[rank]) + 3
+    return {c: v for c, v in kept.items() if v}
+
+
+def _children(investigations: tuple[Mapping[str, Any], ...], budget: int) -> list[dict[str, Any]]:
+    """The child investigations for the planner, their research within ``budget``
+    characters in all: the oldest searches go first, from the child with the most."""
+    rows = [{k: v for k, v in i.items() if k != "task"} for i in investigations]
+    ran = [r for r in rows if "research" in r]
+    for row in ran:
+        row["research"] = {**row["research"], "searched": list(row["research"]["searched"])}
+
+    def size() -> int:
+        return len(canonical([r["research"] for r in ran]))
+
+    while ran and size() > budget:
+        widest = max(ran, key=lambda r: len(r["research"]["searched"]))
+        if not widest["research"]["searched"]:
+            ran.pop()["research"] = "omitted: no room in this request"
+            continue
+        widest["research"]["searched"].pop()
+        widest["research"]["searches_omitted"] = widest["research"].get("searches_omitted", 0) + 1
+    return rows
 
 
 def _criterion(criterion_id: str, text: str, latest: Assessment | None) -> dict[str, Any]:

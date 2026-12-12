@@ -304,8 +304,9 @@ async def load(db: Database, project_id: uuid.UUID) -> History:
                 pending=document_id in pending,
             )
         )
-    for event, _details, run_id, at in events:
-        if event == "round_assessed" and run_id is not None:
+    for event, details, run_id, at in events:
+        # A refresh after a child investigation is not a round of its own.
+        if event == "round_assessed" and run_id is not None and not details.get("refresh"):
             history.rounds.setdefault(run_id, []).append(at)
     return history
 
@@ -443,7 +444,7 @@ def summary(
         + sum(a.kind == "unreadable" for a in history.attempts),
         "passages_not_extracted": passages_not_extracted,
         "denied_hosts": denied_hosts,
-        "searches": [_search_entry(history, s, run_id) for s in history.searches],
+        "searches": [search_entry(history, s, run_id) for s in history.searches],
         "sites": _sites(history, cool),
         "unreachable": _unreachable_entries(history, run_id),
     }
@@ -464,7 +465,7 @@ def _unreachable_entries(history: History, run_id: uuid.UUID | None) -> list[dic
 UNREACHABLE_LISTED = 30
 
 
-def _search_entry(
+def search_entry(
     history: History, record: SearchRecord, run_id: uuid.UUID | None
 ) -> dict[str, Any]:
     entry: dict[str, Any] = {"query": record.query, "language": record.language}
@@ -532,10 +533,12 @@ def _sites(history: History, cool: dict[str, str]) -> list[dict[str, Any]]:
 
 
 def fit(discovery: dict[str, Any], max_chars: int) -> dict[str, Any]:
-    """Shrink the summary to ``max_chars`` without dropping it: earlier runs' searches
-    go first, then the oldest of this run's (the newest ten stay), then the least
-    active sites (cooling sites stay), then the reviewed-publisher list. What was
-    left out is counted."""
+    """Shrink the summary to ``max_chars`` without dropping it. Searches are research
+    history and outlast site statistics: earlier runs' searches go first (the planner
+    receives the relevant ones per criterion), then the least active sites beyond ten
+    (cooling sites stay), unreachable originals beyond ten, the oldest of this run's
+    searches beyond ten, and the reviewed-publisher list. What was left out is
+    counted."""
     value = {**discovery, "searches": list(discovery.get("searches", []))}
     value["sites"] = list(discovery.get("sites", []))
     value["unreachable"] = list(discovery.get("unreachable", []))
@@ -549,18 +552,18 @@ def fit(discovery: dict[str, Any], max_chars: int) -> dict[str, Any]:
     while size() > max_chars and any(s.get("earlier_run") for s in searches):
         searches.remove(next(s for s in searches if s.get("earlier_run")))
         omitted["searches"] += 1
-    while size() > max_chars and len(searches) > 10:
-        searches.pop(0)
-        omitted["searches"] += 1
     sites = value["sites"]
-    while size() > max_chars and len(sites) > 5:
-        index = max(i for i, s in enumerate(sites) if "cooling" not in s or i >= 5)
-        sites.pop(index)
+    while size() > max_chars and len(sites) > 10:
+        plain = [i for i, s in enumerate(sites) if "cooling" not in s]
+        sites.pop(plain[-1] if plain else len(sites) - 1)
         omitted["sites"] += 1
     gone = value["unreachable"]
     while size() > max_chars and len(gone) > 10:
         gone.pop()
         omitted["unreachable"] += 1
+    while size() > max_chars and len(searches) > 10:
+        searches.pop(0)
+        omitted["searches"] += 1
     if size() > max_chars and value.get("reviewed_publishers"):
         omitted["reviewed_publishers"] = len(value["reviewed_publishers"])
         value["reviewed_publishers"] = []

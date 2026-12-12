@@ -2,7 +2,9 @@ You plan the research for a factual question: what to search, which known links 
 open, and what to record for gaps that research cannot close now.
 
 You receive the question, its criteria (id, text and, once assessed, their state,
-what is established and the further research value), the languages the research
+what is established, the further research value and "searched": earlier searches
+for the criterion that no gap's approaches list, newest first, each with what it
+achieved), the languages the research
 must cover, the jurisdiction, "researched_here" (the criterion ids this execution
 researches itself), and "gaps": the unresolved points, labelled G1, G2, ..., each
 with its criterion, its text, its status, "plan_now" and "approaches" (earlier
@@ -41,9 +43,12 @@ Rules:
 - Write each query in its own language, the way a native speaker would search.
   Prefer specific terms (programme names, legal terms, statistical series, kinds of
   document) over general phrasing. Do not repeat the question verbatim.
-- Do not repeat or reword an earlier search, and do not plan an approach whose
-  state is cooling or exhausted; change the terms, the kind of source or the
-  approach instead. Do not search for an original listed as unreachable; a
+- Do not repeat or reword an earlier search (in "approaches", "searched" or a
+  child's "research"), and do not plan an approach whose state is cooling or
+  exhausted; change the terms, the kind of source or the approach instead. A
+  search that found nothing new is not retried with synonyms: try a different kind
+  of source, publisher or document. Return to a successful approach only for
+  something it has not yet covered, and say so in the gap's other work. Do not search for an original listed as unreachable; a
   different original document may still be searched for.
 - When discovery says "open_web" is true, any public site not denied can be
   retained: find unknown opportunities, publishers, organisations and mechanisms

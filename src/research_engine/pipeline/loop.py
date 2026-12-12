@@ -236,17 +236,19 @@ async def _round(
     stage: Stage, knowledge: Knowledge, round_no: int, plan: Plan
 ) -> StopReason | None:
     brief = stage.brief
-    worked = False
+    worked = ran = False
     if brief.programme is not None:
         # Authorised children first: nothing planned or proposed in this round can
         # pre-empt them, and the programme's own work cannot spend their allocation.
         stage, _ = await views(stage)
-        worked = bool(await programme.investigate(stage))
+        worked = ran = bool(await programme.investigate(stage))
     stage, work = await views(stage)
     worked = await _process(stage, work) or worked
     if brief.programme is not None:
         worked = await programme.reintegrate(stage) or worked
     previous = await knowledge.latest_assessment(brief)
+    if ran:
+        previous = await _refresh(stage, knowledge, plan, previous, round_no)
     statuses = await _statuses(stage, work, plan, previous)
     if due(statuses) or await _fresh_links(work, statuses):
         planned = await research_plan(stage, work, plan, statuses, previous, round_no)
@@ -288,6 +290,30 @@ async def _round(
     if stop is StopReason.DEFERRED and brief.mode is Mode.FULL and work is not None:
         return StopReason.RESOURCE_LIMIT  # searches and fetches are used up
     return stop
+
+
+async def _refresh(
+    stage: Stage, knowledge: Knowledge, plan: Plan, previous: Assessment | None, round_no: int
+) -> Assessment | None:
+    """After a child ran: reassess the programme criteria it informs, so the gaps and
+    the planner reflect what the child established and could not establish before
+    the programme plans more research. The round's own assessment still follows."""
+    affected = await programme.affected_criteria(stage)
+    criteria = tuple(c for c in stage.brief.criteria if c.criterion_id in affected)
+    if not criteria:
+        return previous
+    part = replace(stage, brief=replace(stage.brief, criteria=criteria, programme=None))
+    gaps = {cid: g for cid, g in _open_gaps(plan).items() if cid in affected}
+    result = await assess(part, knowledge, previous, gaps)
+    await knowledge.save_assessment(stage.run, part.brief, round_no, result.assessment, True)
+    observe(plan, part.brief, result.assessment, result.gaps, await knowledge.evidence(part.brief))
+    states = {**(previous.states if previous else {}), **result.assessment.states}
+    merged = {
+        c.criterion_id: states[c.criterion_id]
+        for c in stage.brief.criteria
+        if c.criterion_id in states
+    }
+    return Assessment(merged, previous.signature if previous else "")
 
 
 async def _discover(stage: Stage, work: Stage, plan: Plan, previous: Assessment | None) -> bool:

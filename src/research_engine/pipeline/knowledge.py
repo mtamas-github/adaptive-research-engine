@@ -154,8 +154,15 @@ class Knowledge:
     # ------------------------------------------------------------------ assessments
 
     async def save_assessment(
-        self, run: RunState, brief: Brief, round_no: int, assessment: Assessment
+        self,
+        run: RunState,
+        brief: Brief,
+        round_no: int,
+        assessment: Assessment,
+        refresh: bool = False,
     ) -> None:
+        """``refresh``: a reassessment of some criteria within a round (after a child
+        investigation ran), not a round of its own."""
         by_id = {c.criterion_id: criterion_key(c) for c in brief.criteria}
         async with self.db.transaction() as session:
             session.add(
@@ -166,6 +173,7 @@ class Knowledge:
                     event="round_assessed",
                     details={
                         "round": round_no,
+                        **({"refresh": True} if refresh else {}),
                         "signature": assessment.signature,
                         "criteria": {
                             by_id[cid]: _state_json(state)

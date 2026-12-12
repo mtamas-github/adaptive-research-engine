@@ -45,7 +45,9 @@ from research_engine.db.models import (
     UsageRecord,
 )
 from research_engine.db.session import Database
+from research_engine.pipeline.approaches import line
 from research_engine.pipeline.brief import Brief, Criterion, Limits, Mode
+from research_engine.pipeline.caller import canonical
 from research_engine.pipeline.corpus import criterion_key
 from research_engine.pipeline.discovery import Query
 from research_engine.pipeline.errors import ConfigError
@@ -59,8 +61,11 @@ from research_engine.pipeline.investigations import (
     programme_key,
     transition,
 )
+from research_engine.pipeline.knowledge import Knowledge
 from research_engine.pipeline.ledger import CENT_FRACTION, Bound, Kind, Purpose
 from research_engine.pipeline.outcome import CriterionState, CriterionStatus
+from research_engine.pipeline.outcomes import History
+from research_engine.pipeline.outcomes import load as load_history
 from research_engine.pipeline.schemas import ProposedInvestigation
 from research_engine.pipeline.stage import Stage
 from research_engine.pipeline.verify import verify
@@ -191,6 +196,9 @@ async def refresh(stage: Stage) -> tuple[Stage, Stage | None]:
     by_key = {criterion_key(c): c.criterion_id for c in stage.brief.criteria}
     settings = await _run_settings(stage)
     done = {d["task"] for d in settings.get("children_done") or []}
+    research = await research_summaries(
+        stage, await load_history(stage.corpus.db, stage.brief.project_id), kids
+    )
     context = tuple(
         {
             "ref": f"I{n}",
@@ -206,6 +214,7 @@ async def refresh(stage: Stage) -> tuple[Stage, Stage | None]:
             "contributes_to": sorted(
                 by_key[k] for k in c.record.get("contributes_to") or () if k in by_key
             ),
+            **({"research": research[str(c.task_id)]} if str(c.task_id) in research else {}),
         }
         for n, c in enumerate(kids, 1)
     )
@@ -225,6 +234,73 @@ async def refresh(stage: Stage) -> tuple[Stage, Stage | None]:
     if len(active) == len(stage.brief.criteria):
         return full, full
     return full, replace(full, brief=replace(stage.brief, criteria=active, programme=None))
+
+
+CHILD_SEARCHES = 15  # a child's searches shown to its programme's planner
+CHILD_CHARS = 4_000  # what one child's research may take in the planner request
+ANSWER_CHARS, GAP_CHARS, GAPS = 300, 200, 3
+
+
+async def research_summaries(
+    stage: Stage, history: History, kids: list[Child]
+) -> dict[str, dict[str, Any]]:
+    """For each child that has run, by task id: what it searched (newest first, with
+    outcomes) and, per criterion, what it established and could not establish, each
+    within ``CHILD_CHARS``. The programme's planner reads it so that it neither
+    repeats the child's research nor plans as if the child had not run."""
+    ran = [c for c in kids if c.runs]
+    if not ran:
+        return {}
+    keys = frozenset(k for c in ran for k in c.keys)
+    states = await Knowledge(stage.corpus.db).latest_states(stage.brief.project_id, keys)
+    result: dict[str, dict[str, Any]] = {}
+    for child in ran:
+        runs = {uuid.UUID(r) for r in child.runs}
+        records = sorted(
+            (r for r in history.searches if r.run_id in runs), key=lambda r: r.at, reverse=True
+        )
+        searched = [line(history, r, None) for r in records]
+        criteria = []
+        for value in (child.record.get("criteria") or {}).values():
+            state = states.get(value["key"])
+            row: dict[str, Any] = {"text": value["text"][:GAP_CHARS]}
+            if state is None:
+                row["state"] = "not_assessed"
+            else:
+                row["state"] = state.status.value
+                row["established"] = state.answer[:ANSWER_CHARS]
+                row["not_established"] = [g[:GAP_CHARS] for g in state.gaps[:GAPS]]
+            criteria.append(row)
+        summary: dict[str, Any] = {
+            "searched": searched[:CHILD_SEARCHES],
+            "criteria": criteria,
+        }
+        while len(canonical(summary)) > CHILD_CHARS and summary["searched"]:
+            summary["searched"].pop()
+        for row in criteria:
+            while len(canonical(summary)) > CHILD_CHARS and row.get("not_established"):
+                row["not_established"].pop()
+        if len(searched) > len(summary["searched"]):
+            summary["searches_omitted"] = len(searched) - len(summary["searched"])
+        result[str(child.task_id)] = summary
+    return result
+
+
+async def affected_criteria(stage: Stage) -> set[str]:
+    """Programme criteria (ids) the children that ran in this execution inform: those
+    they take over or contribute to."""
+    done = {d["task"] for d in (await _run_settings(stage)).get("children_done") or []}
+    if not done:
+        return set()
+    _, kids = await load(stage)
+    by_key = {criterion_key(c): c.criterion_id for c in stage.brief.criteria}
+    keys = {
+        k
+        for c in kids
+        if str(c.task_id) in done
+        for k in [*(c.record.get("takes_over") or ()), *(c.record.get("contributes_to") or ())]
+    }
+    return {by_key[k] for k in keys if k in by_key}
 
 
 def child_state(child: Child, done: set[str]) -> str:

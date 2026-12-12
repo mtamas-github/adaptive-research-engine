@@ -207,6 +207,25 @@ def test_the_summary_is_shrunk_not_dropped_and_keeps_what_matters():
     assert fit(discovery, 10**6) == discovery  # nothing omitted when it fits
 
 
+def test_site_statistics_give_way_before_this_runs_searches():
+    """Phase E: 97 sites filled the summary while every search was omitted. Sites
+    beyond ten (cooling ones kept) and unreachable originals go before searches."""
+    discovery: dict[str, Any] = {
+        "open_web": True,
+        "searches": [{"query": f"query {i} " + "q" * 60} for i in range(30)],
+        "sites": [{"site": f"site{i}.example", "fetches": 1, "readable": 1} for i in range(97)]
+        + [{"site": "cool.example", "cooling": "site cooling: 2 access"}],
+        "unreachable": [{"url": f"https://gone{i}.example/x"} for i in range(40)],
+    }
+    shrunk = fit(discovery, 4_500)
+    assert len(canonical({"discovery": shrunk})) <= 4_500
+    assert len(shrunk["searches"]) == 30 and "searches" not in shrunk["omitted"]
+    assert len(shrunk["sites"]) < 20 and any(s.get("cooling") for s in shrunk["sites"])
+    tighter = fit(discovery, 3_000)
+    assert len(tighter["sites"]) == 10 and len(tighter["unreachable"]) == 10
+    assert tighter["omitted"]["searches"] > 0  # searches go only after both are shed
+
+
 # --------------------------------------------------------------------------- recorded runs
 
 EMPTY = Page("<html><head><title>App</title><script>render()</script></head><body></body></html>")
@@ -492,3 +511,72 @@ def _no_plan() -> BaseModel:
     from research_engine.pipeline.schemas import ResearchPlan
 
     return ResearchPlan(queries=[])
+
+
+@INTEGRATION
+async def test_earlier_searches_reach_the_planner_when_their_gap_was_restated(harness):
+    """Phase E: searches of earlier executions were dropped from the planner's context
+    (the discovery summary sheds them first, and a gap the assessor restated without
+    naming it has no approaches). They are listed under their criterion instead."""
+    pages = {f"https://n{i}.example/p": html(f"P{i}", f"Fact {i} [c1].") for i in range(6)}
+    web = FakeWeb(
+        pages=pages, results_by_term={f"angle {i}": [f"https://n{i}.example/p"] for i in range(6)}
+    )
+    requests: list[dict[str, Any]] = []
+
+    def planner(request: dict[str, Any]) -> BaseModel:
+        requests.append(request)
+        k = len(requests)
+        return ResearchPlan(
+            queries=[
+                PlannedQuery(
+                    text=f"angle {k} " + "padding words " * 15,
+                    language="en",
+                    criterion_ids=[g["criterion_id"]],
+                    gap_refs=[g["ref"]],
+                )
+                for g in request["gaps"]
+                if g["plan_now"] and g["criterion_id"] == "c1"
+            ]
+        )
+
+    def assessor(request: dict[str, Any]) -> BaseModel:
+        n = len([r for r in requests])
+        return RoundAssessment(
+            criteria=[
+                CriterionAssessment(
+                    criterion_id=c["id"],
+                    state="partial",
+                    answer="Some",
+                    evidence_refs=[],
+                    # Restated in new words each time, without "continues".
+                    gaps=[GapReport(text=f"still missing, take {n}")],
+                )
+                for c in request["criteria"]
+            ]
+        )
+
+    brief = replace(
+        harness.brief(max_rounds=2, queries_per_round=2),
+        required_languages=("en",),
+        source_policy=open_web(),
+    )
+    model = ScriptedModel(handlers(planner=planner, assessor=assessor))
+    await run(brief, harness.deps(model, web))
+    first_run = [text for text, _ in web.searches if text.startswith("angle")]
+    assert first_run
+    count = len(requests)
+    # A later execution with a tight planner context.
+    limit = 9_000
+    deps = harness.deps(model, web, profiles={"planner": {"max_context_chars": limit}})
+    await run(brief, deps)
+    later = requests[count]
+    assert len(canonical(later)) <= limit
+    c1 = next(c for c in later["criteria"] if c["id"] == "c1")
+    gap = next(g for g in later["gaps"] if g["criterion_id"] == "c1")
+    assert not gap["approaches"]  # the restated gap has none of its own
+    listed = " ".join(c1.get("searched", []))
+    assert any(text.strip() in listed for text in first_run[-1:])
+    assert all(
+        line.endswith(("new documents", "evidence")) or ":" in line for line in c1["searched"]
+    )

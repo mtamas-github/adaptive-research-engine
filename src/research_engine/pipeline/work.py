@@ -240,6 +240,8 @@ def observe(
             del plan.gaps[gap.id]  # resolved, or its criterion is answered
     found = counts(evidence)
     for gap in plan.gaps.values():
+        if gap.criterion_id not in assessment.states:
+            continue  # a partial assessment (after a child ran) leaves other gaps as they are
         now = found[gap.criterion_id]
         if now > gap.evidence:
             gap.attempts = 0

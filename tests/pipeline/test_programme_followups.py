@@ -163,8 +163,9 @@ async def test_a_declined_child_claim_is_recorded_and_not_offered_again(harness)
 @INTEGRATION
 async def test_child_findings_are_assessed_in_the_round_that_ran_the_child(harness):
     """Authorised children run at the start of the round, before the programme's own
-    work, so the round's assessment already covers their reintegrated findings: no
-    extra assessment is needed and coverage is current."""
+    work. The programme criteria they inform are reassessed before the programme
+    plans, so its planner sees what the child established; the round's assessment
+    then covers everything and coverage is current."""
     scripted, w = model(), web()
     b = brief(harness, CHILD_K, max_rounds=1)
     outcome = await run(b, harness.deps(scripted, w))
@@ -179,7 +180,17 @@ async def test_child_findings_are_assessed_in_the_round_that_ran_the_child(harne
     programme = [
         role for role, r in scripted.calls if "c1" in [c["id"] for c in r.get("criteria", [])]
     ]
-    assert programme.count("assessor") == 1 and programme.count("planner") == 1
+    assert programme.count("assessor") == 2 and programme.count("planner") == 1
+    calls = [(role, r) for role, r in scripted.calls if role in {"assessor", "planner"}]
+    calls = [(role, r) for role, r in calls if "c1" in [c["id"] for c in r["criteria"]]]
+    # The refresh, before planning, covers only the criteria the child informs.
+    assert [role for role, _ in calls][:2] == ["assessor", "planner"]
+    assert [c["id"] for c in calls[0][1]["criteria"]] == ["c1"] and len(b.criteria) > 1
+    # The programme's planner sees what the child searched, established and left open.
+    research = calls[1][1]["investigations"][0]["research"]
+    assert any(line.startswith(TERMS["k1"]) for line in research["searched"])
+    assert research["criteria"][0]["state"] in {"answered", "partial", "unanswered"}
+    assert "established" in research["criteria"][0]
     # The child (k1) researched before the programme planned anything.
     first_programme_plan = next(
         i
@@ -209,7 +220,8 @@ async def test_coverage_is_marked_stale_when_the_final_assessment_does_not_fit(h
     programme = [
         role for role, r in scripted.calls if "c1" in [c["id"] for c in r.get("criteria", [])]
     ]
-    assert roles[-1] == "writer" and programme.count("assessor") == 0
+    # Only the refresh after the child fitted; the round's assessment did not.
+    assert roles[-1] == "writer" and programme.count("assessor") <= 1
     assert outcome.spend_usd <= b.limits.max_usd
 
 
