@@ -6,9 +6,15 @@ could serve open gaps. It never runs while it could add nothing.
 - The request carries the question, every criterion with its current state, the
   gaps (``G1``, ``G2``, ...: criterion, text, earlier search approaches with their
   outcomes, and whether it must be planned now), what this execution can do, the
-  bounded background (pending work, the discovery summary, a follow-up's parent
-  findings), unread links (``L1``, ...) and, for a programme, its child
-  investigations (``I1``, ...). Discovery and links are fitted to the room left.
+  background (pending work, source scope and permissions, a follow-up's parent
+  findings, the discovery summary), unread links (``L1``, ...) and, for a
+  programme, its child investigations (``I1``, ...).
+- Context priorities, deterministic: what is mandatory (question, criteria, scope,
+  source permissions, actions, gaps, investigations, pending work) is never left
+  out; a request that cannot hold it fails loudly. Research history (each gap's
+  approaches, then the children's research, then the criteria's other earlier
+  searches) has a reserved share; then unread links; the discovery summary's site
+  and search statistics take what is left. Whatever is left out is counted.
 - The reply gives searches and links (each naming the gaps it serves), child
   proposals and continuations (programmes only), and a disposition for any gap it
   gives no work. Everything is validated in code.
@@ -33,6 +39,7 @@ from research_engine.pipeline.errors import ModelOutputInvalid
 from research_engine.pipeline.follow import Offer, offers, pending_count, record_choices
 from research_engine.pipeline.knowledge import Assessment, Knowledge
 from research_engine.pipeline.outcomes import fit, load
+from research_engine.pipeline.programme import trim_research
 from research_engine.pipeline.schemas import (
     PlannedQuery,
     ProposedInvestigation,
@@ -41,10 +48,13 @@ from research_engine.pipeline.schemas import (
 from research_engine.pipeline.stage import Stage
 from research_engine.pipeline.work import Plan, Status
 
-BACKGROUND_CHARS = 14_000  # pending work, discovery and parent findings, at most
-HISTORY_CHARS = 8_000  # earlier searches listed under the criteria, at most
-HISTORY_SHARE = 6  # and at most 1/HISTORY_SHARE of the planner context; children's research too
+BACKGROUND_CHARS = 14_000  # the discovery summary's statistics, at most
+HISTORY_SHARE = 0.4  # research history is reserved up to this share of the planner context:
+APPROACH_SHARE, CHILD_SHARE = 0.5, 0.25  # gaps' approaches, children's research (of history)
+GAP_HISTORY_CHARS = 1_500  # one gap's approaches, at most
+APPROACH_SEARCHES = 3  # the newest searches listed per approach
 LINK_SHARE = 4  # links take at most 1/LINK_SHARE of the planner context
+MARGIN = 200
 ANSWER_CHARS, GAP_CHARS, GAPS = 300, 200, 3
 
 
@@ -83,19 +93,11 @@ async def research_plan(
     unread = await offers(view, criteria=open_criteria) if view is not None else []
     history = await load(stage.corpus.db, brief.project_id)
     limit = stage.caller.profiles["planner"].max_context_chars
-    searched = _searched(
-        criterion_history(history, brief, stage.run.run_id, open_criteria, shown_ids),
-        min(HISTORY_CHARS, limit // HISTORY_SHARE),
-    )
-    base = {
+    gaps = [plan.gaps[i] for i in shown_ids]
+    summary = await Knowledge(stage.corpus.db).discovery(brief, stage.run.run_id)
+    base: dict[str, Any] = {
         "question": brief.question,
-        "criteria": [
-            {
-                **_criterion(c.criterion_id, c.text, latest),
-                **({"searched": searched[c.criterion_id]} if c.criterion_id in searched else {}),
-            }
-            for c in brief.criteria
-        ],
+        "criteria": [_criterion(c.criterion_id, c.text, latest) for c in brief.criteria],
         "required_languages": list(brief.required_languages),
         "jurisdiction": brief.jurisdiction,
         "researched_here": [c.criterion_id for c in view.brief.criteria] if view else [],
@@ -106,14 +108,18 @@ async def research_plan(
                 "text": g.text,
                 "plan_now": g.id in required,
                 "status": statuses.get(g.id, Status.NEEDS_PLANNING).value,
-                "approaches": attempts(history, brief, stage.run.run_id, g.id, g.derived_from),
                 **({"divided_from_earlier_gap": True} if g.derived_from else {}),
             }
-            for g in (plan.gaps[i] for i in shown_ids)
+            for g in gaps
         ],
         "execution": dict(stage.execution),
         **(
-            {"investigations": _children(stage.investigations, limit // HISTORY_SHARE)}
+            {
+                "investigations": [
+                    {k: v for k, v in i.items() if k not in {"task", "research"}}
+                    for i in stage.investigations
+                ]
+            }
             if stage.investigations
             else {}
         ),
@@ -126,13 +132,45 @@ async def research_plan(
             **dict.fromkeys(labels, "gap"),
             **{str(i["ref"]): "investigation" for i in stage.investigations},
         },
+        "background": await essentials(stage, summary),
     }
-    room = limit - len(canonical(base)) - 200
-    extra = await background(stage, min(BACKGROUND_CHARS, max(room - limit // LINK_SHARE, 0)))
-    request = {**base, **({"background": extra} if extra else {})}
-    request, links = with_links(
-        request, unread, min(limit, len(canonical(request)) + limit // LINK_SHARE)
+    # Research history, within its reserved share (never at the mandatory part's cost).
+    reserve = max(min(int(limit * HISTORY_SHARE), limit - len(canonical(base)) - MARGIN), 0)
+    approaches = _fit_approaches(
+        [attempts(history, brief, stage.run.run_id, g.id, g.derived_from) for g in gaps],
+        int(reserve * APPROACH_SHARE),
     )
+    for row, (kept, dropped) in zip(base["gaps"], approaches, strict=True):
+        row["approaches"] = kept
+        if dropped:
+            row["approaches_omitted"] = dropped
+    if stage.investigations:
+        research = _children(stage.investigations, int(reserve * CHILD_SHARE))
+        for row, value in zip(base["investigations"], research, strict=True):
+            if value is not None:
+                row["research"] = value
+    used = len(canonical([g["approaches"] for g in base["gaps"]])) + len(
+        canonical([i.get("research") for i in base.get("investigations", [])])
+    )
+    searched, left_out = _searched(
+        criterion_history(history, brief, stage.run.run_id, open_criteria, shown_ids),
+        max(reserve - used, 0),
+    )
+    for row in base["criteria"]:
+        cid = row["id"]
+        if cid in searched:
+            row["searched"] = searched[cid]
+        if left_out.get(cid):
+            row["searched_omitted"] = left_out[cid]
+    # Then unread links; the discovery statistics take what is left.
+    request, links = with_links(
+        base, unread, min(limit, len(canonical(base)) + limit // LINK_SHARE)
+    )
+    room = min(BACKGROUND_CHARS, limit - len(canonical(request)) - MARGIN)
+    request["background"] = {
+        **request["background"],
+        "discovery": discovery_details(summary, room),
+    }
     divisible = frozenset(r for r, g in labels.items() if not plan.gaps[g].derived_from)
     planned = Planned()
     entry: dict[str, Any] = {"round": round_no, "at": _now(), "gaps": len(required)}
@@ -173,9 +211,12 @@ async def research_plan(
     return planned
 
 
-def _searched(by_criterion: Mapping[str, list[str]], budget: int) -> dict[str, list[str]]:
+def _searched(
+    by_criterion: Mapping[str, list[str]], budget: int
+) -> tuple[dict[str, list[str]], dict[str, int]]:
     """The newest earlier searches of each criterion, taken in turn across criteria,
-    within ``budget`` characters; an older search is left out before a newer one."""
+    within ``budget`` characters; an older search is left out before a newer one.
+    Returns them and, per criterion, how many were left out."""
     kept: dict[str, list[str]] = {c: [] for c in by_criterion}
     used = 0
     for rank in range(max((len(v) for v in by_criterion.values()), default=0)):
@@ -183,28 +224,66 @@ def _searched(by_criterion: Mapping[str, list[str]], budget: int) -> dict[str, l
             if rank < len(lines) and used + len(lines[rank]) + 3 <= budget:
                 kept[criterion].append(lines[rank])
                 used += len(lines[rank]) + 3
-    return {c: v for c, v in kept.items() if v}
+    omitted = {c: len(v) - len(kept[c]) for c, v in by_criterion.items() if len(v) > len(kept[c])}
+    return {c: v for c, v in kept.items() if v}, omitted
 
 
-def _children(investigations: tuple[Mapping[str, Any], ...], budget: int) -> list[dict[str, Any]]:
-    """The child investigations for the planner, their research within ``budget``
-    characters in all: the oldest searches go first, from the child with the most."""
-    rows = [{k: v for k, v in i.items() if k != "task"} for i in investigations]
-    ran = [r for r in rows if "research" in r]
-    for row in ran:
-        row["research"] = {**row["research"], "searched": list(row["research"]["searched"])}
+def _fit_approaches(
+    rows: list[list[dict[str, Any]]], budget: int
+) -> list[tuple[list[dict[str, Any]], int]]:
+    """Each gap's approaches, bounded: the newest ``APPROACH_SEARCHES`` searches per
+    approach, at most ``GAP_HISTORY_CHARS`` per gap, and all gaps within ``budget``
+    (the gap with the longest history shrinks first). A gap shrinks by its oldest
+    search (keeping one per approach), then by whole approaches, productive ones
+    before unproductive ones, so unsuccessful approaches stay visible longest.
+    Returns, per gap, its approaches and how many approaches were left out."""
+    gaps: list[tuple[list[dict[str, Any]], list[int]]] = []
+    for approaches in rows:
+        kept = []
+        for row in approaches:
+            searches = list(row["searches"])
+            row = {**row, "searches": searches[-APPROACH_SEARCHES:]}
+            if len(searches) > APPROACH_SEARCHES:
+                row["searches_omitted"] = len(searches) - APPROACH_SEARCHES
+            kept.append(row)
+        gaps.append((kept, [0]))
 
-    def size() -> int:
-        return len(canonical([r["research"] for r in ran]))
+    def size(kept: list[dict[str, Any]]) -> int:
+        return len(canonical(kept))
 
-    while ran and size() > budget:
-        widest = max(ran, key=lambda r: len(r["research"]["searched"]))
-        if not widest["research"]["searched"]:
-            ran.pop()["research"] = "omitted: no room in this request"
-            continue
-        widest["research"]["searched"].pop()
-        widest["research"]["searches_omitted"] = widest["research"].get("searches_omitted", 0) + 1
-    return rows
+    def shrink(kept: list[dict[str, Any]], dropped: list[int]) -> bool:
+        widest = max(kept, key=lambda r: len(r["searches"]), default=None)
+        if widest is not None and len(widest["searches"]) > 1:
+            widest["searches"].pop(0)
+            widest["searches_omitted"] = widest.get("searches_omitted", 0) + 1
+            return True
+        if not kept:
+            return False
+        productive = [i for i, r in enumerate(kept) if r.get("evidence")]
+        kept.pop(productive[0] if productive else 0)
+        dropped[0] += 1
+        return True
+
+    for kept, dropped in gaps:
+        while size(kept) > GAP_HISTORY_CHARS and shrink(kept, dropped):
+            pass
+    while sum(size(k) for k, _ in gaps) > budget:
+        kept, dropped = max(gaps, key=lambda g: size(g[0]))
+        if not shrink(kept, dropped):
+            break
+    return [(kept, dropped[0]) for kept, dropped in gaps]
+
+
+def _children(
+    investigations: tuple[Mapping[str, Any], ...], budget: int
+) -> list[dict[str, Any] | None]:
+    """Each child investigation's research (None if it has not run), the children
+    that ran sharing ``budget`` characters equally (``programme.trim_research``)."""
+    ran = [i for i in investigations if "research" in i]
+    share = budget // max(len(ran), 1)
+    return [
+        trim_research(i["research"], share) if "research" in i else None for i in investigations
+    ]
 
 
 def _criterion(criterion_id: str, text: str, latest: Assessment | None) -> dict[str, Any]:
@@ -403,13 +482,13 @@ async def _parent_findings(knowledge: Knowledge, stage: Stage) -> list[dict[str,
     return rows
 
 
-async def background(stage: Stage, limit: int = BACKGROUND_CHARS) -> dict[str, Any] | None:
-    """Pending work, a follow-up's parent findings and the discovery summary, within
-    ``limit`` characters, or None when there is no room."""
+async def essentials(stage: Stage, discovery: Mapping[str, Any]) -> dict[str, Any]:
+    """The background the planner always receives: a follow-up's parent findings,
+    pending work, and the source scope and permissions from the discovery summary."""
     brief = stage.brief
     knowledge = Knowledge(stage.corpus.db)
     parent = await _parent_findings(knowledge, stage)
-    value: dict[str, Any] = {
+    return {
         **({"parent_findings": parent} if parent else {}),
         "pending": {
             "selected_links": await pending_count(stage) if brief.mode is Mode.FULL else 0,
@@ -420,14 +499,39 @@ async def background(stage: Stage, limit: int = BACKGROUND_CHARS) -> dict[str, A
                 brief.project_id, stage.scope_keys
             ),
         },
+        "discovery": {k: discovery[k] for k in SOURCE_KEYS if k in discovery},
     }
-    while parent and len(canonical({"background": value})) > limit:
-        parent.pop()  # the parent background shrinks first
-    room = limit - len(canonical({"background": value}))
+
+
+SOURCE_KEYS = ("open_web", "source_scope", "reviewed_publishers", "denied_hosts")
+
+
+def discovery_details(discovery: Mapping[str, Any], room: int) -> dict[str, Any]:
+    """The source scope and permissions, with the discovery statistics fitted to
+    ``room`` characters (``outcomes.fit``). Earlier executions' searches are not
+    repeated here: the relevant ones are listed under the gaps, the criteria and the
+    children."""
+    sources = {k: discovery[k] for k in SOURCE_KEYS if k in discovery}
+    searches = discovery.get("searches", [])
+    details = {k: v for k, v in discovery.items() if k not in SOURCE_KEYS}
+    details["searches"] = [e for e in searches if not e.get("earlier_run")]
+    earlier = len(searches) - len(details["searches"])
     if room < 1_000:
-        return None if len(canonical({"background": value})) > limit else value
-    value["discovery"] = fit(await knowledge.discovery(brief, stage.run.run_id), room)
+        value: dict[str, Any] = {**sources, "statistics": "omitted: no room in this request"}
+    else:
+        value = {**sources, **fit(details, room)}
+    if earlier:
+        value["earlier_searches_listed_elsewhere"] = earlier
     return value
+
+
+async def background(stage: Stage, limit: int = BACKGROUND_CHARS) -> dict[str, Any]:
+    """The planner's background: the essentials always, the discovery statistics
+    within what is left of ``limit`` characters."""
+    discovery = await Knowledge(stage.corpus.db).discovery(stage.brief, stage.run.run_id)
+    value = await essentials(stage, discovery)
+    room = limit - len(canonical({"background": value}))
+    return {**value, "discovery": discovery_details(discovery, room)}
 
 
 def _now() -> str:

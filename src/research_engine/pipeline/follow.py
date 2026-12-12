@@ -420,7 +420,8 @@ async def settle(stage: Stage, candidates: Iterable[Candidate], summary: RetainS
 
 
 async def release(stage: Stage, urls: Iterable[str]) -> None:
-    """Selected links whose every gap is exhausted go back to offered: no longer
+    """Selected links whose every gap is closed (exhausted, resolved or given a
+    disposition) go back to offered: no longer
     queued work, never fetched for those gaps, still available to a later planning.
     Their records, criteria and offer history stay."""
     wanted = set(urls)
@@ -434,7 +435,7 @@ async def release(stage: Stage, urls: Iterable[str]) -> None:
                 state.status = "offered"
                 state.provenance = {
                     **(state.provenance or {}),
-                    "released": "its gaps were exhausted",
+                    "released": "no open gap it served needs it",
                 }
 
 

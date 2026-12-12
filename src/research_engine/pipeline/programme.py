@@ -238,6 +238,7 @@ async def refresh(stage: Stage) -> tuple[Stage, Stage | None]:
 
 CHILD_SEARCHES = 15  # a child's searches shown to its programme's planner
 CHILD_CHARS = 4_000  # what one child's research may take in the planner request
+CHILD_MIN_SEARCHES = 5  # its newest searches, kept ahead of what it could not establish
 ANSWER_CHARS, GAP_CHARS, GAPS = 300, 200, 3
 
 
@@ -245,9 +246,10 @@ async def research_summaries(
     stage: Stage, history: History, kids: list[Child]
 ) -> dict[str, dict[str, Any]]:
     """For each child that has run, by task id: what it searched (newest first, with
-    outcomes) and, per criterion, what it established and could not establish, each
-    within ``CHILD_CHARS``. The programme's planner reads it so that it neither
-    repeats the child's research nor plans as if the child had not run."""
+    outcomes) and, per criterion (``criterion``: its number in the child's criteria),
+    what it established and could not establish, within ``CHILD_CHARS``
+    (``trim_research``). The programme's planner reads it so that it neither repeats
+    the child's research nor plans as if the child had not run."""
     ran = [c for c in kids if c.runs]
     if not ran:
         return {}
@@ -261,9 +263,9 @@ async def research_summaries(
         )
         searched = [line(history, r, None) for r in records]
         criteria = []
-        for value in (child.record.get("criteria") or {}).values():
+        for n, value in enumerate((child.record.get("criteria") or {}).values(), 1):
             state = states.get(value["key"])
-            row: dict[str, Any] = {"text": value["text"][:GAP_CHARS]}
+            row: dict[str, Any] = {"criterion": n}
             if state is None:
                 row["state"] = "not_assessed"
             else:
@@ -271,19 +273,53 @@ async def research_summaries(
                 row["established"] = state.answer[:ANSWER_CHARS]
                 row["not_established"] = [g[:GAP_CHARS] for g in state.gaps[:GAPS]]
             criteria.append(row)
-        summary: dict[str, Any] = {
-            "searched": searched[:CHILD_SEARCHES],
-            "criteria": criteria,
-        }
-        while len(canonical(summary)) > CHILD_CHARS and summary["searched"]:
-            summary["searched"].pop()
-        for row in criteria:
-            while len(canonical(summary)) > CHILD_CHARS and row.get("not_established"):
-                row["not_established"].pop()
-        if len(searched) > len(summary["searched"]):
-            summary["searches_omitted"] = len(searched) - len(summary["searched"])
-        result[str(child.task_id)] = summary
+        summary: dict[str, Any] = {"searched": searched[:CHILD_SEARCHES], "criteria": criteria}
+        if len(searched) > CHILD_SEARCHES:
+            summary["searches_omitted"] = len(searched) - CHILD_SEARCHES
+        result[str(child.task_id)] = trim_research(summary, CHILD_CHARS)
     return result
+
+
+def trim_research(research: Mapping[str, Any], budget: int) -> dict[str, Any]:
+    """A child's research within ``budget`` characters where it can be: its oldest
+    searches beyond the newest ``CHILD_MIN_SEARCHES`` go first, then what it could
+    not establish (from the criterion listing most), then its remaining searches.
+    Its criteria's states and what they established are always kept. What is left
+    out is counted."""
+    value: dict[str, Any] = {
+        **research,
+        "searched": list(research.get("searched", [])),
+        "criteria": [
+            {
+                **c,
+                **(
+                    {"not_established": list(c["not_established"])}
+                    if "not_established" in c
+                    else {}
+                ),
+            }
+            for c in research.get("criteria", [])
+        ],
+    }
+    searched, criteria = value["searched"], value["criteria"]
+
+    def over() -> bool:
+        return len(canonical(value)) > budget
+
+    def drop_search() -> None:
+        searched.pop()
+        value["searches_omitted"] = value.get("searches_omitted", 0) + 1
+
+    while over() and len(searched) > CHILD_MIN_SEARCHES:
+        drop_search()
+    while over() and any(c.get("not_established") for c in criteria):
+        max(criteria, key=lambda c: len(c.get("not_established", ()))).get(
+            "not_established", []
+        ).pop()
+        value["not_established_omitted"] = value.get("not_established_omitted", 0) + 1
+    while over() and searched:
+        drop_search()
+    return value
 
 
 async def affected_criteria(stage: Stage) -> set[str]:

@@ -3,8 +3,10 @@ Programme context. This research is a programme.
 The request carries "investigations": child investigations of this programme,
 labelled I1, I2, ..., each with its question, criteria, "state", coverage, the
 programme criteria it "takes_over", those it "contributes_to" and, once it has
-run, its "research": what it searched (with outcomes) and, per criterion, what it
-established and could not establish. The programme criteria's states already
+run, its "research": what it searched (with outcomes, newest first) and, per
+criterion (numbered in the order of its "criteria"), what it established and could
+not establish; "searches_omitted" and "not_established_omitted" count what was
+left out for room. The programme criteria's states already
 reflect what the children found. A child researches its own question in its own runs, and its verified findings reach this
 programme as ordinary evidence. Only a child whose state is "running" or
 "authorised" researches; "awaiting_authorisation", "proposal_awaiting_decision",

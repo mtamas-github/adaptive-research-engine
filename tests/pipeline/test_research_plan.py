@@ -59,6 +59,7 @@ from research_engine.pipeline.work import (
 )
 
 INTEGRATION = PHASE_3[0]
+BRIEF_IDS = ("c1", "c2", "c3")
 
 
 def assessment(**states: CriterionStatus) -> Assessment:
@@ -287,6 +288,93 @@ async def test_identical_and_cooled_searches_are_never_dispatched_again(harness)
 
 
 @INTEGRATION
+async def test_a_carried_search_of_an_unproductive_approach_is_planned_again_not_resumed(harness):
+    """Observed: searches queued in one execution for an approach that had failed
+    (robots-refused site searches) ran unseen in the next, whose approach states
+    start afresh. A carried search is held to its approach's state right after it was
+    last tried; its gap is planned again with that history in view."""
+
+    def site_searches(request: dict[str, Any]) -> BaseModel:
+        return ResearchPlan(
+            queries=[
+                PlannedQuery(
+                    text=(
+                        f"site:ads.example.com c1 ad {w}"
+                        if g["criterion_id"] == "c1"
+                        else f"{g['criterion_id']} survey {w}"
+                    ),
+                    language="en",
+                    criterion_ids=[g["criterion_id"]],
+                    gap_refs=[g["ref"]],
+                )
+                for g in request["gaps"]
+                if g["plan_now"]
+                for w in ("rules", "terms")
+            ]
+        )
+
+    b = replace(
+        harness.brief(max_rounds=2, queries_per_round=4),
+        required_languages=("en",),
+        source_policy=open_web(),
+    )
+    web1 = FakeWeb(pages={})  # the site searches find nothing usable
+    m1 = ScriptedModel(handlers(planner=site_searches, assessor=partial_assessor))
+    first = await run(b, harness.deps(m1, web1))
+    sent = [t for t, _ in web1.searches if t.startswith("site:")]
+    assert sent == ["site:ads.example.com c1 ad rules", "site:ads.example.com c1 ad terms"]
+    # A later planning queued one more search of that approach (as a planner may once
+    # its cooling lapsed): the earlier execution's plan carries it.
+    async with harness.database.transaction() as session:
+        saved = await session.get(ResearchRun, first.run_id)
+        assert saved is not None
+        gaps = {g["criterion_id"]: i for i, g in saved.settings["plan"]["gaps"].items()}
+        plan = {
+            **saved.settings["plan"],
+            "queries": [  # c2's gap never searched the site; the site itself had cooled
+                {
+                    "text": f"site:ads.example.com {c} ad wording",
+                    "language": "en",
+                    "criterion_ids": [c],
+                    "gap_ids": [gaps[c]],
+                }
+                for c in ("c1", "c2")
+            ],
+        }
+        saved.settings = {**saved.settings, "plan": plan}
+
+    requests: list[dict[str, Any]] = []
+
+    def broad(request: dict[str, Any]) -> BaseModel:
+        requests.append(request)
+        return ResearchPlan(
+            queries=[
+                PlannedQuery(
+                    text=f"{g['criterion_id']} official register",
+                    language="en",
+                    criterion_ids=[g["criterion_id"]],
+                    gap_refs=[g["ref"]],
+                )
+                for g in request["gaps"]
+                if g["plan_now"]
+            ]
+        )
+
+    web2 = FakeWeb(pages={})
+    second = await run(
+        replace(b, limits=replace(b.limits, max_rounds=1)),
+        harness.deps(ScriptedModel(handlers(planner=broad, assessor=partial_assessor)), web2),
+    )
+    assert not [t for t, _ in web2.searches if t.startswith("site:")]
+    assert ("c1 official register", "en") in web2.searches  # its gap was planned again
+    c1 = next(g for g in requests[0]["gaps"] if g["criterion_id"] == "c1")
+    assert c1["plan_now"]
+    site = next(a for a in c1["approaches"] if a["kind"] == "site:ads.example.com")
+    assert site["state"] == "active" and site["earlier_state"] == "cooling"
+    assert "2 queued search(es) held back" in second.dossier_markdown
+
+
+@INTEGRATION
 async def test_partial_research_with_no_further_value_is_reported_exhausted(harness):
     """Observed: partial coverage with further_search_value none was called sufficient."""
 
@@ -455,16 +543,53 @@ def test_childrens_research_is_bounded_oldest_searches_first():
             "task": "t",
             "research": {
                 "searched": [f"child {n} search {i} [en]: nothing new" for i in range(searches)],
-                "criteria": [{"text": "x", "state": "partial", "established": "y"}],
+                "criteria": [{"criterion": 1, "state": "partial", "established": "y"}],
             },
         }
 
     rows = _children((child(1, 40), child(2, 5), {"ref": "I3", "task": "t"}), 1_000)
-    assert all("task" not in r for r in rows)
-    assert len(canonical([r["research"] for r in rows[:2]])) <= 1_000
-    first, second = rows[0]["research"], rows[1]["research"]
+    assert rows[2] is None  # it has not run
+    first, second = rows[0], rows[1]
+    assert first is not None and second is not None
+    assert len(canonical(first)) <= 500 and len(canonical(second)) <= 500  # equal shares
     assert first["searched"][0] == "child 1 search 0 [en]: nothing new"  # newest kept
-    assert first["searches_omitted"] > 0 and len(second["searched"]) == 5
+    assert first["searches_omitted"] == 40 - len(first["searched"])
+    assert len(second["searched"]) == 5 and "searches_omitted" not in second
+
+
+def test_a_childs_outcomes_outlast_its_older_searches():
+    from research_engine.pipeline.caller import canonical
+    from research_engine.pipeline.programme import CHILD_MIN_SEARCHES, trim_research
+
+    research = {
+        "searched": [f"search {i} [en]: 1 new documents" for i in range(30)],
+        "criteria": [
+            {
+                "criterion": n,
+                "state": "partial",
+                "established": "e" * 200,
+                "not_established": [f"gap {n}.{k} " + "g" * 100 for k in range(3)],
+            }
+            for n in (1, 2)
+        ],
+    }
+    trimmed = trim_research(research, 1_200)
+    assert len(canonical(trimmed)) <= 1_200
+    # Older searches go first, then what it could not establish; the newest
+    # searches and every criterion's state and answer stay.
+    assert trimmed["searched"] == research["searched"][:CHILD_MIN_SEARCHES]
+    assert trimmed["searches_omitted"] == 30 - CHILD_MIN_SEARCHES
+    assert trimmed["not_established_omitted"] >= 1
+    assert [c["established"] for c in trimmed["criteria"]] == ["e" * 200] * 2
+    # Only when the outcomes alone do not fit are the newest searches dropped too.
+    outcomes = [
+        {k: v for k, v in c.items() if k != "not_established"} for c in research["criteria"]
+    ]
+    bare = {"searched": [], "criteria": outcomes, "searches_omitted": 30}
+    tight = trim_research(research, len(canonical(bare)) + 60)
+    assert not tight["searched"] and tight["searches_omitted"] == 30
+    assert all(not c["not_established"] for c in tight["criteria"])
+    assert research["searched"][0] == "search 0 [en]: 1 new documents"  # input unchanged
 
 
 # --------------------------------------------------------------------------- gap progress
@@ -537,6 +662,59 @@ def test_queued_work_does_not_keep_an_exhausted_gap_open():
     # Work that already ran is assessed before the gap is judged.
     gap.disposition, gap.worked = "", True
     assert classify(plan, runnable)[gap.id] is Status.PENDING
+
+
+def test_queued_work_for_a_resolved_or_closed_gap_is_dropped():
+    """Queued work is revalidated against the gaps it serves: a gap resolved by the
+    assessment or given a disposition no longer runs it; other gaps keep theirs."""
+    plan = seeded()
+    c1, c2, c3 = (next(g for g in plan.gaps.values() if g.criterion_id == c) for c in BRIEF_IDS)
+    plan.queries = [
+        Query("resolved", "en", ("c1",), (c1.id,)),
+        Query("input", "en", ("c2",), (c2.id,)),
+        Query("open", "en", ("c3",), (c3.id,)),
+        Query("shared", "en", ("c1", "c3"), (c1.id, c3.id)),
+        Query("carried", "en", ("c1",)),
+    ]
+    plan.links = {"https://x.example/a": [c1.id], "https://x.example/b": [c3.id]}
+    observe(plan, BRIEF, assessment(c1=CriterionStatus.ANSWERED), [], [])  # c1 resolved
+    c2.disposition = "needs_human_input"
+    assert plan.unserved() == {c1.id, c2.id}
+    assert plan.drop_work(plan.unserved()) == ["https://x.example/a"]
+    assert [(q.text, q.gap_ids) for q in plan.queries] == [
+        ("open", (c3.id,)),
+        ("shared", (c3.id,)),
+        ("carried", ()),
+    ]
+    assert plan.unserved() == set()
+
+
+def test_each_gaps_approach_history_is_bounded_newest_and_unsuccessful_first():
+    from research_engine.pipeline.caller import canonical
+    from research_engine.pipeline.plan import APPROACH_SEARCHES, GAP_HISTORY_CHARS, _fit_approaches
+
+    def row(kind: str, searches: int, evidence: int) -> dict[str, Any]:
+        return {
+            "kind": kind,
+            "language": "en",
+            "searches": [f"{kind} search {i} " + "w" * 60 for i in range(searches)],
+            "new_documents": evidence,
+            "evidence": evidence,
+            "state": "active",
+        }
+
+    long = [row("broad", 12, 3), row("site:a.example", 4, 0), row("site:b.example", 2, 0)]
+    short = [row("broad", 1, 0)]
+    (kept, dropped), (other, none) = _fit_approaches([long, short], 100_000)
+    assert len(canonical(kept)) <= GAP_HISTORY_CHARS and none == 0 and other == short
+    broad = next(r for r in kept if r["kind"] == "broad")
+    assert len(broad["searches"]) <= APPROACH_SEARCHES  # the newest searches
+    assert broad["searches"][-1].startswith("broad search 11")
+    assert broad["searches_omitted"] == 12 - len(broad["searches"])
+    # Under pressure whole approaches go, productive ones first.
+    [(tight, gone), _] = _fit_approaches([long, short], 500)
+    assert gone >= 1 and all(r["evidence"] == 0 for r in tight)
+    assert sum(len(canonical(k)) for k, _ in _fit_approaches([long, short], 500)) <= 500
 
 
 def test_a_broad_gap_is_divided_once_and_its_parts_keep_its_work_and_history():

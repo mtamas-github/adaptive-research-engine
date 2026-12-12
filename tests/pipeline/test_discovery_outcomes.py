@@ -436,7 +436,11 @@ async def test_discovery_adapts_across_rounds_and_a_continuation_builds_on_it(ha
         first = second[0]
         assert {g["criterion_id"] for g in first["gaps"]} == {"c1", "c2", "c3", "c4"}
         earlier = first["background"]["discovery"]
-        assert any("site:gov.example" in r["query"] for r in earlier["searches"])
+        # Earlier searches are listed once, under the gaps and the criteria.
+        listed = [s for g in first["gaps"] for a in g["approaches"] for s in a["searches"]]
+        listed += [s for c in first["criteria"] for s in c.get("searched", [])]
+        assert any("site:gov.example" in s for s in listed)
+        assert earlier["earlier_searches_listed_elsewhere"] and not earlier["searches"]
         gov_history = next(r for r in earlier["sites"] if r["site"] == "gov.example")
         assert gov_history["access"] >= 2 and "cooling" not in gov_history  # visible, not active
     # An identical search is never sent twice in the project.
@@ -447,9 +451,11 @@ async def test_discovery_adapts_across_rounds_and_a_continuation_builds_on_it(ha
 
     s = await stage(harness, brief=brief)
     tight = await background(s, 1_800)
-    assert tight is None or len(canonical({"background": tight})) <= 1_800
+    assert len(canonical({"background": tight})) <= 1_800
+    # The essentials are never dropped: pending work and the source permissions.
     tiny = await background(s, 200)
-    assert tiny is None or len(canonical({"background": tiny})) <= 200
+    assert tiny["pending"] and tiny["discovery"]["open_web"] is True
+    assert tiny["discovery"]["statistics"] == "omitted: no room in this request"
 
 
 @INTEGRATION
@@ -505,6 +511,87 @@ async def test_discovery_survives_planner_context_pressure(harness):
     assert len(canonical(late)) <= limit
     assert late["gaps"]  # the gaps are never squeezed out by the summary
     assert "background" in late and late["background"]["discovery"]["searches"]
+
+
+@INTEGRATION
+async def test_the_planner_context_keeps_its_mandatory_parts_and_reserves_history(harness):
+    """Observed live: with a long history the first planning of a new execution
+    dropped its whole background (source scope, permissions, pending work) while
+    every gap listed its full search history. Mandatory parts always stay; the
+    history is bounded within its share and counted where it was cut; earlier
+    searches are listed once; site statistics take what is left."""
+    pages = {f"https://n{i}.example/p": html(f"P{i}", f"Fact {i} [c1].") for i in range(30)}
+    terms = {f"topic {i}": [f"https://n{i}.example/p"] for i in range(30)}
+    requests: list[dict[str, Any]] = []
+
+    def planner(request: dict[str, Any]) -> BaseModel:
+        requests.append(request)
+        k = len(requests)
+        return ResearchPlan(
+            queries=[
+                PlannedQuery(
+                    text=f"topic {3 * k + j} " + "padding words " * 12,
+                    language="en",
+                    criterion_ids=[g["criterion_id"]],
+                    gap_refs=[g["ref"]],
+                )
+                for g in request["gaps"]
+                if g["plan_now"]
+                for j in range(3)
+            ]
+        )
+
+    def assessor(request: dict[str, Any]) -> BaseModel:
+        return RoundAssessment(
+            criteria=[
+                CriterionAssessment(
+                    criterion_id=c["id"],
+                    state="partial",
+                    answer="Some",
+                    evidence_refs=[],
+                    gaps=[GapReport(text="more", continues=open_gap(request, c["id"]))],
+                )
+                for c in request["criteria"]
+            ]
+        )
+
+    brief = replace(
+        harness.brief(max_rounds=4, queries_per_round=3),
+        required_languages=("en",),
+        source_policy=open_web(),
+    )
+    model = ScriptedModel(handlers(planner=planner, assessor=assessor))
+    await run(brief, harness.deps(model, FakeWeb(pages=pages, results_by_term=terms)))
+    earlier = len(requests)
+
+    limit = 6_000
+    tight = harness.deps(
+        ScriptedModel(handlers(planner=planner, assessor=assessor)),
+        FakeWeb(pages=pages, results_by_term=terms),
+        profiles={"planner": {"max_context_chars": limit}},
+    )
+    await run(replace(brief, limits=replace(brief.limits, max_rounds=1)), tight)
+    first = requests[earlier]
+    assert len(canonical(first)) <= limit
+    # Mandatory: question, criteria, scope, actions, gaps, pending work, permissions.
+    assert first["question"] == brief.question
+    assert [c["id"] for c in first["criteria"]] == [c.criterion_id for c in brief.criteria]
+    assert first["required_languages"] == ["en"] and first["execution"]["available_actions"]
+    assert {g["criterion_id"] for g in first["gaps"]} == {"c1", "c2"}
+    background = first["background"]
+    assert set(background["pending"]) == {
+        "selected_links",
+        "passages_not_extracted",
+        "evidence_not_verified",
+    }
+    assert background["discovery"]["open_web"] is True and background["discovery"]["source_scope"]
+    # Earlier searches are listed once, under the gaps (bounded, with what was cut
+    # counted), not again in the discovery summary.
+    shown = [s for g in first["gaps"] for a in g["approaches"] for s in a["searches"]]
+    assert shown and all(len(a["searches"]) <= 3 for g in first["gaps"] for a in g["approaches"])
+    assert any(a.get("searches_omitted") for g in first["gaps"] for a in g["approaches"])
+    assert not background["discovery"].get("searches")
+    assert background["discovery"]["earlier_searches_listed_elsewhere"] >= len(shown)
 
 
 def _no_plan() -> BaseModel:

@@ -209,6 +209,13 @@ class Plan:
         }
         return released
 
+    def unserved(self) -> set[str]:
+        """Gaps named by queued work that can no longer use it: resolved (no longer
+        in the plan) or with a recorded disposition."""
+        named = {g for q in self.queries for g in q.gap_ids}
+        named |= {g for gaps in self.links.values() for g in gaps}
+        return {g for g in named if g not in self.gaps or self.gaps[g].disposition in DISPOSITIONS}
+
     def divide(self, gap_id_: str, texts: Iterable[str]) -> list[str]:
         """Replace a gap with narrower ones that keep its research history; returns
         their ids (none when it cannot be divided)."""
@@ -323,9 +330,8 @@ def observe(
             if gap.disposition == "planning_limit":
                 gap.disposition, gap.reason = "", ""
         gap.evidence, gap.cited, gap.worked = len(own), cited, False
-    live = set(plan.gaps)
-    plan.queries = [q for q in plan.queries if not q.gap_ids or set(q.gap_ids) & live]
-    plan.links = {u: g for u, g in plan.links.items() if set(g) & live}
+    # Work of resolved gaps leaves the plan with ``unserved`` (the loop releases
+    # their selected links, so they are not fetched).
 
 
 @dataclass(frozen=True)

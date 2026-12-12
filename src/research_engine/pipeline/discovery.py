@@ -37,7 +37,7 @@ from decimal import Decimal
 from typing import Any
 from urllib.parse import urlsplit
 
-from research_engine.pipeline.approaches import approach, keys_of, record_keys
+from research_engine.pipeline.approaches import approach, ended, keys_of, record_keys, sites_ended
 from research_engine.pipeline.approaches import states as approach_states
 from research_engine.pipeline.boundary import SearchHit
 from research_engine.pipeline.brief import Brief
@@ -106,6 +106,24 @@ def _spent(stage: Stage, history: History) -> Counter[str]:
     return Counter(
         by_key[k] for s in history.searches for k in record_keys(stage.brief, s) if k in by_key
     )
+
+
+async def carried_held(stage: Stage, queries: list[Query]) -> list[Query]:
+    """Of the queries carried from an earlier execution's plan, those held back: their
+    approach, or the site of its ``site:`` searches, was cooling or exhausted right
+    after it was last tried (``approaches.ended``, ``approaches.sites_ended``). Their
+    gaps are planned again with that history in view; an unproductive approach is
+    not resumed on an earlier plan's word alone."""
+    history = await load(stage.corpus.db, stage.brief.project_id)
+    verdicts = ended(history, stage.brief, stage.run.run_id)
+    cooled = sites_ended(history, stage.run.run_id)
+    held = []
+    for query in queries:
+        keys = keys_of(stage.brief, query.criterion_ids)
+        key = approach(query.gap_ids, keys, query.text, query.language)
+        if verdicts.get(key) in {"cooling", "exhausted"} or site_of(query.text) in cooled:
+            held.append(query)
+    return held
 
 
 async def unattempted(

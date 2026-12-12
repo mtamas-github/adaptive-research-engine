@@ -11,7 +11,11 @@ approach is not repeated. Deterministic; no model calls, labels or word matching
 - Within a run, ``COOL_AFTER`` consecutive unproductive searches cool an approach
   for ``COOL_ROUNDS`` rounds; one more exhausts it for the run. A productive search
   resets the count, so repeatedly productive research never cools. A new run starts
-  every approach active; the history stays visible.
+  every approach active; the history stays visible, with the state each approach
+  had right after it was last tried in an earlier run (``ended``; for a ``site:``
+  approach also its site's cooling, ``sites_ended``). Searches carried from an
+  earlier run's plan are held to that state (``discovery.carried_held``): an
+  approach that was cooling or exhausted is planned again, not resumed unseen.
 """
 
 from __future__ import annotations
@@ -29,6 +33,7 @@ from research_engine.pipeline.outcomes import (
     SearchRecord,
     search_entry,
     site_of,
+    unproductive_sites,
 )
 
 OUTCOME_FIELDS = (
@@ -101,6 +106,39 @@ def states(history: History, brief: Brief, run_id: uuid.UUID | None) -> dict[str
     return result
 
 
+def ended(history: History, brief: Brief, run_id: uuid.UUID | None) -> dict[str, str]:
+    """Each approach's state right after its latest search in a run other than
+    ``run_id``: the same count as ``states`` (consecutive unproductive searches in
+    that run), without the rounds that later let a cooling lapse."""
+    streak: dict[str, tuple[uuid.UUID, int]] = {}
+    for record in sorted(history.searches, key=lambda r: r.at):
+        if record.run_id == run_id:
+            continue
+        key = of_record(brief, record)
+        run, count = streak.get(key, (record.run_id, 0))
+        count = count if run == record.run_id else 0
+        verdict = outcome(history, record, record_keys(brief, record))
+        count = 0 if verdict == "productive" else count + (verdict == "unproductive")
+        streak[key] = (record.run_id, count)
+    return {
+        key: "exhausted" if n > COOL_AFTER else "cooling" if n == COOL_AFTER else "active"
+        for key, (_, n) in streak.items()
+    }
+
+
+def sites_ended(history: History, run_id: uuid.UUID | None) -> set[str]:
+    """Sites whose ``site:`` searches were cooling right after they were last tried
+    in a run other than ``run_id``: ``COOL_AFTER`` or more in that run added nothing
+    readable (``outcomes.cooling``, without the rounds that later let it lapse)."""
+    last = {
+        r.site: r.run_id
+        for r in sorted(history.searches, key=lambda r: r.at)
+        if r.site and r.run_id != run_id
+    }
+    by_run = {run: unproductive_sites(history, run) for run in set(last.values())}
+    return {site for site, run in last.items() if len(by_run[run].get(site, ())) >= COOL_AFTER}
+
+
 def line(history: History, record: SearchRecord, run_id: uuid.UUID | None) -> str:
     """One search and what it achieved, compactly: ``query [en]: 2 new documents, 3
     evidence``. History for the planner; never evidence."""
@@ -147,6 +185,8 @@ def attempts(
     """What searching for one gap (and the broader gaps it was divided from) has
     achieved, per approach, for the planner."""
     current = states(history, brief, run_id)
+    earlier = ended(history, brief, run_id)
+    cooled = sites_ended(history, run_id)
     rows: dict[str, dict[str, Any]] = {}
     own = {gap, *lineage}
     for record in history.searches:
@@ -154,6 +194,9 @@ def attempts(
             continue
         key = of_record(brief, record)
         found = [d for d in history.documents if d.found_by == record.identity]
+        before = earlier.get(key, "active")
+        if before == "active" and record.site in cooled:
+            before = "cooling"
         row = rows.setdefault(
             key,
             {
@@ -163,6 +206,7 @@ def attempts(
                 "new_documents": 0,
                 "evidence": 0,
                 "state": current.get(key, "active"),
+                **({"earlier_state": before} if key not in current and before != "active" else {}),
             },
         )
         row["searches"].append(record.query)

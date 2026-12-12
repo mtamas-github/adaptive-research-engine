@@ -37,6 +37,7 @@ from research_engine.pipeline.caller import Caller
 from research_engine.pipeline.corpus import Corpus
 from research_engine.pipeline.discovery import (
     Candidate,
+    carried_held,
     known_candidates,
     query_identity,
     required_language_queries,
@@ -219,6 +220,10 @@ async def load_plan(stage: Stage, knowledge: Knowledge) -> Plan:
         plan = Plan.from_wire(saved)
     else:
         plan = Plan.from_wire(await stage.repo.previous_plan(stage.run), new_execution=True)
+        held = await carried_held(stage, plan.queries)
+        if held:
+            plan.queries = [q for q in plan.queries if q not in held]
+            plan.log.append({"held": [q.text for q in held]})
     seed(plan, stage.brief, await knowledge.latest_assessment(stage.brief))
     return plan
 
@@ -383,8 +388,10 @@ async def _statuses(
     stage: Stage, work: Stage | None, plan: Plan, latest: Assessment | None
 ) -> dict[str, Status]:
     """Each gap's status (``work.classify``) from what this execution can run now:
-    queued searches no longer runnable (sent, or a cooling or exhausted approach)
-    and links no longer pending leave the plan."""
+    queued work serving only resolved gaps or gaps with a disposition, queued
+    searches no longer runnable (sent, or a cooling or exhausted approach) and links
+    no longer pending leave the plan."""
+    await release(work or stage, plan.drop_work(plan.unserved()))
     actions = set(stage.execution.get("available_actions", ()))
     full = stage.brief.mode is Mode.FULL and work is not None
     runnable: set[str] = set()
@@ -618,6 +625,12 @@ def _planning_lines(plan: Plan, run_id: uuid.UUID) -> tuple[str, ...]:
     """Dossier lines: each planning in the plan's log, and the gaps without work."""
     lines = []
     for entry in plan.log:
+        if "held" in entry:
+            lines.append(
+                f"Carried from the earlier execution: {len(entry['held'])} queued search(es) "
+                "held back (their approach was unproductive when last tried)"
+            )
+            continue
         parts = [
             f"{entry.get(k, 0)} {k}" for k in ("queries", "links", "dispositions") if entry.get(k)
         ]

@@ -389,16 +389,21 @@ def cooling(history: History, run_id: uuid.UUID) -> dict[str, str]:
         if history.rounds_since(run_id, attempts[-1].at) < COOL_ROUNDS:
             kinds = Counter(a.kind for a in attempts)
             result[host] = "site cooling: " + ", ".join(f"{n} {k}" for k, n in kinds.items())
-    unproductive: dict[str, list[SearchRecord]] = {}
-    for record in history.searches:
-        if record.run_id == run_id and record.site and record.outcome is not None:
-            if not search_new_documents(history, record.identity):
-                unproductive.setdefault(record.site, []).append(record)
-    for site, records in unproductive.items():
+    for site, records in unproductive_sites(history, run_id).items():
         if site in result or len(records) < COOL_AFTER:
             continue
         if history.rounds_since(run_id, records[-1].at) < COOL_ROUNDS:
             result[site] = f"site: searches cooling: {len(records)} added nothing readable"
+    return result
+
+
+def unproductive_sites(history: History, run_id: uuid.UUID) -> dict[str, list[SearchRecord]]:
+    """Per site, the run's ``site:`` searches that added no readable document."""
+    result: dict[str, list[SearchRecord]] = {}
+    for record in history.searches:
+        if record.run_id == run_id and record.site and record.outcome is not None:
+            if not search_new_documents(history, record.identity):
+                result.setdefault(record.site, []).append(record)
     return result
 
 

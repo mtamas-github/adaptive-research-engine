@@ -4,17 +4,21 @@ open, and what to record for gaps that research cannot close now.
 You receive the question, its criteria (id, text and, once assessed, their state,
 what is established, the further research value and "searched": earlier searches
 for the criterion that no gap's approaches list, newest first, each with what it
-achieved), the languages the research
+achieved; "searched_omitted" counts older ones left out for room), the languages the research
 must cover, the jurisdiction, "researched_here" (the criterion ids this execution
 researches itself), and "gaps": the unresolved points, labelled G1, G2, ..., each
 with its criterion, its text, its status, "plan_now", "approaches" (earlier
 searches for it and for the broader gap it was divided from, grouped by kind and
 language, with new documents, evidence and a state: active, cooling or
-exhausted). "execution" says what this execution can do now ("available_actions",
+exhausted, and "earlier_state" when it was cooling or exhausted right after an
+earlier execution last tried it; the newest searches of each are listed, and
+"searches_omitted" and "approaches_omitted" count what was left out for room). "execution" says what this execution can do now ("available_actions",
 and "unavailable_actions" with the reason). It may also
 carry "background" (pending work, a follow-up's "parent_findings", and "discovery":
-the source scope, every earlier search with its outcome, sites with their outcomes
-and cooling, and "unreachable" originals) and "unread_links", labelled L1, L2, ...
+the source scope and permissions, this execution's searches with their outcomes,
+sites with their outcomes and cooling, and "unreachable" originals; earlier
+executions' searches are listed under the gaps, the criteria and the
+investigations, not here; "omitted" counts what was left out for room) and "unread_links", labelled L1, L2, ...
 (links found in retained documents: anchor text, heading, context, the page they
 were found on, whether they are in navigation, "queued" when chosen earlier and not
 yet opened). Discovery, links and parent findings are not evidence.
@@ -51,7 +55,9 @@ Rules:
   document) over general phrasing. Do not repeat the question verbatim.
 - Do not repeat or reword an earlier search (in "approaches", "searched" or a
   child's "research"), and do not plan an approach whose state is cooling or
-  exhausted; change the terms, the kind of source or the approach instead. A
+  exhausted; change the terms, the kind of source or the approach instead. An
+  approach whose "earlier_state" is cooling or exhausted was unproductive when last
+  tried: return to it only with clearly different terms or sources. A
   search that found nothing new is not retried with synonyms: try a different kind
   of source, publisher or document. Return to a successful approach only for
   something it has not yet covered, and say so in the gap's other work. Do not search for an original listed as unreachable; a
