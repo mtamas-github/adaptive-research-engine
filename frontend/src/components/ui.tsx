@@ -21,7 +21,7 @@ export const buttonVariants = cva(
       },
       size: {
         default: "h-9 px-3.5",
-        sm: "h-8 px-2.5 text-xs",
+        sm: "h-8 px-2.5 text-sm",
         lg: "h-10 px-5",
         icon: "h-8 w-8",
       },
@@ -45,7 +45,7 @@ export const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(
 Button.displayName = "Button";
 
 export function Card({ className, ...props }: React.HTMLAttributes<HTMLDivElement>) {
-  return <div className={cn("rounded-lg border bg-card text-card-foreground shadow-xs", className)} {...props} />;
+  return <div className={cn("min-w-0 rounded-lg border bg-card text-card-foreground", className)} {...props} />;
 }
 export function CardHeader({ className, ...props }: React.HTMLAttributes<HTMLDivElement>) {
   return <div className={cn("flex flex-col gap-1 p-4 pb-2", className)} {...props} />;
@@ -61,7 +61,7 @@ export function CardContent({ className, ...props }: React.HTMLAttributes<HTMLDi
 }
 
 const badgeVariants = cva(
-  "inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[11px] font-medium whitespace-nowrap",
+  "inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-sm font-medium whitespace-nowrap",
   {
     variants: {
       tone: {
@@ -129,7 +129,7 @@ export const Select = React.forwardRef<HTMLSelectElement, React.SelectHTMLAttrib
 Select.displayName = "Select";
 
 export function Label({ className, ...props }: React.LabelHTMLAttributes<HTMLLabelElement>) {
-  return <label className={cn("text-xs font-medium text-foreground", className)} {...props} />;
+  return <label className={cn("text-sm font-medium text-foreground", className)} {...props} />;
 }
 
 export function Field({
@@ -147,7 +147,7 @@ export function Field({
     <div className={cn("flex flex-col gap-1.5", className)}>
       <Label>{label}</Label>
       {children}
-      {hint ? <p className="text-[11px] text-muted-foreground">{hint}</p> : null}
+      {hint ? <p className="text-sm text-muted-foreground">{hint}</p> : null}
     </div>
   );
 }
@@ -181,7 +181,7 @@ export function Alert({
   return (
     <div role={tone === "error" ? "alert" : "status"} className={cn("rounded-md border px-3 py-2 text-sm", tones[tone], className)}>
       {title ? <div className="font-medium">{title}</div> : null}
-      {children ? <div className={cn(title && "mt-0.5", "text-[13px] opacity-90")}>{children}</div> : null}
+      {children ? <div className={cn(title && "mt-0.5", "text-sm leading-6")}>{children}</div> : null}
     </div>
   );
 }
@@ -204,7 +204,7 @@ export function TR({ className, ...props }: React.HTMLAttributes<HTMLTableRowEle
   return <tr className={cn("border-b transition-colors hover:bg-muted/40", className)} {...props} />;
 }
 export function TH({ className, ...props }: React.ThHTMLAttributes<HTMLTableCellElement>) {
-  return <th className={cn("h-9 px-3 text-left align-middle text-xs font-medium text-muted-foreground", className)} {...props} />;
+  return <th className={cn("h-9 px-3 text-left align-middle text-sm font-medium text-muted-foreground", className)} {...props} />;
 }
 export function TD({ className, ...props }: React.TdHTMLAttributes<HTMLTableCellElement>) {
   return <td className={cn("px-3 py-2 align-top", className)} {...props} />;
@@ -224,7 +224,7 @@ export function TabsTrigger({ className, ...props }: React.ComponentProps<typeof
   return (
     <TabsPrimitive.Trigger
       className={cn(
-        "inline-flex items-center gap-1.5 whitespace-nowrap rounded-md px-2.5 py-1 text-xs font-medium transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring data-[state=active]:bg-card data-[state=active]:text-foreground data-[state=active]:shadow-sm",
+        "inline-flex items-center gap-1.5 whitespace-nowrap rounded-md px-2.5 py-1 text-sm font-medium transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring data-[state=active]:bg-card data-[state=active]:text-foreground data-[state=active]:shadow-sm",
         className,
       )}
       {...props}
@@ -267,7 +267,7 @@ export function DialogContent({
 export function DialogHeader({ title, description }: { title: React.ReactNode; description?: React.ReactNode }) {
   return (
     <div className="flex flex-col gap-1 pr-6">
-      <DialogPrimitive.Title className="text-base font-semibold">{title}</DialogPrimitive.Title>
+      <DialogPrimitive.Title className="text-lg font-semibold">{title}</DialogPrimitive.Title>
       {description ? (
         <DialogPrimitive.Description className="text-sm text-muted-foreground">{description}</DialogPrimitive.Description>
       ) : (
@@ -286,7 +286,7 @@ export function SheetContent({ className, children, ...props }: React.ComponentP
     <DialogPrimitive.Portal>
       <DialogPrimitive.Overlay className="fixed inset-0 z-40 bg-black/30" />
       <DialogPrimitive.Content
-        className={cn("fixed inset-y-0 right-0 z-50 flex w-full max-w-2xl flex-col gap-4 overflow-y-auto border-l bg-card p-5 shadow-xl", className)}
+        className={cn("fixed inset-y-0 right-0 z-50 flex w-full max-w-2xl flex-col gap-5 overflow-y-auto border-l bg-card p-5 shadow-xl sm:p-7 wrap-anywhere", className)}
         {...props}
       >
         {children}

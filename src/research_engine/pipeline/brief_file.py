@@ -184,7 +184,7 @@ def brief_from_data(data: object, path: Path, config: Configuration) -> LoadedBr
     acquisition = config.acquisition
     if entry.sources.permissions_file:
         acquisition = acquisition.model_copy(
-            update={"permissions": _permissions(entry.sources.permissions_file)}
+            update={"permissions": load_permissions(entry.sources.permissions_file)}
         )
     if entry.sources.open_web_default and not entry.sources.use_acquisition_permissions:
         raise ConfigError("open_web_default needs use_acquisition_permissions")
@@ -268,7 +268,7 @@ def _programme(entry: BriefFile, path: Path, config: Configuration) -> Programme
     )
 
 
-def _permissions(path: Path) -> list[SourcePermission]:
+def load_permissions(path: Path) -> list[SourcePermission]:
     if not path.is_file():
         raise ConfigError(f"Permissions file not found: {path}")
     data = yaml.safe_load(path.read_text()) or {}

@@ -52,3 +52,15 @@ export function newKey(): string {
 export function short(id: string | null | undefined): string {
   return id ? id.slice(0, 8) : "—";
 }
+
+/** Verbatim excerpt with an explicit ellipsis, independent of viewport width. */
+export function preview(text: string, limit = 80) {
+  if (text.length <= limit) return text;
+  const start = text.slice(0, limit);
+  const boundary = start.lastIndexOf(" ");
+  return (boundary > limit / 2 ? start.slice(0, boundary) : start).trimEnd() + "…";
+}
+
+export function answered(status: string) {
+  return status === "answered" || status === "sufficient";
+}

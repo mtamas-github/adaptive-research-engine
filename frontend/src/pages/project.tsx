@@ -1,29 +1,28 @@
 import * as React from "react";
-import { Link, NavLink, Route, Routes, useParams } from "react-router-dom";
+import { Link, NavLink, Route, Routes, useLocation, useParams } from "react-router-dom";
 import { ArrowRight, ListChecks, Play } from "lucide-react";
-import { api, type Overview, type Workspace } from "@/api/client";
+import { api, type Overview, type ProjectConfiguration, type Workspace } from "@/api/client";
 import { useCommand, useConfiguration, useOverview } from "@/api/hooks";
 import {
-  CoverageBadge,
-  CriterionBadge,
   Empty,
   errorText,
+  InvestigationName,
+  JobBadge,
   KV,
-  LifecycleBadge,
   Money,
   PageHeader,
   Query,
-  ReportBadge,
   RunStateBadge,
   Section,
-  Stat,
   StopBadge,
   Unavailable,
   useNotify,
-  VerificationBadge,
 } from "@/components/common";
+import { InvestigationDigest, overviewAssessments } from "@/components/assessments";
+import { ProjectVisuals } from "@/components/project-visuals";
+import { ExpandText, Toggle, useViewState } from "@/components/reading";
 import { Alert, Badge, Button, Table, TBody, TD, TH, THead, TR } from "@/components/ui";
-import { ago, cn, label, usd, when } from "@/lib/utils";
+import { ago, cn, label, preview, usd, when } from "@/lib/utils";
 import { WorkspaceForm } from "./projects";
 import { InvestigationsTab } from "./investigation";
 import { KnowledgeTab, ConsolidationTab } from "./knowledge";
@@ -47,18 +46,30 @@ const TABS = [
 export function ProjectLayout() {
   const { pid = "" } = useParams();
   const overview = useOverview(pid);
+  const { pathname } = useLocation();
+  const tabs = React.useRef<HTMLElement>(null);
+  React.useLayoutEffect(() => {
+    const nav = tabs.current;
+    const active = nav?.querySelector<HTMLElement>('[aria-current="page"]');
+    if (!nav || !active) return;
+    const left = active.offsetLeft;
+    if (left < nav.scrollLeft || left + active.offsetWidth > nav.scrollLeft + nav.clientWidth) {
+      nav.scrollLeft = left - (nav.clientWidth - active.offsetWidth) / 2;
+    }
+  }, [pathname]);
+  const objective = overview.data?.workspace.objective || overview.data?.project.description;
   const name = overview.data?.project.name ?? "Project";
   return (
     <>
       <PageHeader
         title={name}
-        crumbs={[{ label: "Projects", to: "/" }, { label: name }]}
-        description={overview.data?.workspace.objective || overview.data?.project.description}
+        crumbs={[{ label: "Projects", to: "/" }]}
+        description={pathname === `/projects/${pid}` && objective && <ExpandText id="objective" text={objective} limit={150} />}
         actions={
           overview.data?.project.status === "archived" ? <Badge>archived</Badge> : null
         }
       />
-      <nav className="mb-5 flex gap-1 overflow-x-auto border-b" aria-label="Project sections">
+      <nav ref={tabs} className="relative mb-6 flex gap-1 overflow-x-auto border-b" aria-label="Project sections">
         {TABS.map(([path, text]) => (
           <NavLink
             key={path}
@@ -75,7 +86,7 @@ export function ProjectLayout() {
           </NavLink>
         ))}
       </nav>
-      <Routes>
+      <Routes key={pid}>
         <Route index element={<Query q={overview} rows={6}>{(o) => <OverviewTab o={o} />}</Query>} />
         <Route path="plans" element={<PlansTab pid={pid} />} />
         <Route path="investigations" element={<InvestigationsTab pid={pid} />} />
@@ -92,178 +103,196 @@ export function ProjectLayout() {
 
 function OverviewTab({ o }: { o: Overview }) {
   const pid = o.project.id;
-  const criteriaTotal = Object.values(o.criteria).reduce((a, b) => a + b, 0);
-  const active = o.recent_runs.filter((r) => r.state === "running" || r.state === "waiting_on_child" || r.state === "interrupted");
+  const assessments = overviewAssessments(o);
+  // The newest executive summary of each investigation, plus programme summaries.
+  const seen = new Set<string>();
+  const summaries = o.documents.filter((d) => {
+    if (d.type === "programme_summary") return true;
+    if (d.type !== "summary" || seen.has(d.investigation_id ?? d.id)) return false;
+    seen.add(d.investigation_id ?? d.id);
+    return true;
+  });
+  const [recent, setRecent] = useViewState<boolean>("recent", false);
+  const [next, setNext] = useViewState<boolean>("next", false);
+  const nextCount = o.next.length + o.continuations.length + o.ready_to_close.length;
+  const otherSummaries = summaries.filter((d) => !o.investigations.some((i) => i.id === d.investigation_id));
   return (
-    <div className="flex flex-col gap-5">
-      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-        <Stat label="Investigations" value={o.investigations.length} hint={<CoverageSummary o={o} />} />
-        <Stat
-          label="Criteria assessed"
-          value={criteriaTotal}
-          hint={
-            <span className="flex flex-wrap gap-1">
-              {Object.entries(o.criteria).map(([k, n]) => (
-                <span key={k}>
-                  {label(k)} {n}
-                </span>
-              ))}
-            </span>
-          }
-        />
-        <Stat label="Open knowledge gaps" value={o.open_gap_count} hint="From each investigation's latest plan" />
-        <Stat label="Recorded expenditure" value={<Money value={o.recorded_usd} />} hint="Provider usage records, all runs" />
-      </div>
+    <div className="flex flex-col gap-7">
+      {o.notices.length ? <ProjectNotices notices={o.notices} pid={pid} /> : null}
+      <ProjectVisuals o={o} assessments={assessments} />
 
-      {active.length ? (
-        <Section title="Active and interrupted executions" actions={<Link className="text-xs text-primary hover:underline" to="/activity">All active work</Link>}>
-          <RunsMini runs={active} />
-        </Section>
-      ) : null}
-
-      <div className="grid gap-5 xl:grid-cols-[3fr_2fr]">
+      <Section title="Investigations" description="Each preview shows an excerpt from one recorded answer."
+        actions={<div className="flex flex-wrap gap-4">
+          <GoLink to={`/projects/${pid}/investigations`}>All investigations</GoLink>
+          <GoLink to={`/projects/${pid}/consolidation`}>Consolidation</GoLink>
+        </div>}>
+        {o.investigations.length ? (
+          <div className="divide-y">
+            {o.investigations.map((i) => (
+              <InvestigationDigest key={i.id} pid={pid} investigation={i} criteria={Array.from(assessments.get(i.id)?.values() ?? [])}
+                summaries={summaries.filter((d) => d.investigation_id === i.id)} />
+            ))}
+          </div>
+        ) : <Empty title="No investigations yet" />}
+        {otherSummaries.map((d) => (
+          <Link key={d.id} className="mt-3 block text-sm text-primary hover:underline" title={d.title}
+            to={`/projects/${pid}/documents?doc=${encodeURIComponent(d.id)}`}>
+            {preview(d.investigation_title || d.title)} · {when(d.date)}
+          </Link>
+        ))}
+      </Section>
+      <div className="grid gap-6 xl:grid-cols-2">
         <Section
-          title="Plan"
-          description={
-            o.plan
-              ? `Approved revision ${o.plan.revision} · ${when(o.plan.approved_at)}`
-              : "No approved plan. Investigations can still be run from the CLI or continued here."
-          }
+          title="Current activity"
+          actions={<GoLink to="/activity">Active work</GoLink>}
+        >
+          {o.active_jobs.length || o.active_runs.length ? (
+            <div className="flex flex-col gap-3">
+              {o.active_jobs.length ? (
+                <ul className="flex flex-col divide-y">
+                  {o.active_jobs.map((j) => (
+                    <li key={j.id} className="flex flex-wrap items-center gap-2 py-2 text-sm">
+                      <span className="min-w-0 flex-1 truncate">{j.question || j.item_key || label(j.kind)}</span>
+                      <JobBadge value={j.status} />
+                      <span className="text-sm text-muted-foreground">queued {ago(j.created_at)}</span>
+                    </li>
+                  ))}
+                </ul>
+              ) : null}
+              {o.active_runs.length ? <RunsMini runs={o.active_runs} /> : null}
+            </div>
+          ) : (
+            <p className="text-sm text-muted-foreground">
+              Nothing is running and no work is queued.
+              {o.recent_runs[0] ? ` The last execution ${o.recent_runs[0].ended_at ? `ended ${ago(o.recent_runs[0].ended_at)}` : `started ${ago(o.recent_runs[0].started_at)}`}.` : ""}
+            </p>
+          )}
+        </Section>
+
+        <Section
+          title="Next steps"
           actions={
             <Button asChild size="sm" variant="outline">
               <Link to={o.plan ? `/projects/${pid}/plans/${o.plan.id}` : `/projects/${pid}/plans`}>
-                <ListChecks /> {o.plan ? "Open plan" : o.draft_plans ? `${o.draft_plans} draft(s)` : "Start a plan"}
+                <ListChecks /> {o.plan ? "Open plan" : o.draft_plans ? `${o.draft_plans} draft plan(s)` : "Start a plan"}
               </Link>
             </Button>
           }
         >
-          {o.next.length ? (
-            <div className="flex flex-col divide-y">
-              {o.next.map((n) => (
-                <div key={n.key} className="flex flex-wrap items-center gap-3 py-2">
-                  <div className="min-w-0 flex-1">
-                    <div className="text-sm font-medium">{n.title}</div>
-                    <div className="truncate text-xs text-muted-foreground">{n.question}</div>
-                    {!n.eligible && n.reasons.length ? <div className="text-[11px] text-amber-700 dark:text-amber-400">{n.reasons.join("; ")}</div> : null}
-                  </div>
-                  <CoverageBadge value={n.coverage} />
-                  <span className="text-xs text-muted-foreground">cap {usd(n.max_usd)}</span>
-                  {n.eligible ? (
-                    <Button asChild size="sm">
-                      <Link to={`/projects/${pid}/plans/${o.plan?.id}`}>
-                        <Play /> Run
-                      </Link>
-                    </Button>
-                  ) : null}
-                </div>
-              ))}
-            </div>
-          ) : (
-            <p className="text-sm text-muted-foreground">{o.plan ? "No remaining approved investigations." : "Nothing scheduled."}</p>
-          )}
-        </Section>
-
-        <Section title="Investigations">
-          {o.investigations.length ? (
-            <div className="flex flex-col divide-y">
-              {o.investigations.map((i) => (
-                <Link key={i.id} to={`/projects/${pid}/investigations/${i.id}`} className="flex flex-col gap-1 py-2 hover:bg-muted/40">
-                  <div className="line-clamp-2 text-sm">{i.question}</div>
-                  <div className="flex flex-wrap gap-1">
-                    {i.role ? <Badge tone="outline">{i.role}</Badge> : null}
-                    <LifecycleBadge value={i.lifecycle} />
-                    <CoverageBadge value={i.coverage} />
-                  </div>
-                </Link>
-              ))}
-            </div>
-          ) : (
-            <Empty title="No investigations yet" />
-          )}
+          {nextCount > 0 && <Toggle open={next} onChange={setNext}>Plan items and follow-ups ({nextCount})</Toggle>}
+          {(!nextCount || next) && <NextSteps o={o} />}
         </Section>
       </div>
 
-      <div className="grid gap-5 xl:grid-cols-2">
-        <Section
-          title="Latest verified findings"
-          actions={<Link className="text-xs text-primary hover:underline" to={`/projects/${pid}/knowledge`}>All findings</Link>}
-        >
-          {o.latest_findings.length ? (
-            <ul className="flex flex-col gap-2.5">
-              {o.latest_findings.map((f) => (
-                <li key={f.evidence_id} className="text-sm">
-                  <Link to={`/evidence/${f.evidence_id}`} className="hover:underline">
-                    {f.text}
-                  </Link>
-                  <div className="mt-0.5 flex items-center gap-1.5 text-[11px] text-muted-foreground">
-                    <VerificationBadge value={f.verification} />
-                    <span className="truncate">{f.source.publisher || f.source.title}</span>
-                  </div>
-                </li>
-              ))}
-            </ul>
-          ) : (
-            <Empty title="No findings recorded" />
-          )}
-        </Section>
-        <Section
-          title={`Open knowledge gaps (${o.open_gap_count})`}
-          actions={<Link className="text-xs text-primary hover:underline" to={`/projects/${pid}/knowledge/gaps`}>All gaps</Link>}
-        >
-          {o.open_gaps.length ? (
-            <ul className="flex flex-col gap-2">
-              {o.open_gaps.map((g) => (
-                <li key={`${g.investigation_id}-${g.id}`} className="text-sm">
-                  <div>{g.text}</div>
-                  <div className="text-[11px] text-muted-foreground">
-                    {g.id} · {label(g.status)} · {g.attempts ?? 0} attempt(s)
-                  </div>
-                </li>
-              ))}
-            </ul>
-          ) : (
-            <Empty title="No open gaps" />
-          )}
-        </Section>
-      </div>
-
-      <div className="grid gap-5 xl:grid-cols-2">
-        <Section title="Recent runs" actions={<Link className="text-xs text-primary hover:underline" to={`/projects/${pid}/runs`}>Run history</Link>}>
-          <RunsMini runs={o.recent_runs} />
-        </Section>
-        <Section title="Latest documents" actions={<Link className="text-xs text-primary hover:underline" to={`/projects/${pid}/documents`}>All documents</Link>}>
-          {o.documents.length ? (
-            <ul className="flex flex-col gap-2">
-              {o.documents.map((d) => (
-                <li key={d.id} className="flex items-center gap-2 text-sm">
-                  <Badge tone="outline">{label(d.type)}</Badge>
-                  <Link to={`/projects/${pid}/documents?doc=${encodeURIComponent(d.id)}`} className="min-w-0 flex-1 truncate hover:underline">
-                    {d.title}
-                  </Link>
-                  <ReportBadge value={d.report_state} />
-                </li>
-              ))}
-            </ul>
-          ) : (
-            <Empty title="No documents" />
-          )}
-        </Section>
-      </div>
+      {!!o.recent_runs.length && <div>
+        <Toggle open={recent} onChange={setRecent}>Recent run details</Toggle>
+        {recent && <RunsMini runs={o.recent_runs} />}
+      </div>}
     </div>
   );
 }
 
-function CoverageSummary({ o }: { o: Overview }) {
-  const counts: Record<string, number> = {};
-  o.investigations.forEach((i) => (counts[i.coverage] = (counts[i.coverage] ?? 0) + 1));
+function NextSteps({ o }: { o: Overview }) {
+  const pid = o.project.id;
+  const empty = !o.next.length && !o.continuations.length && !o.ready_to_close.length;
+  if (empty) {
+    return (
+      <p className="text-sm text-muted-foreground">
+        {o.plan ? "No approved investigation is ready to run." : "No plan yet. Start one to propose and approve the next investigations."}
+      </p>
+    );
+  }
   return (
-    <span className="flex flex-wrap gap-1">
-      {Object.entries(counts).map(([k, n]) => (
-        <span key={k}>
-          {label(k)} {n}
-        </span>
+    <div className="flex flex-col gap-4">
+      {o.next.length ? (
+        <div>
+          <div className="mb-1 text-sm font-medium text-muted-foreground">From the approved plan</div>
+          <div className="flex flex-col divide-y">
+            {o.next.map((n) => (
+              <div key={n.key} className="flex flex-wrap items-center gap-3 py-2">
+                <div className="min-w-0 flex-1">
+                  <div className="text-base font-medium" title={n.question}>{preview(n.title || n.question)}</div>
+                  {!n.eligible && n.reasons.length ? <div className="text-sm text-amber-700 dark:text-amber-400">{n.reasons.join("; ")}</div> : null}
+                </div>
+                <span className="text-sm text-muted-foreground">cap {usd(n.max_usd)}</span>
+                {n.eligible ? (
+                  <Button asChild size="sm">
+                    <Link to={`/projects/${pid}/plans/${o.plan?.id}`}>
+                      <Play /> Run
+                    </Link>
+                  </Button>
+                ) : null}
+              </div>
+            ))}
+          </div>
+        </div>
+      ) : null}
+      {o.continuations.length ? (
+        <div>
+          <div className="mb-1 text-sm font-medium text-muted-foreground">Follow-ups the programme recorded</div>
+          <div className="flex flex-col divide-y">
+            {o.continuations.map((c) => (
+              <div key={c.investigation_id} className="flex flex-col gap-1 py-2">
+                <Link to={`/projects/${pid}/investigations/${c.investigation_id}`} className="text-sm hover:underline">
+                  <InvestigationName title={c.investigation_title} question={c.investigation_question} />
+                </Link>
+                {c.reason ? <ExpandText id={`follow-up:${c.investigation_id}`} text={c.reason} limit={140} /> : null}
+                <div className="text-sm text-muted-foreground">
+                  Suggested {c.times} time{c.times === 1 ? "" : "s"}, most recently {ago(c.at)}
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      ) : null}
+      {o.ready_to_close.length ? (
+        <div>
+          <div className="mb-1 text-sm font-medium text-muted-foreground">Ready for a person to close</div>
+          <ul className="flex flex-col gap-1 text-sm">
+            {o.ready_to_close.map((c) => (
+              <li key={c.investigation_id}>
+                <Link to={`/projects/${pid}/investigations/${c.investigation_id}`} className="hover:underline">
+                  <InvestigationName title={c.investigation_title} question={c.investigation_question} />
+                </Link>
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+/** What an older, command-line project shows differently, and why. Informational only. */
+function ProjectNotices({ notices, pid }: { notices: Overview["notices"]; pid: string }) {
+  const [open, setOpen] = useViewState<boolean>("history", false);
+  const urgent = notices.filter((n) => n.code === "permissions_not_set");
+  return (
+    <div className="flex flex-col gap-2">
+      {urgent.map((n) => (
+        <Alert key={n.code} tone="warning" title="Source permissions for dashboard runs">
+          {n.message}{" "}
+          <Link className="font-medium underline" to={`/projects/${pid}/settings`}>
+            Open configuration
+          </Link>
+        </Alert>
       ))}
-    </span>
+      {notices.length > urgent.length && <Alert tone="info">
+        <button type="button" className="flex w-full items-center justify-between text-left font-medium" aria-expanded={open} onClick={() => setOpen(!open)}>
+          About this project's history ({notices.length - urgent.length})
+          <span className="text-sm font-normal text-muted-foreground">{open ? "Hide" : "Show"}</span>
+        </button>
+        {open ? (
+          <ul className="mt-2 flex list-disc flex-col gap-1.5 pl-5">
+            {notices
+              .filter((n) => n.code !== "permissions_not_set")
+              .map((n) => (
+                <li key={n.code}>{n.message}</li>
+              ))}
+          </ul>
+        ) : null}
+      </Alert>}
+    </div>
   );
 }
 
@@ -274,14 +303,14 @@ export function RunsMini({ runs }: { runs: Overview["recent_runs"] }) {
       {runs.map((r) => (
         <Link key={r.id} to={`/runs/${r.id}`} className="flex flex-wrap items-center gap-2 py-2 hover:bg-muted/40">
           <div className="min-w-0 flex-1">
-            <div className="truncate text-sm">{r.question || r.investigation || `Run ${r.id.slice(0, 8)}`}</div>
-            <div className="text-[11px] text-muted-foreground">
+            <div className="truncate text-sm">{r.investigation_title || r.question || r.investigation || `Run ${r.id.slice(0, 8)}`}</div>
+            <div className="text-sm text-muted-foreground">
               {r.kind} · started {ago(r.started_at)} · round {r.round}
             </div>
           </div>
           <RunStateBadge value={r.state} />
           {r.stop_reason ? <StopBadge value={r.stop_reason} /> : null}
-          <span className="w-20 text-right text-xs tabular-nums text-muted-foreground">
+          <span className="w-20 text-right text-sm tabular-nums text-muted-foreground">
             <Money value={r.spend.total} />
           </span>
         </Link>
@@ -337,12 +366,17 @@ function ConfigurationForm({ c, pid }: { c: NonNullable<ReturnType<typeof useCon
           <KV
             items={[
               ["Execution profile", c.execution_profile ?? <Unavailable text="default" />],
-              ["Acquisition permissions", `${c.acquisition_permissions} rule(s)`],
+              ["Installation acquisition permissions", `${c.acquisition_permissions} rule(s)`],
               ["Other project settings", c.other_settings.length ? c.other_settings.join(", ") : <Unavailable text="none" />],
               ["Created", when(c.project.created_at)],
             ]}
           />
         </Section>
+        <PermissionsStatus
+          p={c.permissions}
+          draft={workspace.sources.permissions_file ?? null}
+          onUse={(file) => setWorkspace({ ...workspace, sources: { ...workspace.sources, permissions_file: file } })}
+        />
         <Section title="Default models by role">
           <Table>
             <THead>
@@ -379,35 +413,57 @@ function ConfigurationForm({ c, pid }: { c: NonNullable<ReturnType<typeof useCon
   );
 }
 
-export function CriteriaTable({ criteria, compact }: { criteria: { id: string; key: string; text: string; status: string; answer?: string | null; gaps?: string[]; stale?: boolean; exhausted?: boolean; evidence_ids?: string[]; search_value?: string | null }[]; compact?: boolean }) {
-  if (!criteria.length) return <Empty title="No criteria recorded" />;
+/** Which acquisition permissions this project's dashboard runs would apply. */
+function PermissionsStatus({ p, draft, onUse }: { p: ProjectConfiguration["permissions"]; draft: string | null; onUse: (file: string) => void }) {
+  const applies = !p.use_acquisition_permissions
+    ? "None: the workspace turns acquisition permissions off (only permitted hosts are fetched)."
+    : p.project_file
+      ? p.project_file_error
+        ? `The project's file, which cannot be used: ${p.project_file_error}.`
+        : `The project's reviewed file (${p.project_file_rules} rules).`
+      : `The installation's configured rules (${p.installation_rules}).`;
   return (
-    <div className="flex flex-col divide-y">
-      {criteria.map((c) => (
-        <div key={c.key} className="flex flex-col gap-1 py-2.5">
-          <div className="flex flex-wrap items-start gap-2">
-            <span className="font-mono text-[11px] text-muted-foreground">{c.id}</span>
-            <span className="min-w-0 flex-1 text-sm">{c.text}</span>
-            <CriterionBadge value={c.status} />
-            {c.stale ? <Badge tone="amber">stale</Badge> : null}
-            {c.exhausted ? <Badge tone="red">search exhausted</Badge> : null}
-          </div>
-          {!compact && c.answer ? <p className="pl-8 text-xs text-muted-foreground">{c.answer}</p> : null}
-          {!compact && (c.gaps?.length || c.evidence_ids?.length) ? (
-            <div className="pl-8 text-[11px] text-muted-foreground">
-              {c.evidence_ids?.length ?? 0} evidence · {c.gaps?.length ?? 0} gap(s)
-              {c.search_value ? ` · further search value: ${label(c.search_value)}` : ""}
-            </div>
-          ) : null}
+    <Section title="Acquisition permissions" description="Which reviewed source rules dashboard submissions for this project apply. Historical runs keep the rules of their own briefs.">
+      <KV
+        items={[
+          ["Dashboard runs apply", applies],
+          ["Installation rules", `${p.installation_rules} rule(s)`],
+          ["Project file", p.project_file ? <span className="break-all font-mono text-xs">{p.project_file}</span> : <Unavailable text="not set" />],
+          [
+            "Recorded CLI brief",
+            p.recorded_brief ? (
+              <span className="flex flex-col gap-0.5">
+                <span className="break-all font-mono text-xs">{p.recorded_brief}</span>
+                {p.recorded_brief_file ? (
+                  <span className="text-xs text-muted-foreground">
+                    names <span className="break-all font-mono">{p.recorded_brief_file}</span>
+                    {p.recorded_brief_rules !== null ? ` (${p.recorded_brief_rules} rules)` : " (unreadable)"}
+                  </span>
+                ) : (
+                  <span className="text-xs text-muted-foreground">names no permissions file</span>
+                )}
+              </span>
+            ) : (
+              <Unavailable text="none" />
+            ),
+          ],
+        ]}
+      />
+      {p.recorded_brief_file && p.recorded_brief_file !== draft ? (
+        <div className="mt-3 flex flex-wrap items-center gap-2">
+          <Button size="sm" variant="outline" onClick={() => onUse(p.recorded_brief_file!)}>
+            Use the brief's permissions file
+          </Button>
+          <span className="text-xs text-muted-foreground">Fills in the form; nothing changes until you save the workspace.</span>
         </div>
-      ))}
-    </div>
+      ) : null}
+    </Section>
   );
 }
 
 export function GoLink({ to, children }: { to: string; children: React.ReactNode }) {
   return (
-    <Link to={to} className="inline-flex items-center gap-1 text-xs text-primary hover:underline">
+    <Link to={to} className="inline-flex items-center gap-1 text-sm text-primary hover:underline">
       {children} <ArrowRight className="size-3" />
     </Link>
   );

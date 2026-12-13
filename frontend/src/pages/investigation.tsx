@@ -8,7 +8,7 @@ import {
   useReactTable,
   type SortingState,
 } from "@tanstack/react-table";
-import { ArrowUpDown, FileText, Play, RotateCcw } from "lucide-react";
+import { ArrowUpDown, FileText, Pencil, Play, RotateCcw } from "lucide-react";
 import { api, type InvestigationDetail, type InvestigationSummary, type JobOut } from "@/api/client";
 import { useCommand, useInvestigation, useInvestigations, useModels } from "@/api/hooks";
 import {
@@ -17,6 +17,8 @@ import {
   CoverageBadge,
   Empty,
   errorText,
+  InvestigationName,
+  invName,
   KV,
   LifecycleBadge,
   Markdown,
@@ -29,11 +31,13 @@ import {
   StopBadge,
   Unavailable,
   useNotify,
-  VerificationBadge,
 } from "@/components/common";
 import { Alert, Badge, Button, Field, Input, Table, TBody, TD, TH, THead, TR, Tabs, TabsContent, TabsList, TabsTrigger, Textarea } from "@/components/ui";
 import { duration, label, usd, when } from "@/lib/utils";
-import { CriteriaTable } from "./project";
+import { countsOf, Distribution, investigationStage } from "@/components/charts";
+import { CriteriaTable } from "@/components/assessments";
+import { ExpandText, Toggle, useViewState } from "@/components/reading";
+import { FindingRow, GapRow } from "@/components/records";
 import { useDocument } from "@/api/hooks";
 
 const column = createColumnHelper<InvestigationSummary>();
@@ -43,13 +47,21 @@ export function InvestigationsTab({ pid }: { pid: string }) {
   const [sorting, setSorting] = React.useState<SortingState>([{ id: "created_at", desc: true }]);
   const columns = React.useMemo(
     () => [
-      column.accessor("question", {
+      column.accessor((i) => invName(i), {
+        id: "name",
         header: "Investigation",
-        cell: (c) => (
-          <Link to={`/projects/${pid}/investigations/${c.row.original.id}`} className="line-clamp-3 hover:underline">
-            {c.getValue()}
-          </Link>
-        ),
+        cell: (c) => {
+          const i = c.row.original;
+          return (
+            <Link to={`/projects/${pid}/investigations/${i.id}`} className="group flex flex-col gap-0.5">
+              <InvestigationName title={i.title} question={i.question} className="group-hover:underline" />
+              <span className="text-sm text-muted-foreground">
+                {i.criteria} criteria · {i.executions} execution{i.executions === 1 ? "" : "s"}
+                {i.adopted_executions ? ` (${i.adopted_executions} adopted)` : ""} · {usd(i.spend_usd)} spent
+              </span>
+            </Link>
+          );
+        },
       }),
       column.accessor("role", { header: "Role", cell: (c) => (c.getValue() ? <Badge tone="outline">{c.getValue()}</Badge> : <Unavailable text="—" />) }),
       column.accessor("lifecycle", { header: "Lifecycle", cell: (c) => <LifecycleBadge value={c.getValue()} /> }),
@@ -68,9 +80,7 @@ export function InvestigationsTab({ pid }: { pid: string }) {
           );
         },
       }),
-      column.accessor("criteria", { header: "Criteria", cell: (c) => <span className="tabular-nums">{c.getValue()}</span> }),
-      column.accessor("executions", { header: "Runs", cell: (c) => <span className="tabular-nums">{c.getValue()}</span> }),
-      column.accessor("created_at", { header: "Created", cell: (c) => <span className="text-xs text-muted-foreground">{when(c.getValue())}</span> }),
+      column.accessor("created_at", { header: "Created", cell: (c) => <span className="text-sm text-muted-foreground">{when(c.getValue())}</span> }),
     ],
     [pid],
   );
@@ -90,6 +100,10 @@ export function InvestigationsTab({ pid }: { pid: string }) {
             title="Investigations"
             description="Lifecycle, research coverage and execution state are shown separately; none implies the others."
           >
+            <div className="mb-6 grid gap-5 sm:grid-cols-2">
+              <div className="space-y-2"><h3 className="font-medium">Lifecycle</h3><Distribution name="Investigations" counts={countsOf(rows.map(investigationStage))} /></div>
+              <div className="space-y-2"><h3 className="font-medium">Coverage</h3><Distribution name="Investigations" counts={countsOf(rows.map((i) => i.coverage))} /></div>
+            </div>
             <Table>
               <THead>
                 {table.getHeaderGroups().map((hg) => (
@@ -113,7 +127,7 @@ export function InvestigationsTab({ pid }: { pid: string }) {
                 {table.getRowModel().rows.map((row) => (
                   <TR key={row.id}>
                     {row.getVisibleCells().map((cell) => (
-                      <TD key={cell.id} className={cell.column.id === "question" ? "max-w-xl" : undefined}>
+                      <TD key={cell.id} className={cell.column.id === "name" ? "max-w-xl" : undefined}>
                         {flexRender(cell.column.columnDef.cell, cell.getContext())}
                       </TD>
                     ))}
@@ -138,24 +152,32 @@ export function InvestigationPage() {
 
 function InvestigationView({ d, pid }: { d: InvestigationDetail; pid: string }) {
   const latest = d.executions[0];
+  const [tab, setTab] = useViewState<string>("tab", "criteria");
+  const [showRun, setShowRun] = useViewState<boolean>("latest-run", false);
+  const missingTab = (tab === "children" && !d.children.length) || (tab === "summary" && !d.programme_summary);
   return (
     <>
       <PageHeader
-        title={<span className="line-clamp-3 text-lg">{d.question}</span>}
+        title={<InvestigationTitle d={d} />}
         crumbs={[
           { label: "Projects", to: "/" },
           { label: "Project", to: `/projects/${pid}` },
           { label: "Investigations", to: `/projects/${pid}/investigations` },
-          { label: d.id.slice(0, 8) },
         ]}
         description={
           <div className="mt-1 flex flex-wrap items-center gap-1.5">
-            {d.role ? <Badge tone="outline">{d.role}</Badge> : null}
+            {d.role && <span className="mr-1 text-sm">{label(d.role)}</span>}
             <LifecycleBadge value={d.lifecycle} />
             <CoverageBadge value={d.coverage} />
             {latest ? <RunStateBadge value={latest.state} /> : <Badge>never run</Badge>}
-            {latest?.stop_reason ? <StopBadge value={latest.stop_reason} /> : null}
-            {latest ? <ReportBadge value={latest.report} /> : null}
+            {latest && <Toggle open={showRun} onChange={setShowRun}>Latest run</Toggle>}
+            {latest && showRun && (
+              <span className="flex flex-wrap items-center gap-2 text-sm">
+                <Link className="text-primary hover:underline" to={`/runs/${latest.id}`}>{when(latest.started_at)}</Link>
+                {latest.stop_reason && <StopBadge value={latest.stop_reason} />}
+                <ReportBadge value={latest.report} />
+              </span>
+            )}
             {d.ready_to_close ? <Badge tone="green">ready to close</Badge> : null}
             {d.blocked_reason ? <Badge tone="amber">blocked: {label(d.blocked_reason)}</Badge> : null}
           </div>
@@ -168,7 +190,7 @@ function InvestigationView({ d, pid }: { d: InvestigationDetail; pid: string }) 
           {(d.proposal as Record<string, unknown>).max_usd ? ` · proposed cap ${usd(String((d.proposal as Record<string, unknown>).max_usd))}` : ""}
         </Alert>
       ) : null}
-      <Tabs defaultValue="criteria">
+      <Tabs value={missingTab ? "criteria" : tab} onValueChange={setTab}>
         <TabsList>
           <TabsTrigger value="criteria">Criteria ({d.criteria.length})</TabsTrigger>
           <TabsTrigger value="gaps">Gaps and plan ({d.gaps.gaps.length})</TabsTrigger>
@@ -180,7 +202,7 @@ function InvestigationView({ d, pid }: { d: InvestigationDetail; pid: string }) 
         </TabsList>
         <TabsContent value="criteria">
           <Section title="Criteria" description="Each criterion's latest assessment. Answers are model assessments of the verified evidence.">
-            <CriteriaTable criteria={d.criteria} />
+            <CriteriaTable criteria={d.criteria} scope={d.id} />
           </Section>
         </TabsContent>
         <TabsContent value="gaps">
@@ -190,18 +212,7 @@ function InvestigationView({ d, pid }: { d: InvestigationDetail; pid: string }) 
           <Section title="Findings" description="Claims with evidence recorded for this investigation.">
             {d.findings.length ? (
               <ul className="flex flex-col divide-y">
-                {d.findings.map((f) => (
-                  <li key={f.evidence_id} className="flex flex-col gap-1 py-2">
-                    <Link to={`/evidence/${f.evidence_id}`} className="text-sm hover:underline">
-                      {f.text}
-                    </Link>
-                    <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
-                      <VerificationBadge value={f.verification} />
-                      <span>{f.source.publisher || f.source.title}</span>
-                      {f.time_period ? <span>· {f.time_period}</span> : null}
-                    </div>
-                  </li>
-                ))}
+                {d.findings.map((f) => <FindingRow key={f.evidence_id} finding={f} />)}
               </ul>
             ) : (
               <Empty title="No findings" />
@@ -228,10 +239,17 @@ function InvestigationView({ d, pid }: { d: InvestigationDetail; pid: string }) 
                 {d.executions.map((e) => (
                   <TR key={e.id}>
                     <TD>
-                      <Link to={`/runs/${e.id}`} className="font-mono text-xs text-primary hover:underline">
+                      <Link to={`/runs/${e.id}`} className="font-mono text-sm text-primary hover:underline">
                         {e.id.slice(0, 8)}
                       </Link>
-                      <div className="text-[11px] text-muted-foreground">{e.mode}</div>
+                      <div className="flex items-center gap-1 text-sm text-muted-foreground">
+                        {e.mode}
+                        {e.adopted ? (
+                          <Badge tone="outline" title="An earlier run adopted into this investigation by a programme brief">
+                            adopted
+                          </Badge>
+                        ) : null}
+                      </div>
                     </TD>
                     <TD>
                       <RunStateBadge value={e.state} />
@@ -244,11 +262,11 @@ function InvestigationView({ d, pid }: { d: InvestigationDetail; pid: string }) 
                       <ReportBadge value={e.report} />
                     </TD>
                     <TD className="tabular-nums">{e.rounds}</TD>
-                    <TD className="text-xs">{duration(e.active_seconds)}</TD>
+                    <TD className="text-sm">{duration(e.active_seconds)}</TD>
                     <TD className="text-right">
                       <Money value={e.spend.total} />
                     </TD>
-                    <TD className="text-xs text-muted-foreground">{when(e.started_at)}</TD>
+                    <TD className="text-sm text-muted-foreground">{when(e.started_at)}</TD>
                   </TR>
                 ))}
               </TBody>
@@ -261,7 +279,7 @@ function InvestigationView({ d, pid }: { d: InvestigationDetail; pid: string }) 
             <div className="flex flex-col divide-y">
               {d.children.map((c) => (
                 <Link key={c.id} to={`/projects/${pid}/investigations/${c.id}`} className="flex flex-col gap-1 py-2 hover:bg-muted/40">
-                  <span className="line-clamp-2 text-sm">{c.question}</span>
+                  <InvestigationName title={c.title} question={c.question} className="text-sm" />
                   <span className="flex gap-1">
                     <LifecycleBadge value={c.lifecycle} />
                     <CoverageBadge value={c.coverage} />
@@ -288,7 +306,7 @@ function InvestigationView({ d, pid }: { d: InvestigationDetail; pid: string }) 
                 [
                   "Authorisations",
                   d.authorisations.length ? (
-                    <ul className="flex flex-col gap-0.5 text-xs">
+                    <ul className="flex flex-col gap-0.5 text-sm">
                       {d.authorisations.map((a, i) => (
                         <li key={i}>
                           {usd(String(a.usd ?? ""))} · {String(a.source ?? "")} · {when(String(a.at ?? ""))}
@@ -309,6 +327,73 @@ function InvestigationView({ d, pid }: { d: InvestigationDetail; pid: string }) 
   );
 }
 
+/** The investigation's short title (editable by a person) above its full question. */
+function InvestigationTitle({ d }: { d: InvestigationDetail }) {
+  const notify = useNotify();
+  const [editing, setEditing] = React.useState(false);
+  const [value, setValue] = React.useState(d.title ?? "");
+  const save = useCommand((title: string | null) => api.put<{ message: string }>(`/investigations/${d.id}/title`, { title }));
+  const submit = (title: string | null) =>
+    save.mutate(title, {
+      onSuccess: (r) => {
+        notify("success", r.message);
+        setEditing(false);
+      },
+      onError: (e) => notify("error", errorText(e)),
+    });
+  return (
+    <div className="flex flex-col gap-1.5">
+      {editing ? (
+        <form
+          className="flex flex-wrap items-center gap-2"
+          onSubmit={(e) => {
+            e.preventDefault();
+            submit(value.trim() || null);
+          }}
+        >
+          <Input
+            autoFocus
+            aria-label="Short title"
+            value={value}
+            maxLength={120}
+            placeholder="A short title, e.g. Affiliate and performance marketing"
+            onChange={(e) => setValue(e.target.value)}
+            className="h-8 max-w-md text-base"
+          />
+          <Button size="sm" type="submit" disabled={save.isPending}>
+            Save
+          </Button>
+          <Button size="sm" type="button" variant="ghost" onClick={() => setEditing(false)}>
+            Cancel
+          </Button>
+          {d.title_source === "set" ? (
+            <Button size="sm" type="button" variant="ghost" onClick={() => submit(null)}>
+              Clear title
+            </Button>
+          ) : null}
+        </form>
+      ) : (
+        <div className="flex flex-wrap items-center gap-2">
+          <span>{invName(d)}</span>
+          {d.title_source && d.title_source !== "set" ? (
+            <Badge tone="outline" title={d.title_source === "plan" ? "Taken from the plan investigation" : "The question's opening sentence"}>
+              {d.title_source === "plan" ? "from plan" : "derived"}
+            </Badge>
+          ) : null}
+          <Button size="sm" variant="ghost" onClick={() => { setValue(d.title ?? ""); setEditing(true); }}>
+            <Pencil /> {d.title ? "Rename" : "Add a short title"}
+          </Button>
+        </div>
+      )}
+      {invName(d) !== d.question && (
+        <p className="max-w-[78ch] text-base font-normal tracking-normal text-muted-foreground">
+          <ExpandText id="question" text={d.question} limit={140} />
+        </p>
+      )}
+    </div>
+  );
+}
+
 function ProgrammeSummary({ pid, file }: { pid: string; file: string }) {
   const doc = useDocument(pid, `pipeline:${file}`);
   return (
@@ -324,25 +409,9 @@ function GapsView({ d }: { d: InvestigationDetail }) {
     <div className="grid gap-5 xl:grid-cols-[3fr_2fr]">
       <Section title="Knowledge gaps" description={g.run_id ? `From run ${g.run_id.slice(0, 8)}'s research plan` : "No research plan recorded"}>
         {g.gaps.length ? (
-          <div className="flex flex-col divide-y">
-            {g.gaps.map((gap) => (
-              <div key={gap.id} className="flex flex-col gap-1 py-2">
-                <div className="flex flex-wrap items-start gap-2">
-                  <span className="font-mono text-[11px] text-muted-foreground">{gap.id}</span>
-                  <span className="min-w-0 flex-1 text-sm">{gap.text}</span>
-                  <Badge tone={gap.status === "open" ? "amber" : gap.status === "exhausted" ? "red" : "neutral"}>{label(gap.status)}</Badge>
-                </div>
-                <div className="pl-20 text-[11px] text-muted-foreground">
-                  criterion {gap.criterion_id ?? "—"} · {gap.attempts ?? 0} attempt(s) · {gap.evidence ?? 0} evidence
-                  {gap.disposition ? ` · ${label(gap.disposition)}` : ""}
-                  {gap.reason ? ` · ${gap.reason}` : ""}
-                </div>
-                {gap.queued_searches.length ? (
-                  <div className="pl-20 text-[11px]">Queued searches: {gap.queued_searches.join(" · ")}</div>
-                ) : null}
-              </div>
-            ))}
-          </div>
+          <ul className="divide-y">
+            {g.gaps.map((gap) => <GapRow key={gap.id} scope={d.id} gap={gap} />)}
+          </ul>
         ) : (
           <Empty title="No gaps recorded" />
         )}
@@ -366,7 +435,7 @@ function GapsView({ d }: { d: InvestigationDetail }) {
                   <TD>{String(l.gaps ?? "—")}</TD>
                   <TD>{String(l.queries ?? "—")}</TD>
                   <TD>{String(l.links ?? "—")}</TD>
-                  <TD className="text-xs text-muted-foreground">{when(String(l.at ?? ""))}</TD>
+                  <TD className="text-sm text-muted-foreground">{when(String(l.at ?? ""))}</TD>
                 </TR>
               ))}
             </TBody>
@@ -539,7 +608,7 @@ function InvestigationActions({ d }: { d: InvestigationDetail }) {
 
 export function FileLink({ pid, file }: { pid: string; file: string }) {
   return (
-    <Link to={`/projects/${pid}/documents?doc=${encodeURIComponent(`pipeline:${file}`)}`} className="inline-flex items-center gap-1 text-xs text-primary hover:underline">
+    <Link to={`/projects/${pid}/documents?doc=${encodeURIComponent(`pipeline:${file}`)}`} className="inline-flex items-center gap-1 text-sm text-primary hover:underline">
       <FileText className="size-3" /> {file}
     </Link>
   );

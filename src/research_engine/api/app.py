@@ -194,7 +194,17 @@ async def create_project(body: s.ProjectCreate, session: AsyncSession = SessionD
 async def project_overview(
     project_id: str, ctx: Context = CtxDep, session: AsyncSession = SessionDep
 ) -> Any:
-    return await reads.overview(session, _uuid(project_id), ctx.settings.artifact_dir)
+    return await reads.overview(
+        session,
+        _uuid(project_id),
+        ctx.settings.artifact_dir,
+        len(ctx.config.acquisition.permissions),
+    )
+
+
+@router.get("/projects/{project_id}/metrics", response_model=s.ProjectMetrics)
+async def project_metrics(project_id: str, session: AsyncSession = SessionDep) -> Any:
+    return await reads.project_metrics(session, _uuid(project_id))
 
 
 @router.patch("/projects/{project_id}", response_model=s.ProjectSummary)
@@ -244,6 +254,7 @@ async def configuration(
         },
         "execution_profile": ctx.settings.execution_profile,
         "acquisition_permissions": len(ctx.config.acquisition.permissions),
+        "permissions": reads.permissions_status(project, len(ctx.config.acquisition.permissions)),
     }
 
 
@@ -280,6 +291,31 @@ async def investigation_detail(
         and await _origin_brief(session, task) is not None
     )
     return detail
+
+
+@router.put("/investigations/{task_id}/title", response_model=s.Message)
+async def set_investigation_title(
+    task_id: str, body: s.InvestigationTitle, session: AsyncSession = SessionDep
+) -> Any:
+    """A person's short title for an investigation (shown in place of its full question).
+    Display only: it is not part of the investigation's identity or its briefs."""
+    task = await session.get(ResearchTask, _uuid(task_id), with_for_update=True)
+    if task is None or task.provenance.get("kind") != "investigation":
+        raise LookupError("No such investigation")
+    title = " ".join((body.title or "").split()) or None
+    previous = task.provenance.get("title")
+    provenance = {k: v for k, v in task.provenance.items() if k != "title"}
+    task.provenance = {**provenance, "title": title} if title else provenance
+    session.add(
+        AuditEvent(
+            project_id=task.project_id,
+            task_id=task.id,
+            actor="human",
+            event="investigation_titled",
+            details={"title": title, "previous": previous},
+        )
+    )
+    return {"message": "Title saved" if title else "Title cleared"}
 
 
 @router.post("/investigations/{task_id}/actions/{action}", response_model=s.Message)
@@ -379,8 +415,10 @@ async def list_sources(
 
 
 @router.get("/projects/{project_id}/gaps", response_model=list[s.GapWithInvestigation])
-async def list_gaps(project_id: str, session: AsyncSession = SessionDep) -> Any:
-    return await reads.knowledge_gaps(session, _uuid(project_id))
+async def list_gaps(
+    project_id: str, include_closed: bool = False, session: AsyncSession = SessionDep
+) -> Any:
+    return await reads.knowledge_gaps(session, _uuid(project_id), include_closed=include_closed)
 
 
 @router.get("/projects/{project_id}/conflicts", response_model=s.Conflicts)

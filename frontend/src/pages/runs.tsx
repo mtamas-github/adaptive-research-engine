@@ -44,7 +44,9 @@ import {
   TabsList,
   TabsTrigger,
 } from "@/components/ui";
-import { ago, duration, label, short, usd, when } from "@/lib/utils";
+import { countsOf, Distribution } from "@/components/charts";
+import { ExpandText, useViewState } from "@/components/reading";
+import { ago, duration, label, preview, short, usd, when } from "@/lib/utils";
 
 /* ------------------------------------------------------------------ run tables */
 
@@ -71,7 +73,7 @@ export function RunsTable({ runs, showProject }: { runs: RunSummary[]; showProje
           <TR key={r.id}>
             <TD className="max-w-md">
               <Link to={`/runs/${r.id}`} className="line-clamp-2 hover:underline">
-                {r.question || r.investigation || <span className="font-mono text-xs">{short(r.id)}</span>}
+                {r.investigation_title || r.question || r.investigation || <span className="font-mono text-xs">{short(r.id)}</span>}
               </Link>
               <div className="font-mono text-[10px] text-muted-foreground">{short(r.id)}</div>
             </TD>
@@ -202,9 +204,21 @@ export function JobsTable({ jobs, showProject }: { jobs: JobOut[]; showProject?:
 export function ProjectRunsTab({ pid }: { pid: string }) {
   const runs = useProjectRuns(pid);
   const jobs = useJobs(pid);
-  const [kind, setKind] = React.useState("");
+  const [kind, setKind] = useViewState<string>("kind", "");
   return (
     <div className="flex flex-col gap-5">
+      <Section title="Execution status" description="Based on the runs and dashboard jobs listed below.">
+        <div className="grid gap-6 sm:grid-cols-2">
+          <div className="space-y-2">
+            <h3 className="font-medium">Runs {kind && `· ${label(kind)}`}</h3>
+            <Query q={runs}>{(rows) => <Distribution name="Runs" counts={countsOf(rows.filter((r) => !kind || r.kind === kind).map((r) => r.state))} />}</Query>
+          </div>
+          <div className="space-y-2">
+            <h3 className="font-medium">Dashboard jobs</h3>
+            <Query q={jobs}>{(rows) => <Distribution name="Jobs" counts={countsOf(rows.map((j) => j.status))} />}</Query>
+          </div>
+        </div>
+      </Section>
       <Section title="Dashboard jobs" description="Queued, running and finished submissions for the worker.">
         <Query q={jobs}>{(rows) => <JobsTable jobs={rows} />}</Query>
       </Section>
@@ -212,7 +226,7 @@ export function ProjectRunsTab({ pid }: { pid: string }) {
         title="Run history"
         description="Every recorded execution, including CLI runs and historical runs."
         actions={
-          <Select value={kind} onChange={(e) => setKind(e.target.value)} className="h-8 text-xs" aria-label="Filter by kind">
+          <Select value={kind} onChange={(e) => setKind(e.target.value)} aria-label="Filter by kind">
             <option value="">All kinds</option>
             <option value="pipeline">Pipeline</option>
             <option value="child">Programme child</option>
@@ -333,11 +347,21 @@ function RunView({ r }: { r: RunDetail }) {
   const limits = (r.limits ?? {}) as Record<string, unknown>;
   const cap = limits.max_usd ? Number(limits.max_usd) : null;
   const spent = Number(r.spend.total);
+  const name = r.investigation_title || preview(r.question || r.investigation || `Run ${short(r.id)}`);
   const interruptedHint = r.state === "interrupted" && !r.jobs.length;
   return (
     <>
       <PageHeader
-        title={<span className="line-clamp-3 text-lg">{r.question || r.investigation || `Run ${short(r.id)}`}</span>}
+        title={
+          <span className="flex flex-col gap-1">
+            <span>{name}</span>
+            {r.question && r.question !== name && (
+              <span className="max-w-[78ch] text-base font-normal tracking-normal text-muted-foreground">
+                <ExpandText id="question" text={r.question} limit={140} />
+              </span>
+            )}
+          </span>
+        }
         crumbs={[
           { label: "Projects", to: "/" },
           { label: r.project, to: `/projects/${r.project_id}` },
@@ -551,7 +575,7 @@ function RunView({ r }: { r: RunDetail }) {
 }
 
 function DispatchTable({ r }: { r: RunDetail }) {
-  const [agent, setAgent] = React.useState("");
+  const [agent, setAgent] = useViewState<string>("agent", "");
   const [open, setOpen] = React.useState<string | null>(null);
   const agents = Array.from(new Set(r.dispatches_detail.map((d) => d.agent))).sort();
   const rows = r.dispatches_detail.filter((d) => !agent || d.agent === agent);
@@ -560,7 +584,7 @@ function DispatchTable({ r }: { r: RunDetail }) {
       title="Model calls"
       description="Each dispatch with its bound, recorded cost and validation result. Responses are untrusted model output."
       actions={
-        <Select value={agent} onChange={(e) => setAgent(e.target.value)} className="h-8 text-xs" aria-label="Filter by agent">
+        <Select value={agent} onChange={(e) => setAgent(e.target.value)} aria-label="Filter by agent">
           <option value="">All agents</option>
           {agents.map((a) => (
             <option key={a}>{a}</option>
@@ -671,14 +695,14 @@ function prettyJson(text: string): string {
 }
 
 function EventsTable({ r }: { r: RunDetail }) {
-  const [kind, setKind] = React.useState("");
+  const [kind, setKind] = useViewState<string>("kind", "");
   const kinds = Array.from(new Set(r.events.map((e) => e.event))).sort();
   const rows = r.events.filter((e) => !kind || e.event === kind);
   return (
     <Section
       title="Audit events"
       actions={
-        <Select value={kind} onChange={(e) => setKind(e.target.value)} className="h-8 text-xs" aria-label="Filter events">
+        <Select value={kind} onChange={(e) => setKind(e.target.value)} aria-label="Filter events">
           <option value="">All events</option>
           {kinds.map((k) => (
             <option key={k}>{k}</option>

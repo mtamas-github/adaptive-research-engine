@@ -80,25 +80,27 @@
     @apply h-full;
   }
   body {
-    @apply bg-background text-foreground antialiased;
+    @apply bg-background text-foreground text-base leading-relaxed antialiased;
   }
 }
 
 /* Untrusted Markdown: typographic styling only, no raw HTML is ever rendered. */
-.prose-doc { @apply text-sm leading-6; }
-.prose-doc h1 { @apply text-xl font-semibold mt-6 mb-3; }
-.prose-doc h2 { @apply text-lg font-semibold mt-6 mb-2 pb-1 border-b; }
-.prose-doc h3 { @apply text-base font-semibold mt-4 mb-2; }
-.prose-doc h4 { @apply text-sm font-semibold mt-3 mb-1; }
-.prose-doc p { @apply my-2; }
-.prose-doc ul { @apply list-disc pl-6 my-2; }
-.prose-doc ol { @apply list-decimal pl-6 my-2; }
-.prose-doc li { @apply my-0.5; }
-.prose-doc a { @apply text-primary underline underline-offset-2 break-all; }
-.prose-doc code { @apply rounded bg-muted px-1 py-0.5 text-[0.85em]; }
-.prose-doc pre { @apply rounded-md bg-muted p-3 overflow-x-auto text-xs; }
-.prose-doc blockquote { @apply border-l-4 pl-3 text-muted-foreground my-3; }
-.prose-doc table { @apply w-full text-xs my-3 border-collapse; }
-.prose-doc th { @apply border bg-muted px-2 py-1 text-left font-medium; }
-.prose-doc td { @apply border px-2 py-1 align-top; }
-.prose-doc hr { @apply my-4; }
+.prose-doc { @apply mx-auto max-w-[75ch] text-base leading-7 wrap-anywhere; }
+.prose-doc h1 { @apply mt-9 mb-4 text-2xl leading-tight font-semibold tracking-tight; }
+.prose-doc h2 { @apply mt-9 mb-3 text-xl font-semibold; }
+.prose-doc h3 { @apply mt-7 mb-3 text-lg font-semibold; }
+.prose-doc :is(h4, h5, h6) { @apply mt-6 mb-2 text-base font-semibold; }
+.prose-doc p { @apply my-4; }
+.prose-doc ul { @apply list-disc pl-6 my-4; }
+.prose-doc ol { @apply list-decimal pl-6 my-4; }
+.prose-doc li { @apply my-1.5; }
+.prose-doc a { @apply text-primary underline underline-offset-2; }
+.prose-doc code { @apply rounded bg-muted px-1 py-0.5 text-sm; }
+.prose-doc pre { @apply my-5 rounded-md bg-muted p-4 overflow-x-auto text-sm leading-6; }
+.prose-doc blockquote { @apply border-l-4 pl-4 text-muted-foreground my-5; }
+.prose-doc table { @apply w-full text-sm leading-6 my-4 border-collapse wrap-normal; }
+.prose-doc th { @apply bg-muted px-3 py-2 text-left font-medium; }
+.prose-doc td { @apply border-b px-3 py-2 align-top; }
+.prose-doc hr { @apply my-8; }
+.prose-doc > :first-child { @apply mt-0; }
+.prose-doc > :last-child { @apply mb-0; }

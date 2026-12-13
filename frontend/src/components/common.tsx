@@ -4,7 +4,7 @@ import remarkGfm from "remark-gfm";
 import { Link } from "react-router-dom";
 import { AlertTriangle, ChevronRight, Inbox, Loader2, ShieldAlert } from "lucide-react";
 import { ApiError, type Authority, type ModelProfile } from "@/api/client";
-import { cn, label, newKey, usd } from "@/lib/utils";
+import { cn, label, newKey, preview, usd } from "@/lib/utils";
 import {
   Alert,
   Badge,
@@ -34,9 +34,9 @@ export function PageHeader({
   crumbs?: { label: string; to?: string }[];
 }) {
   return (
-    <div className="mb-5 flex flex-col gap-3">
+    <div className="mb-6 flex flex-col gap-3">
       {crumbs?.length ? (
-        <nav aria-label="Breadcrumb" className="flex flex-wrap items-center gap-1 text-xs text-muted-foreground">
+        <nav aria-label="Breadcrumb" className="flex flex-wrap items-center gap-1 text-sm text-muted-foreground">
           {crumbs.map((c, i) => (
             <React.Fragment key={i}>
               {i > 0 && <ChevronRight className="size-3" />}
@@ -52,9 +52,9 @@ export function PageHeader({
         </nav>
       ) : null}
       <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="min-w-0 flex-1">
-          <h1 className="text-xl font-semibold tracking-tight">{title}</h1>
-          {description ? <div className="mt-1 max-w-4xl text-sm text-muted-foreground">{description}</div> : null}
+        <div className="min-w-0 flex-[1_1_18rem]">
+          <h1 className="text-2xl font-semibold tracking-tight wrap-anywhere">{title}</h1>
+          {description ? <div className="mt-2 max-w-[78ch] text-base text-muted-foreground">{description}</div> : null}
         </div>
         {actions ? <div className="flex flex-wrap items-center gap-2">{actions}</div> : null}
       </div>
@@ -77,14 +77,14 @@ export function Section({
 }) {
   return (
     <Card className={className}>
-      <div className="flex flex-wrap items-start justify-between gap-2 border-b px-4 py-3">
-        <div>
-          <h2 className="text-sm font-semibold">{title}</h2>
-          {description ? <p className="mt-0.5 text-xs text-muted-foreground">{description}</p> : null}
+      <div className="flex flex-wrap items-start justify-between gap-3 px-4 pt-5 sm:px-6">
+        <div className="min-w-0 wrap-anywhere">
+          <h2 className="text-lg font-semibold">{title}</h2>
+          {description ? <p className="mt-1 max-w-[80ch] text-sm leading-6 text-muted-foreground">{description}</p> : null}
         </div>
         {actions}
       </div>
-      <div className="p-4">{children}</div>
+      <div className="p-4 sm:px-6 sm:pb-6">{children}</div>
     </Card>
   );
 }
@@ -92,36 +92,61 @@ export function Section({
 export function Stat({ label: text, value, hint }: { label: string; value: React.ReactNode; hint?: React.ReactNode }) {
   return (
     <Card className="p-4">
-      <div className="text-xs text-muted-foreground">{text}</div>
+      <div className="text-sm text-muted-foreground">{text}</div>
       <div className="mt-1 text-xl font-semibold tabular-nums">{value}</div>
-      {hint ? <div className="mt-1 text-[11px] text-muted-foreground">{hint}</div> : null}
+      {hint ? <div className="mt-1 text-sm text-muted-foreground">{hint}</div> : null}
     </Card>
   );
 }
 
 export function KV({ items, className }: { items: [string, React.ReactNode][]; className?: string }) {
   return (
-    <dl className={cn("grid grid-cols-[minmax(110px,max-content)_1fr] gap-x-4 gap-y-1.5 text-sm", className)}>
+    <dl className={cn("grid grid-cols-[minmax(110px,max-content)_1fr] gap-x-4 gap-y-2 text-sm leading-6", className)}>
       {items.map(([k, v]) => (
         <React.Fragment key={k}>
-          <dt className="text-xs text-muted-foreground pt-0.5">{k}</dt>
-          <dd className="min-w-0 break-words">{v ?? <Unavailable />}</dd>
+          <dt className="text-sm text-muted-foreground">{k}</dt>
+          <dd className="min-w-0 wrap-anywhere">{v ?? <Unavailable />}</dd>
         </React.Fragment>
       ))}
     </dl>
   );
 }
 
+/** The short name of an investigation: its title when it has one, else its question. */
+export function invName(i: { title?: string | null; question: string }): string {
+  return i.title || preview(i.question);
+}
+
+/** Prefer a recorded title. Keep the full question available on hover. */
+export function InvestigationName({
+  title,
+  question,
+  showQuestion = false,
+  className,
+}: {
+  title?: string | null;
+  question: string;
+  showQuestion?: boolean;
+  className?: string;
+}) {
+  return (
+    <span className={cn("flex min-w-0 flex-col", className)} title={question}>
+      <span className="font-medium wrap-anywhere">{invName({ title, question })}</span>
+      {showQuestion ? <span className="line-clamp-1 text-sm font-normal text-muted-foreground">{question}</span> : null}
+    </span>
+  );
+}
+
 export function Unavailable({ text = "unavailable" }: { text?: string }) {
-  return <span className="text-xs italic text-muted-foreground">{text}</span>;
+  return <span className="text-sm italic text-muted-foreground">{text}</span>;
 }
 
 export function Empty({ title, children, icon }: { title: string; children?: React.ReactNode; icon?: React.ReactNode }) {
   return (
-    <div className="flex flex-col items-center justify-center gap-2 rounded-lg border border-dashed px-6 py-10 text-center">
+    <div className="flex flex-col items-center justify-center gap-2 px-4 py-6 text-center">
       <div className="text-muted-foreground">{icon ?? <Inbox className="size-6" />}</div>
       <div className="text-sm font-medium">{title}</div>
-      {children ? <div className="max-w-md text-xs text-muted-foreground">{children}</div> : null}
+      {children ? <div className="max-w-md text-sm text-muted-foreground">{children}</div> : null}
     </div>
   );
 }
@@ -198,6 +223,7 @@ const JOB: Record<string, Tone> = {
 };
 const CRITERION: Record<string, Tone> = {
   answered: "green",
+  sufficient: "green",
   partial: "amber",
   unanswered: "red",
   not_assessed: "neutral",
@@ -283,6 +309,7 @@ export function Markdown({ children, className }: { children: string; className?
               {text}
             </a>
           ),
+          table: ({ children }) => <div className="overflow-x-auto"><table>{children}</table></div>,
           img: ({ alt }) => <span className="text-muted-foreground">[image: {alt}]</span>,
         }}
       >
@@ -296,7 +323,7 @@ export function ExternalLink({ href, children }: { href: string; children?: Reac
   const safe = /^https?:\/\//i.test(href);
   if (!safe) return <span>{children ?? href}</span>;
   return (
-    <a href={href} target="_blank" rel="noopener noreferrer nofollow" className="text-primary hover:underline break-all">
+    <a href={href} target="_blank" rel="noopener noreferrer nofollow" className="text-primary hover:underline wrap-anywhere">
       {children ?? href}
     </a>
   );

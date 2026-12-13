@@ -3,6 +3,7 @@ import type { components } from "./schema";
 /** Types generated from the API's OpenAPI contract (`npm run gen:api`). */
 export type Schemas = components["schemas"];
 export type ProjectSummary = Schemas["ProjectSummary"];
+export type ProjectMetrics = Schemas["ProjectMetrics"];
 export type Overview = Schemas["Overview"];
 export type InvestigationSummary = Schemas["InvestigationSummary"];
 export type InvestigationDetail = Schemas["InvestigationDetail"];

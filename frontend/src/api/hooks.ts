@@ -17,6 +17,7 @@ import {
   type PlanSummary,
   type ProjectConfiguration,
   type ProjectSummary,
+  type ProjectMetrics,
   type Resources,
   type Reviews,
   type RunDetail,
@@ -45,6 +46,13 @@ export const useOverview = (pid: string) =>
       q.state.data?.recent_runs.some((r) => ACTIVE_RUN.has(r.state) || (r.job && ACTIVE_JOB.has(r.job.status)))
         ? LIVE
         : 10000,
+  });
+
+export const useProjectMetrics = (pid: string, active = false) =>
+  useQuery({
+    queryKey: ["metrics", pid],
+    queryFn: () => api.get<ProjectMetrics>(`/projects/${pid}/metrics`),
+    refetchInterval: active ? 5000 : 30000,
   });
 
 export const useInvestigations = (pid: string) =>
@@ -93,7 +101,7 @@ export const useSources = (pid: string, params: { q?: string; offset: number; li
 };
 
 export const useGaps = (pid: string) =>
-  useQuery({ queryKey: ["gaps", pid], queryFn: () => api.get<GapWithInvestigation[]>(`/projects/${pid}/gaps`) });
+  useQuery({ queryKey: ["gaps", pid], queryFn: () => api.get<GapWithInvestigation[]>(`/projects/${pid}/gaps?include_closed=true`) });
 
 export const useConflicts = (pid: string) =>
   useQuery({ queryKey: ["conflicts", pid], queryFn: () => api.get<Conflicts>(`/projects/${pid}/conflicts`) });

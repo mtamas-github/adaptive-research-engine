@@ -64,6 +64,10 @@ class ContinueInvestigation(Submit):
     limits: PlanLimits | None = None
 
 
+class InvestigationTitle(BaseModel):
+    title: str | None = Field(default=None, max_length=120)
+
+
 class InvestigationAction(BaseModel):
     usd: Decimal | None = None
     reason: str | None = None
@@ -137,6 +141,8 @@ class RunBrief(Out):
 
 class InvestigationSummary(Out):
     id: str
+    title: str | None
+    title_source: Literal["set", "plan", "derived"] | None
     question: str
     role: str | None
     parent_id: str | None
@@ -149,6 +155,8 @@ class InvestigationSummary(Out):
     languages: list[str]
     attempts: int
     executions: int
+    adopted_executions: int
+    spend_usd: str
     open_authorisations: list[Any]
     latest_run: RunBrief | None
     created_at: str | None
@@ -161,6 +169,7 @@ class RunSummary(Out):
     kind: str
     investigation_id: str | None
     investigation: str | None
+    investigation_title: str | None
     question: str | None
     status: str
     state: str
@@ -183,6 +192,7 @@ class RunSummary(Out):
 class Criterion(Out):
     id: str
     key: str
+    title: str | None
     text: str
     status: str
     answer: str | None
@@ -249,6 +259,7 @@ class Findings(Out):
 
 
 class Execution(RunBrief):
+    adopted: bool
     mode: str
     fingerprint: str
     rounds: int
@@ -261,6 +272,7 @@ class Execution(RunBrief):
 
 class ChildInvestigation(Out):
     id: str
+    title: str | None
     question: str
     lifecycle: str
     coverage: str
@@ -270,6 +282,8 @@ class ChildInvestigation(Out):
 class InvestigationDetail(Out):
     id: str
     project_id: str
+    title: str | None
+    title_source: Literal["set", "plan", "derived"] | None
     question: str
     role: str | None
     lifecycle: str
@@ -384,6 +398,10 @@ class DocumentOut(Out):
     title: str
     run_id: str | None
     investigation_id: str | None = None
+    investigation_title: str | None = None
+    execution: int | None = None
+    adopted: bool = False
+    run_kind: str | None = None
     date: str | None = None
     report_state: str | None
     available: bool = True
@@ -396,6 +414,7 @@ class DocumentText(DocumentOut):
 
 class InvestigationSpend(Out):
     id: str
+    title: str | None
     question: str
     role: str | None
     runs: int
@@ -450,20 +469,88 @@ class PlanRef(Out):
     approved_at: str | None
 
 
+class InvestigationRef(Out):
+    investigation_id: str
+    investigation_title: str | None
+    investigation_question: str
+
+
+class CriterionRef(InvestigationRef):
+    criterion_id: str
+    title: str | None
+    text: str
+    status: str
+    assessed_at: str | None
+
+
+class EstablishedCriterion(CriterionRef):
+    answer: str
+    evidence: int
+
+
+class UnansweredCriterion(CriterionRef):
+    gaps: list[str]
+
+
+class Continuation(InvestigationRef):
+    reason: str | None
+    at: str | None
+    times: int
+
+
+class Notice(Out):
+    code: str
+    message: str
+
+
+class Permissions(Out):
+    use_acquisition_permissions: bool
+    installation_rules: int
+    project_file: str | None
+    project_file_rules: int | None
+    project_file_error: str | None
+    recorded_brief: str | None
+    recorded_brief_file: str | None
+    recorded_brief_rules: int | None
+
+
+class ActivityDay(Out):
+    date: str
+    documents: int
+    claims: int
+    verified: int
+
+
+class ProjectMetrics(Out):
+    dispatches: dict[str, int]
+    completed_searches: int
+    verification: dict[str, int]
+    contradictions: dict[str, int]
+    activity: list[ActivityDay]
+
+
 class Overview(Out):
     project: ProjectInfo
     workspace: Workspace
     investigations: list[InvestigationSummary]
     criteria: dict[str, int]
+    established: list[EstablishedCriterion]
+    unanswered: list[UnansweredCriterion]
+    continuations: list[Continuation]
+    ready_to_close: list[InvestigationRef]
     plan: PlanRef | None
     draft_plans: int
     next: list[NextItem]
-    latest_findings: list[Finding]
     open_gaps: list[GapWithInvestigation]
     open_gap_count: int
+    gap_status: dict[str, int]
+    report_count: int
+    active_runs: list[RunSummary]
+    active_jobs: list[JobOut]
     recent_runs: list[RunSummary]
     documents: list[DocumentOut]
     recorded_usd: str
+    notices: list[Notice]
 
 
 class ReviewItem(Out):
@@ -523,6 +610,7 @@ class PlanDetail(PlanSummary):
 
 class ConsolidatedInvestigation(Out):
     id: str
+    title: str | None
     question: str
     role: str | None
     lifecycle: str
@@ -558,6 +646,7 @@ class Configuration(Out):
     default_models: dict[str, str]
     execution_profile: str | None
     acquisition_permissions: int
+    permissions: Permissions
 
 
 class System(Out):

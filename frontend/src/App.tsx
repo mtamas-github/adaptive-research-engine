@@ -9,7 +9,7 @@ import { ProjectsPage, NewProjectPage } from "@/pages/projects";
 import { ProjectLayout } from "@/pages/project";
 import { InvestigationPage } from "@/pages/investigation";
 import { RunPage, ActivityPage } from "@/pages/runs";
-import { EvidencePage } from "@/pages/knowledge";
+import { EvidencePage } from "@/components/evidence";
 import { PlanPage } from "@/pages/plan";
 import { ReviewsPage } from "@/pages/reviews";
 import { SystemPage } from "@/pages/system";
@@ -49,7 +49,7 @@ function Sidebar({ onNavigate }: { onNavigate?: () => void }) {
         </div>
         <div className="leading-tight">
           <div className="text-sm font-semibold">Research</div>
-          <div className="text-[11px] text-muted-foreground">Management dashboard</div>
+          <div className="text-sm text-muted-foreground">Management dashboard</div>
         </div>
       </Link>
       <nav className="flex flex-col gap-0.5">
@@ -67,7 +67,7 @@ function Sidebar({ onNavigate }: { onNavigate?: () => void }) {
         </NavItem>
       </nav>
       <div className="flex min-h-0 flex-1 flex-col gap-1">
-        <div className="px-2.5 text-[11px] font-medium uppercase tracking-wide text-muted-foreground">Projects</div>
+        <div className="px-2.5 text-sm font-medium uppercase tracking-wide text-muted-foreground">Projects</div>
         <div className="flex min-h-0 flex-col gap-0.5 overflow-y-auto">
           {projects.data
             ?.filter((p) => p.status !== "archived")
@@ -78,7 +78,7 @@ function Sidebar({ onNavigate }: { onNavigate?: () => void }) {
                 title={p.name}
                 className={({ isActive }) =>
                   cn(
-                    "flex items-center gap-2 truncate rounded-md px-2.5 py-1 text-[13px] text-muted-foreground hover:bg-accent hover:text-accent-foreground",
+                    "flex items-center gap-2 truncate rounded-md px-2.5 py-1.5 text-sm text-muted-foreground hover:bg-accent hover:text-accent-foreground",
                     isActive && "bg-accent text-accent-foreground",
                   )
                 }
@@ -100,7 +100,7 @@ function SystemStrip() {
   const s = system.data;
   const mismatch = s.revision !== s.expected_revision && s.expected_revision;
   return (
-    <div className="rounded-md border bg-card px-2.5 py-2 text-[11px] text-muted-foreground">
+    <div className="px-2.5 py-2 text-sm text-muted-foreground">
       <div className="truncate" title={s.database}>
         DB {s.database}
       </div>

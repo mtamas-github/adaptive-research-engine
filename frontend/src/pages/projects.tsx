@@ -3,13 +3,15 @@ import { Link, useNavigate } from "react-router-dom";
 import { Archive, Plus } from "lucide-react";
 import { api, type ProjectSummary, type Workspace } from "@/api/client";
 import { useCommand, useModels, useProjects } from "@/api/hooks";
-import { CoverageBadge, Empty, errorText, Money, PageHeader, Query, useNotify } from "@/components/common";
+import { Distribution } from "@/components/charts";
+import { Empty, errorText, Money, PageHeader, Query, useNotify } from "@/components/common";
 import { Alert, Badge, Button, Card, Field, Input, Select, Textarea } from "@/components/ui";
+import { useViewState } from "@/components/reading";
 import { ago } from "@/lib/utils";
 
 export function ProjectsPage() {
   const projects = useProjects();
-  const [archived, setArchived] = React.useState(false);
+  const [archived, setArchived] = useViewState<boolean>("archived", false);
   return (
     <>
       <PageHeader
@@ -17,7 +19,7 @@ export function ProjectsPage() {
         description="Each project holds an objective, its investigations, collected evidence and recorded resource use."
         actions={
           <>
-            <Button variant="outline" size="sm" onClick={() => setArchived((a) => !a)}>
+            <Button variant="outline" size="sm" onClick={() => setArchived(!archived)}>
               <Archive /> {archived ? "Hide archived" : "Show archived"}
             </Button>
             <Button asChild>
@@ -38,7 +40,7 @@ export function ProjectsPage() {
               </Empty>
             );
           return (
-            <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
+            <div className="grid gap-5 md:grid-cols-2 xl:grid-cols-3">
               {shown.map((p) => (
                 <ProjectCard key={p.id} p={p} />
               ))}
@@ -55,22 +57,20 @@ function ProjectCard({ p }: { p: ProjectSummary }) {
     <Link to={`/projects/${p.id}`} className="group">
       <Card className="flex h-full flex-col gap-3 p-4 transition-shadow group-hover:shadow-md">
         <div className="flex items-start justify-between gap-2">
-          <h3 className="line-clamp-2 font-semibold leading-snug">{p.name}</h3>
+          <h3 className="line-clamp-2 text-lg font-semibold leading-snug">{p.name}</h3>
           {p.status === "archived" ? <Badge>archived</Badge> : null}
         </div>
-        <p className="line-clamp-3 text-xs text-muted-foreground">{p.objective || "No objective recorded."}</p>
-        <div className="mt-auto flex flex-wrap gap-1.5">
-          {Object.entries(p.coverage).map(([k, n]) => (
-            <span key={k} className="inline-flex items-center gap-1">
-              <CoverageBadge value={k} />
-              <span className="text-xs tabular-nums text-muted-foreground">×{n}</span>
-            </span>
-          ))}
+        <p className="line-clamp-3 text-base text-muted-foreground">{p.objective || "No objective recorded."}</p>
+        <div className="mt-auto space-y-2">
+          <div className="text-sm font-medium">Investigation coverage</div>
+          <Distribution name="Investigations" counts={p.coverage} />
+        </div>
+        <div className="flex flex-wrap gap-1.5 empty:hidden">
           {p.active_runs ? <Badge tone="violet">{p.active_runs} running</Badge> : null}
           {p.active_jobs ? <Badge tone="blue">{p.active_jobs} queued</Badge> : null}
           {p.pending_reviews ? <Badge tone="amber">{p.pending_reviews} to review</Badge> : null}
         </div>
-        <div className="flex items-center justify-between border-t pt-2 text-xs text-muted-foreground">
+        <div className="flex items-center justify-between border-t pt-2 text-sm text-muted-foreground">
           <span>
             {p.investigations} investigation{p.investigations === 1 ? "" : "s"} · last activity {ago(p.last_activity)}
           </span>
@@ -198,6 +198,16 @@ export function WorkspaceForm({ value, onChange }: { value: Workspace; onChange:
             Apply configured acquisition permissions
           </label>
         </div>
+      </Field>
+      <Field
+        label="Reviewed permissions file"
+        hint="Optional. A reviewed YAML file whose acquisition_permissions replace the installation's rules for this project's dashboard runs (as a brief's sources.permissions_file does). Absolute path on the machine running the worker."
+      >
+        <Input
+          value={value.sources.permissions_file ?? ""}
+          placeholder="/path/to/permissions.yaml"
+          onChange={(e) => set({ sources: { ...value.sources, permissions_file: e.target.value.trim() || null } })}
+        />
       </Field>
       <Field label="Permitted hosts (narrowing)" hint="If set, investigations may fetch only these hosts. One per line.">
         <Textarea

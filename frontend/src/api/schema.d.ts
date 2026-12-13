@@ -74,6 +74,23 @@ export interface paths {
         patch: operations["update_project_api_projects__project_id__patch"];
         trace?: never;
     };
+    "/api/projects/{project_id}/metrics": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Project Metrics */
+        get: operations["project_metrics_api_projects__project_id__metrics_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/projects/{project_id}/configuration": {
         parameters: {
             query?: never;
@@ -118,6 +135,27 @@ export interface paths {
         /** Investigation Detail */
         get: operations["investigation_detail_api_investigations__task_id__get"];
         put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/investigations/{task_id}/title": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Set Investigation Title
+         * @description A person's short title for an investigation (shown in place of its full question).
+         *     Display only: it is not part of the investigation's identity or its briefs.
+         */
+        put: operations["set_investigation_title_api_investigations__task_id__title_put"];
         post?: never;
         delete?: never;
         options?: never;
@@ -675,6 +713,17 @@ export interface components {
              */
             note: string;
         };
+        /** ActivityDay */
+        ActivityDay: {
+            /** Date */
+            date: string;
+            /** Documents */
+            documents: number;
+            /** Claims */
+            claims: number;
+            /** Verified */
+            verified: number;
+        };
         /** AssessmentNote */
         AssessmentNote: {
             /** Text */
@@ -706,6 +755,8 @@ export interface components {
         ChildInvestigation: {
             /** Id */
             id: string;
+            /** Title */
+            title: string | null;
             /** Question */
             question: string;
             /** Lifecycle */
@@ -731,6 +782,7 @@ export interface components {
             execution_profile: string | null;
             /** Acquisition Permissions */
             acquisition_permissions: number;
+            permissions: components["schemas"]["Permissions"];
         };
         /** Conflicts */
         Conflicts: {
@@ -749,6 +801,8 @@ export interface components {
         ConsolidatedInvestigation: {
             /** Id */
             id: string;
+            /** Title */
+            title: string | null;
             /** Question */
             question: string;
             /** Role */
@@ -779,6 +833,21 @@ export interface components {
             /** Synthesis Note */
             synthesis_note: string;
         };
+        /** Continuation */
+        Continuation: {
+            /** Investigation Id */
+            investigation_id: string;
+            /** Investigation Title */
+            investigation_title: string | null;
+            /** Investigation Question */
+            investigation_question: string;
+            /** Reason */
+            reason: string | null;
+            /** At */
+            at: string | null;
+            /** Times */
+            times: number;
+        };
         /** ContinueInvestigation */
         ContinueInvestigation: {
             authority: components["schemas"]["Authority"];
@@ -792,6 +861,8 @@ export interface components {
             id: string;
             /** Key */
             key: string;
+            /** Title */
+            title: string | null;
             /** Text */
             text: string;
             /** Status */
@@ -872,6 +943,17 @@ export interface components {
             run_id: string | null;
             /** Investigation Id */
             investigation_id: string | null;
+            /** Investigation Title */
+            investigation_title: string | null;
+            /** Execution */
+            execution: number | null;
+            /**
+             * Adopted
+             * @default false
+             */
+            adopted: boolean;
+            /** Run Kind */
+            run_kind: string | null;
             /** Date */
             date: string | null;
             /** Report State */
@@ -896,6 +978,17 @@ export interface components {
             run_id: string | null;
             /** Investigation Id */
             investigation_id: string | null;
+            /** Investigation Title */
+            investigation_title: string | null;
+            /** Execution */
+            execution: number | null;
+            /**
+             * Adopted
+             * @default false
+             */
+            adopted: boolean;
+            /** Run Kind */
+            run_kind: string | null;
             /** Date */
             date: string | null;
             /** Report State */
@@ -909,6 +1002,29 @@ export interface components {
             note: string | null;
             /** Markdown */
             markdown: string;
+        };
+        /** EstablishedCriterion */
+        EstablishedCriterion: {
+            /** Investigation Id */
+            investigation_id: string;
+            /** Investigation Title */
+            investigation_title: string | null;
+            /** Investigation Question */
+            investigation_question: string;
+            /** Criterion Id */
+            criterion_id: string;
+            /** Title */
+            title: string | null;
+            /** Text */
+            text: string;
+            /** Status */
+            status: string;
+            /** Assessed At */
+            assessed_at: string | null;
+            /** Answer */
+            answer: string;
+            /** Evidence */
+            evidence: number;
         };
         /** Event */
         Event: {
@@ -995,6 +1111,8 @@ export interface components {
             started_at: string | null;
             /** Ended At */
             ended_at: string | null;
+            /** Adopted */
+            adopted: boolean;
             /** Mode */
             mode: string;
             /** Fingerprint */
@@ -1133,6 +1251,10 @@ export interface components {
             id: string;
             /** Project Id */
             project_id: string;
+            /** Title */
+            title: string | null;
+            /** Title Source */
+            title_source: ("set" | "plan" | "derived") | null;
             /** Question */
             question: string;
             /** Role */
@@ -1178,10 +1300,21 @@ export interface components {
              */
             continuable: boolean;
         };
+        /** InvestigationRef */
+        InvestigationRef: {
+            /** Investigation Id */
+            investigation_id: string;
+            /** Investigation Title */
+            investigation_title: string | null;
+            /** Investigation Question */
+            investigation_question: string;
+        };
         /** InvestigationSpend */
         InvestigationSpend: {
             /** Id */
             id: string;
+            /** Title */
+            title: string | null;
             /** Question */
             question: string;
             /** Role */
@@ -1199,6 +1332,10 @@ export interface components {
         InvestigationSummary: {
             /** Id */
             id: string;
+            /** Title */
+            title: string | null;
+            /** Title Source */
+            title_source: ("set" | "plan" | "derived") | null;
             /** Question */
             question: string;
             /** Role */
@@ -1223,11 +1360,20 @@ export interface components {
             attempts: number;
             /** Executions */
             executions: number;
+            /** Adopted Executions */
+            adopted_executions: number;
+            /** Spend Usd */
+            spend_usd: string;
             /** Open Authorisations */
             open_authorisations: unknown[];
             latest_run: components["schemas"]["RunBrief"] | null;
             /** Created At */
             created_at: string | null;
+        };
+        /** InvestigationTitle */
+        InvestigationTitle: {
+            /** Title */
+            title?: string | null;
         };
         /** Issue */
         Issue: {
@@ -1368,6 +1514,13 @@ export interface components {
                 [key: string]: unknown;
             } | null;
         };
+        /** Notice */
+        Notice: {
+            /** Code */
+            code: string;
+            /** Message */
+            message: string;
+        };
         /** Overview */
         Overview: {
             project: components["schemas"]["ProjectInfo"];
@@ -1378,23 +1531,60 @@ export interface components {
             criteria: {
                 [key: string]: number;
             };
+            /** Established */
+            established: components["schemas"]["EstablishedCriterion"][];
+            /** Unanswered */
+            unanswered: components["schemas"]["UnansweredCriterion"][];
+            /** Continuations */
+            continuations: components["schemas"]["Continuation"][];
+            /** Ready To Close */
+            ready_to_close: components["schemas"]["InvestigationRef"][];
             plan: components["schemas"]["PlanRef"] | null;
             /** Draft Plans */
             draft_plans: number;
             /** Next */
             next: components["schemas"]["NextItem"][];
-            /** Latest Findings */
-            latest_findings: components["schemas"]["Finding"][];
             /** Open Gaps */
             open_gaps: components["schemas"]["GapWithInvestigation"][];
             /** Open Gap Count */
             open_gap_count: number;
+            /** Gap Status */
+            gap_status: {
+                [key: string]: number;
+            };
+            /** Report Count */
+            report_count: number;
+            /** Active Runs */
+            active_runs: components["schemas"]["RunSummary"][];
+            /** Active Jobs */
+            active_jobs: components["schemas"]["JobOut"][];
             /** Recent Runs */
             recent_runs: components["schemas"]["RunSummary"][];
             /** Documents */
             documents: components["schemas"]["DocumentOut"][];
             /** Recorded Usd */
             recorded_usd: string;
+            /** Notices */
+            notices: components["schemas"]["Notice"][];
+        };
+        /** Permissions */
+        Permissions: {
+            /** Use Acquisition Permissions */
+            use_acquisition_permissions: boolean;
+            /** Installation Rules */
+            installation_rules: number;
+            /** Project File */
+            project_file: string | null;
+            /** Project File Rules */
+            project_file_rules: number | null;
+            /** Project File Error */
+            project_file_error: string | null;
+            /** Recorded Brief */
+            recorded_brief: string | null;
+            /** Recorded Brief File */
+            recorded_brief_file: string | null;
+            /** Recorded Brief Rules */
+            recorded_brief_rules: number | null;
         };
         /** PlanContent */
         "PlanContent-Input": {
@@ -1801,6 +1991,25 @@ export interface components {
             /** Created At */
             created_at: string | null;
         };
+        /** ProjectMetrics */
+        ProjectMetrics: {
+            /** Dispatches */
+            dispatches: {
+                [key: string]: number;
+            };
+            /** Completed Searches */
+            completed_searches: number;
+            /** Verification */
+            verification: {
+                [key: string]: number;
+            };
+            /** Contradictions */
+            contradictions: {
+                [key: string]: number;
+            };
+            /** Activity */
+            activity: components["schemas"]["ActivityDay"][];
+        };
         /** ProjectSummary */
         ProjectSummary: {
             /** Id */
@@ -1932,6 +2141,8 @@ export interface components {
             investigation_id: string | null;
             /** Investigation */
             investigation: string | null;
+            /** Investigation Title */
+            investigation_title: string | null;
             /** Question */
             question: string | null;
             /** Status */
@@ -2045,6 +2256,8 @@ export interface components {
             investigation_id: string | null;
             /** Investigation */
             investigation: string | null;
+            /** Investigation Title */
+            investigation_title: string | null;
             /** Question */
             question: string | null;
             /** Status */
@@ -2214,6 +2427,27 @@ export interface components {
             models: components["schemas"]["ModelProfileOut"][];
             /** Auth Required */
             auth_required: boolean;
+        };
+        /** UnansweredCriterion */
+        UnansweredCriterion: {
+            /** Investigation Id */
+            investigation_id: string;
+            /** Investigation Title */
+            investigation_title: string | null;
+            /** Investigation Question */
+            investigation_question: string;
+            /** Criterion Id */
+            criterion_id: string;
+            /** Title */
+            title: string | null;
+            /** Text */
+            text: string;
+            /** Status */
+            status: string;
+            /** Assessed At */
+            assessed_at: string | null;
+            /** Gaps */
+            gaps: string[];
         };
         /** ValidationError */
         ValidationError: {
@@ -2452,6 +2686,37 @@ export interface operations {
             };
         };
     };
+    project_metrics_api_projects__project_id__metrics_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProjectMetrics"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     configuration_api_projects__project_id__configuration_get: {
         parameters: {
             query?: never;
@@ -2532,6 +2797,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["InvestigationDetail"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    set_investigation_title_api_investigations__task_id__title_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                task_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["InvestigationTitle"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Message"];
                 };
             };
             /** @description Validation Error */
@@ -2720,7 +3020,9 @@ export interface operations {
     };
     list_gaps_api_projects__project_id__gaps_get: {
         parameters: {
-            query?: never;
+            query?: {
+                include_closed?: boolean;
+            };
             header?: never;
             path: {
                 project_id: string;

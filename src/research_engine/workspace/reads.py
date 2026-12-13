@@ -7,12 +7,15 @@ returned as ``None`` (shown as unavailable), never estimated.
 
 from __future__ import annotations
 
+import re
 import uuid
 from collections import Counter, defaultdict
+from collections.abc import Iterable
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
+import yaml
 from sqlalchemy import Select, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -105,6 +108,220 @@ def _spend(parts: dict[str, Decimal] | None) -> dict[str, str]:
     }
 
 
+# --------------------------------------------------------------------------- naming and linkage
+
+
+def lead(text: str | None, limit: int = 90) -> str | None:
+    """A text's opening sentence when it is short enough to serve as its title (criteria
+    are written as "Short heading. Full description ...")."""
+    parts = re.split(r"(?<=[.!?:])\s+", (text or "").strip(), maxsplit=1)
+    if len(parts) < 2 or not parts[1].strip():
+        return None  # a single sentence is its own title
+    first = parts[0].rstrip(".:").strip()
+    return first if first and len(first) <= limit else None
+
+
+async def _plan_titles(session: AsyncSession, project: ResearchProject) -> dict[str, str]:
+    """Plan investigation titles by investigation identity: the approved revision first,
+    then the newest other revisions."""
+    from research_engine.workspace.plans import PlanContent, brief_data, identity
+
+    ws = workspace_of(project)
+    out: dict[str, str] = {}
+    for plan in await session.scalars(
+        select(ResearchPlan)
+        .where(ResearchPlan.project_id == project.id, ResearchPlan.status != "discarded")
+        .order_by((ResearchPlan.status == "approved").desc(), ResearchPlan.revision.desc())
+    ):
+        try:
+            content = PlanContent.model_validate(plan.content)
+        except ValueError:
+            continue
+        for item in content.investigations:
+            out.setdefault(identity(brief_data(project.id, ws, item)), item.title)
+    return out
+
+
+def _title(task: ResearchTask, plan_titles: dict[str, str]) -> tuple[str | None, str | None]:
+    """An investigation's short title and its origin: set by a person, taken from the plan
+    investigation it runs, or the question's own short opening sentence."""
+    own = (task.provenance or {}).get("title")
+    if own:
+        return str(own), "set"
+    if task.canonical_key in plan_titles:
+        return plan_titles[task.canonical_key], "plan"
+    derived = lead(task.text)
+    return (derived, "derived") if derived else (None, None)
+
+
+async def _investigation_tasks(
+    session: AsyncSession, project_ids: Iterable[uuid.UUID]
+) -> list[ResearchTask]:
+    return list(
+        await session.scalars(
+            select(ResearchTask)
+            .where(
+                ResearchTask.project_id.in_(list(project_ids)),
+                ResearchTask.reason == "investigation",
+            )
+            .order_by(ResearchTask.depth, ResearchTask.created_at)
+        )
+    )
+
+
+def _adoptions(tasks: Iterable[ResearchTask]) -> tuple[dict[str, str], set[str]]:
+    """Runs recorded in investigations' ``executions`` (investigation id by run id), and
+    those adopted: earlier runs a programme brief took over, which do not name the
+    investigation in their own settings."""
+    named: dict[str, str] = {}
+    adopted: set[str] = set()
+    for task in tasks:
+        for entry in (task.provenance or {}).get("executions") or []:
+            run_id = entry.get("run_id") if isinstance(entry, dict) else None
+            if run_id:
+                named.setdefault(str(run_id), str(task.id))
+                if entry.get("adopted"):
+                    adopted.add(str(run_id))
+    return named, adopted
+
+
+def _investigation_of(run: ResearchRun, named: dict[str, str]) -> str | None:
+    linked = (run.settings or {}).get("investigation_task")
+    return str(linked) if linked else named.get(str(run.id))
+
+
+async def _task_runs(
+    session: AsyncSession, project_id: uuid.UUID, tasks: Iterable[ResearchTask]
+) -> dict[str, list[tuple[ResearchRun, bool]]]:
+    """Each investigation's executions in start order, each flagged when adopted."""
+    named, adopted = _adoptions(tasks)
+    out: dict[str, list[tuple[ResearchRun, bool]]] = defaultdict(list)
+    for run in await session.scalars(
+        select(ResearchRun)
+        .where(ResearchRun.project_id == project_id)
+        .order_by(ResearchRun.started_at)
+    ):
+        task_id = _investigation_of(run, named)
+        if task_id:
+            out[task_id].append((run, str(run.id) in adopted))
+    return out
+
+
+def _count_rules(path: Path) -> tuple[int | None, str | None]:
+    from research_engine.pipeline.brief_file import load_permissions
+
+    try:
+        return len(load_permissions(path)), None
+    except Exception:  # noqa: BLE001 - reported, never raised: a status display only
+        return None, "The file is missing, unreadable or not a valid permissions file"
+
+
+def permissions_status(project: ResearchProject, installation_rules: int) -> dict[str, Any]:
+    """Which acquisition permissions apply: the installation's configured rules, the
+    project's own reviewed permissions file (used by dashboard submissions), and the file
+    named by the command-line brief recorded on the project, when there is one."""
+    sources = workspace_of(project).sources
+    status: dict[str, Any] = {
+        "use_acquisition_permissions": sources.use_acquisition_permissions,
+        "installation_rules": installation_rules,
+        "project_file": sources.permissions_file,
+        "project_file_rules": None,
+        "project_file_error": None,
+        "recorded_brief": None,
+        "recorded_brief_file": None,
+        "recorded_brief_rules": None,
+    }
+    if sources.permissions_file:
+        status["project_file_rules"], status["project_file_error"] = _count_rules(
+            Path(sources.permissions_file)
+        )
+    brief = (project.settings or {}).get("brief_file")
+    if isinstance(brief, str) and brief:
+        status["recorded_brief"] = brief
+        try:
+            data = yaml.safe_load(Path(brief).read_text()) or {}
+            named = (data.get("sources") or {}).get("permissions_file")
+        except (OSError, yaml.YAMLError, AttributeError):
+            named = None
+        if isinstance(named, str) and named:
+            status["recorded_brief_file"] = named
+            status["recorded_brief_rules"], _ = _count_rules(Path(named))
+    return status
+
+
+def project_notices(
+    project: ResearchProject,
+    tasks: list[ResearchTask],
+    adopted: int,
+    approved_plan: bool,
+    permissions: dict[str, Any],
+) -> list[dict[str, str]]:
+    """Explanations for what an older, command-line project shows differently. They
+    describe; they never change recorded data."""
+    ws = workspace_of(project)
+    brief = permissions.get("recorded_brief")
+    out: list[dict[str, str]] = []
+    if not ws.objective.strip():
+        out.append(
+            {
+                "code": "no_objective",
+                "message": (
+                    "This project was set up from the command line"
+                    + (f" (brief {Path(brief).name})" if brief else "")
+                    + ". Command-line briefs carry a question and criteria but no objective "
+                    "or background, so these stay empty until someone fills them in under "
+                    "Configuration. Each investigation keeps its own question and criteria."
+                    if brief
+                    else "No research objective has been written for this project yet. "
+                    "Add one under Configuration."
+                ),
+            }
+        )
+    if tasks and not approved_plan:
+        out.append(
+            {
+                "code": "no_plan",
+                "message": (
+                    "These investigations were run from the command line, outside a plan. A "
+                    "plan is needed only to submit new investigations from the dashboard; "
+                    "existing investigations keep their history either way."
+                ),
+            }
+        )
+    if adopted:
+        out.append(
+            {
+                "code": "adopted_executions",
+                "message": (
+                    f"{adopted} earlier execution(s) were adopted into investigations by a "
+                    "programme brief. They are counted under those investigations and marked "
+                    "“adopted”."
+                ),
+            }
+        )
+    if (
+        permissions["use_acquisition_permissions"]
+        and not permissions["project_file"]
+        and permissions["recorded_brief_file"]
+    ):
+        rules = permissions["recorded_brief_rules"]
+        out.append(
+            {
+                "code": "permissions_not_set",
+                "message": (
+                    "The command-line briefs used the reviewed permissions file "
+                    f"{permissions['recorded_brief_file']}"
+                    + (f" ({rules} rules)" if rules is not None else "")
+                    + ". Dashboard submissions use the project's own permissions file, which "
+                    "is not set, so they would fall back to the installation's "
+                    f"{permissions['installation_rules']} rule(s). Set it under Configuration "
+                    "before running investigations from here."
+                ),
+            }
+        )
+    return out
+
+
 def report_files(artifact_dir: Path | None, run_id: uuid.UUID | str) -> dict[str, str]:
     """The pipeline artifacts written for a run (``<artifact_dir>/pipeline``)."""
     if artifact_dir is None:
@@ -184,33 +401,24 @@ async def projects(session: AsyncSession) -> list[dict[str, Any]]:
 
 
 async def investigations(session: AsyncSession, project_id: uuid.UUID) -> list[dict[str, Any]]:
-    await _project(session, project_id)
-    rows = list(
-        await session.scalars(
-            select(ResearchTask)
-            .where(ResearchTask.project_id == project_id, ResearchTask.reason == "investigation")
-            .order_by(ResearchTask.depth, ResearchTask.created_at)
-        )
-    )
-    runs = defaultdict(list)
-    for run in await session.scalars(
-        select(ResearchRun)
-        .where(
-            ResearchRun.project_id == project_id, ResearchRun.settings.has_key("investigation_task")
-        )
-        .order_by(ResearchRun.started_at)
-    ):
-        runs[run.settings["investigation_task"]].append(run)
+    project = await _project(session, project_id)
+    rows = await _investigation_tasks(session, [project_id])
+    runs = await _task_runs(session, project_id, rows)
+    titles = await _plan_titles(session, project)
+    spend = await _spend_by_run(session, project_id)
     now = await session.scalar(select(func.now()))
     out = []
     for task in rows:
         record = task.provenance
         mine = runs.get(str(task.id), [])
-        latest = mine[-1] if mine else None
+        latest = mine[-1][0] if mine else None
+        title, title_source = _title(task, titles)
         unspent = [a for a in record.get("authorisations", []) if not a.get("run_id")]
         out.append(
             {
                 "id": str(task.id),
+                "title": title,
+                "title_source": title_source,
                 "question": task.text,
                 "role": record.get("role"),
                 "parent_id": str(task.parent_id) if task.parent_id else None,
@@ -225,6 +433,12 @@ async def investigations(session: AsyncSession, project_id: uuid.UUID) -> list[d
                 "languages": (record.get("scope") or {}).get("languages") or [],
                 "attempts": task.attempt_count,
                 "executions": len(mine),
+                "adopted_executions": sum(1 for _, adopted in mine if adopted),
+                "spend_usd": _usd(
+                    sum(
+                        (sum(spend.get(r.id, {}).values(), Decimal(0)) for r, _ in mine), Decimal(0)
+                    )
+                ),
                 "open_authorisations": [a.get("usd") for a in unspent],
                 "latest_run": _run_brief(latest, now) if latest else None,
                 "created_at": _iso(task.created_at),
@@ -274,6 +488,7 @@ async def _criterion_view(
             {
                 "id": criterion_id,
                 "key": value["key"],
+                "title": lead(value.get("text", "")),
                 "text": value.get("text", ""),
                 "status": state.get("status", "not_assessed"),
                 "answer": state.get("answer"),
@@ -325,16 +540,12 @@ async def investigation(
     if task is None or task.provenance.get("kind") != "investigation":
         raise LookupError(f"No investigation {task_id}")
     record = task.provenance
-    runs = list(
-        await session.scalars(
-            select(ResearchRun)
-            .where(
-                ResearchRun.project_id == task.project_id,
-                ResearchRun.settings["investigation_task"].astext == str(task.id),
-            )
-            .order_by(ResearchRun.started_at)
-        )
-    )
+    project = await _project(session, task.project_id)
+    linked = (await _task_runs(session, task.project_id, [task])).get(str(task.id), [])
+    runs = [r for r, _ in linked]
+    adopted = {r.id for r, a in linked if a}
+    titles = await _plan_titles(session, project)
+    title, title_source = _title(task, titles)
     now = await session.scalar(select(func.now()))
     spend = await _spend_by_run(session, task.project_id)
     children = list(
@@ -354,6 +565,7 @@ async def investigation(
         executions.append(
             {
                 **_run_brief(run, now),
+                "adopted": run.id in adopted,
                 "mode": run.mode,
                 "fingerprint": run.config_hash,
                 "rounds": run.wave,
@@ -372,6 +584,8 @@ async def investigation(
     return {
         "id": str(task.id),
         "project_id": str(task.project_id),
+        "title": title,
+        "title_source": title_source,
         "question": task.text,
         "role": record.get("role"),
         "lifecycle": task.status,
@@ -386,6 +600,7 @@ async def investigation(
         "children": [
             {
                 "id": str(c.id),
+                "title": _title(c, titles)[0],
                 "question": c.text,
                 "lifecycle": c.status,
                 "coverage": c.provenance.get("coverage", "not_assessed"),
@@ -445,6 +660,65 @@ def _finding(e: Evidence, c: Claim, s: Source) -> dict[str, Any]:
             "url": s.original_url,
             "publisher": s.publisher,
         },
+    }
+
+
+async def project_metrics(session: AsyncSession, project_id: uuid.UUID) -> dict[str, Any]:
+    """Project-wide aggregates, independent of the paginated lists. Group records by
+    creation day in UTC. Verification is the current verdict, not a historical snapshot.
+    """
+    await _project(session, project_id)
+    dispatches: Counter[str] = Counter()
+    completed_searches = 0
+    for agent, status, count in await session.execute(
+        select(AgentExecution.agent, AgentExecution.status, func.count())
+        .where(AgentExecution.project_id == project_id)
+        .group_by(AgentExecution.agent, AgentExecution.status)
+    ):
+        dispatches[agent] += count
+        if agent == "search" and status == "completed":
+            completed_searches = count
+
+    days: dict[str, Counter[str]] = defaultdict(Counter)
+    for key, model in (("documents", AcquisitionDocument), ("claims", Claim)):
+        day = func.date(func.timezone("UTC", model.created_at))
+        for date, count in await session.execute(
+            select(day, func.count()).where(model.project_id == project_id).group_by(day)
+        ):
+            days[date.isoformat()][key] = count
+
+    verification: Counter[str] = Counter()
+    day = func.date(func.timezone("UTC", Evidence.created_at))
+    for date, status, count in await session.execute(
+        select(day, Evidence.verification_status, func.count())
+        .where(Evidence.project_id == project_id)
+        .group_by(day, Evidence.verification_status)
+    ):
+        verification[status] += count
+        if status == "verified":
+            days[date.isoformat()]["verified"] = count
+    contradictions = {
+        status: count
+        for status, count in await session.execute(
+            select(Contradiction.status, func.count())
+            .where(Contradiction.project_id == project_id)
+            .group_by(Contradiction.status)
+        )
+    }
+    return {
+        "dispatches": dict(dispatches),
+        "completed_searches": completed_searches,
+        "verification": dict(verification),
+        "contradictions": contradictions,
+        "activity": [
+            {
+                "date": date,
+                "documents": counts["documents"],
+                "claims": counts["claims"],
+                "verified": counts["verified"],
+            }
+            for date, counts in sorted(days.items())
+        ],
     }
 
 
@@ -620,8 +894,12 @@ async def sources(
     }
 
 
-async def knowledge_gaps(session: AsyncSession, project_id: uuid.UUID) -> list[dict[str, Any]]:
-    """Open gaps of every investigation's latest saved plan."""
+async def knowledge_gaps(
+    session: AsyncSession, project_id: uuid.UUID, *, include_closed: bool = False
+) -> list[dict[str, Any]]:
+    """Latest plan gaps, optionally including its retained resolution history."""
+    from research_engine.pipeline.work import DISPOSITIONS
+
     await _project(session, project_id)
     out = []
     for task in await session.scalars(
@@ -639,7 +917,35 @@ async def knowledge_gaps(session: AsyncSession, project_id: uuid.UUID) -> list[d
             .order_by(ResearchRun.started_at.desc())
             .limit(1)
         )
-        for gap in _gaps(run)["gaps"]:
+        active = _gaps(run)["gaps"]
+        if include_closed and run:
+            plan = (run.settings or {}).get("plan") or {}
+            # A resolved gap can reopen. Its active record always wins.
+            resolved = {g["id"]: g for g in plan.get("resolved") or [] if g.get("id")}
+            for gap in active:
+                resolved.pop(gap["id"], None)
+            for gap in resolved.values():
+                out.append(
+                    {
+                        "id": gap["id"],
+                        "criterion_id": gap.get("criterion_id"),
+                        "text": gap.get("text", ""),
+                        "status": "closed",
+                        "attempts": None,
+                        "evidence": None,
+                        "worked": None,
+                        "disposition": None,
+                        "reason": None,
+                        "queued_searches": [],
+                        "queued_links": [],
+                        "investigation_id": str(task.id),
+                        "investigation": task.text,
+                    }
+                )
+        for gap in active:
+            disposition = gap["disposition"]
+            if gap["status"] == "open" and disposition in DISPOSITIONS:
+                gap["status"] = DISPOSITIONS[disposition].value
             out.append({**gap, "investigation_id": str(task.id), "investigation": task.text})
     return out
 
@@ -699,20 +1005,19 @@ async def runs(
     ):
         dispatches[run_id][status] += count
         last[run_id] = max(filter(None, [last.get(run_id), latest]))
-    tasks = {
-        str(t.id): t.text
-        for t in await session.scalars(
-            select(ResearchTask).where(
-                ResearchTask.id.in_(
-                    [
-                        uuid.UUID(r.settings["investigation_task"])
-                        for r, _ in rows
-                        if (r.settings or {}).get("investigation_task")
-                    ]
-                )
-            )
+    project_tasks = await _investigation_tasks(session, {r.project_id for r, _ in rows})
+    named, _ = _adoptions(project_tasks)
+    tasks = {str(t.id): t.text for t in project_tasks}
+    titles: dict[str, str | None] = {}
+    for project in await session.scalars(
+        select(ResearchProject).where(ResearchProject.id.in_({r.project_id for r, _ in rows}))
+    ):
+        plan_titles = await _plan_titles(session, project)
+        titles.update(
+            (str(t.id), _title(t, plan_titles)[0])
+            for t in project_tasks
+            if t.project_id == project.id
         )
-    }
     jobs = {
         j.run_id: j
         for j in await session.scalars(
@@ -733,8 +1038,9 @@ async def runs(
                 "project_id": str(run.project_id),
                 "project": name,
                 "kind": run_kind(run),
-                "investigation_id": settings.get("investigation_task"),
-                "investigation": tasks.get(settings.get("investigation_task") or ""),
+                "investigation_id": _investigation_of(run, named),
+                "investigation": tasks.get(_investigation_of(run, named) or ""),
+                "investigation_title": titles.get(_investigation_of(run, named) or ""),
                 "question": settings.get("question"),
                 "status": run.status,
                 "state": run_state(run, now),
@@ -907,7 +1213,7 @@ async def dispatch_response(session: AsyncSession, dispatch_id: uuid.UUID) -> di
 async def resources(session: AsyncSession, project_id: uuid.UUID) -> dict[str, Any]:
     """Recorded usage, each row counted once. Programme totals follow child lineage;
     nothing is estimated where a record is missing."""
-    await _project(session, project_id)
+    project = await _project(session, project_id)
     usage = list(
         await session.scalars(select(UsageRecord).where(UsageRecord.project_id == project_id))
     )
@@ -942,20 +1248,19 @@ async def resources(session: AsyncSession, project_id: uuid.UUID) -> dict[str, A
         by["cost_kind"][u.cost_kind] += cost
     per_run = await _spend_by_run(session, project_id)
     investigations_spend = []
-    for task in await session.scalars(
-        select(ResearchTask)
-        .where(ResearchTask.project_id == project_id, ResearchTask.reason == "investigation")
-        .order_by(ResearchTask.created_at)
-    ):
-        own = [
-            r
-            for r in project_runs.values()
-            if (r.settings or {}).get("investigation_task") == str(task.id)
-        ]
+    tasks = await _investigation_tasks(session, [project_id])
+    linked = await _task_runs(session, project_id, tasks)
+    plan_titles = await _plan_titles(session, project)
+    for task in tasks:
+        own = [r for r, _ in linked.get(str(task.id), [])]
+        parents = {str(o.id) for o in own}
+        # Children by lineage: a pipeline programme names its children's runs
+        # ``programme_run``; earlier, adopted child runs name it ``parent_run``.
         child_runs = [
             r
             for r in project_runs.values()
-            if (r.settings or {}).get("programme_run") in {str(o.id) for o in own}
+            if (r.settings or {}).get("programme_run") in parents
+            or (r.settings or {}).get("parent_run") in parents
         ]
         own_total = sum((sum(per_run.get(r.id, {}).values(), Decimal(0)) for r in own), Decimal(0))
         child_total = sum(
@@ -964,6 +1269,7 @@ async def resources(session: AsyncSession, project_id: uuid.UUID) -> dict[str, A
         investigations_spend.append(
             {
                 "id": str(task.id),
+                "title": _title(task, plan_titles)[0],
                 "question": task.text,
                 "role": task.provenance.get("role"),
                 "runs": len(own),
@@ -1015,8 +1321,31 @@ async def documents(
 ) -> list[dict[str, Any]]:
     """Pipeline reports, summaries and dossiers of the project's runs, living
     programme summaries, and the project's historical document records."""
-    await _project(session, project_id)
+    project = await _project(session, project_id)
+    tasks = await _investigation_tasks(session, [project_id])
+    plan_titles = await _plan_titles(session, project)
+    titles = {str(t.id): _title(t, plan_titles)[0] for t in tasks}
+    execution: dict[uuid.UUID, tuple[str, int, bool]] = {}
+    for task_id, linked in (await _task_runs(session, project_id, tasks)).items():
+        for number, (r, adopted) in enumerate(linked, start=1):
+            execution[r.id] = (task_id, number, adopted)
     out: list[dict[str, Any]] = []
+
+    def entry(r: ResearchRun, **fields: Any) -> dict[str, Any]:
+        task_id, number, adopted = execution.get(r.id, (None, None, False))
+        return {
+            "title": (r.settings or {}).get("question") or f"Run {r.id}",
+            "run_id": str(r.id),
+            "investigation_id": task_id,
+            "investigation_title": titles.get(task_id or ""),
+            "execution": number,
+            "adopted": adopted,
+            "run_kind": run_kind(r),
+            "date": _iso(r.ended_at or r.started_at),
+            "report_state": ((r.settings or {}).get("outcome") or {}).get("report"),
+            **fields,
+        }
+
     for r in await session.scalars(
         select(ResearchRun)
         .where(ResearchRun.project_id == project_id)
@@ -1025,39 +1354,20 @@ async def documents(
         outcome = (r.settings or {}).get("outcome") or {}
         files = report_files(artifact_dir, r.id)
         for kind, name in files.items():
-            out.append(
-                {
-                    "id": f"pipeline:{name}",
-                    "type": kind,
-                    "title": (r.settings or {}).get("question") or f"Run {r.id}",
-                    "run_id": str(r.id),
-                    "investigation_id": (r.settings or {}).get("investigation_task"),
-                    "date": _iso(r.ended_at or r.started_at),
-                    "report_state": outcome.get("report"),
-                    "available": True,
-                }
-            )
+            out.append(entry(r, id=f"pipeline:{name}", type=kind, available=True))
         if outcome and "report" not in files and run_kind(r) != "planning":
             out.append(
-                {
-                    "id": f"stored:{r.id}",
-                    "type": "report",
-                    "title": (r.settings or {}).get("question") or f"Run {r.id}",
-                    "run_id": str(r.id),
-                    "investigation_id": (r.settings or {}).get("investigation_task"),
-                    "date": _iso(r.ended_at or r.started_at),
-                    "report_state": outcome.get("report"),
-                    "available": bool(outcome.get("report_markdown")),
-                    "note": "Read from the run's stored outcome; no artifact file was found",
-                }
+                entry(
+                    r,
+                    id=f"stored:{r.id}",
+                    type="report",
+                    available=bool(outcome.get("report_markdown")),
+                    note="Read from the run's stored outcome; no artifact file was found",
+                )
             )
-    for task in await session.scalars(
-        select(ResearchTask).where(
-            ResearchTask.project_id == project_id,
-            ResearchTask.reason == "investigation",
-            ResearchTask.parent_id.is_(None),
-        )
-    ):
+    for task in tasks:
+        if task.parent_id is not None:
+            continue
         name = f"programme-{task.id}.md"
         if artifact_dir is not None and (artifact_dir / "pipeline" / name).is_file():
             out.append(
@@ -1067,6 +1377,10 @@ async def documents(
                     "title": task.text,
                     "run_id": None,
                     "investigation_id": str(task.id),
+                    "investigation_title": titles.get(str(task.id)),
+                    "execution": None,
+                    "adopted": False,
+                    "run_kind": None,
                     "date": _iso(task.updated_at),
                     "report_state": None,
                     "available": True,
@@ -1086,6 +1400,10 @@ async def documents(
                 "title": Path(a.location).name,
                 "run_id": str(a.run_id) if a.run_id else None,
                 "investigation_id": None,
+                "investigation_title": None,
+                "execution": None,
+                "adopted": False,
+                "run_kind": None,
                 "date": _iso(a.created_at),
                 "report_state": None,
                 "available": artifact_dir is not None
@@ -1156,19 +1474,59 @@ async def document(
 
 
 async def overview(
-    session: AsyncSession, project_id: uuid.UUID, artifact_dir: Path | None
+    session: AsyncSession,
+    project_id: uuid.UUID,
+    artifact_dir: Path | None,
+    installation_rules: int = 0,
 ) -> dict[str, Any]:
+    """The project at a glance, organised around four questions: what has been
+    established, what remains unanswered, what is happening now, and what could be
+    investigated next. Established and unanswered come from each criterion's latest
+    recorded assessment; nothing here is generated."""
     project = await _project(session, project_id)
     ws = workspace_of(project)
     invs = await investigations(session, project_id)
+    tasks = await _investigation_tasks(session, [project_id])
+    plan_titles = await _plan_titles(session, project)
     criteria: Counter[str] = Counter()
-    for task in await session.scalars(
-        select(ResearchTask).where(
-            ResearchTask.project_id == project_id, ResearchTask.reason == "investigation"
-        )
-    ):
+    established: list[dict[str, Any]] = []
+    unanswered: list[dict[str, Any]] = []
+    continuations: list[dict[str, Any]] = []
+    for task in tasks:
+        title = _title(task, plan_titles)[0]
+        base = {
+            "investigation_id": str(task.id),
+            "investigation_title": title,
+            "investigation_question": task.text,
+        }
         for state in await _criterion_view(session, project_id, task.provenance, []):
             criteria[state["status"]] += 1
+            item = {
+                **base,
+                "criterion_id": state["id"],
+                "title": state["title"],
+                "text": state["text"],
+                "status": state["status"],
+                "assessed_at": state["assessed_at"],
+            }
+            if state["answer"] and state["status"] in {"answered", "sufficient", "partial"}:
+                established.append(
+                    {**item, "answer": state["answer"], "evidence": len(state["evidence_ids"])}
+                )
+            if state["status"] not in {"sufficient", "answered"}:
+                unanswered.append({**item, "gaps": state["gaps"]})
+        suggested = task.provenance.get("continuation_suggested") or []
+        if suggested and task.status not in {"completed", "closed", "rejected"}:
+            latest = suggested[-1]
+            continuations.append(
+                {
+                    **base,
+                    "reason": latest.get("reason"),
+                    "at": latest.get("at"),
+                    "times": len(suggested),
+                }
+            )
+    established.sort(key=lambda c: c["status"] == "partial")
     approved = await session.scalar(
         select(ResearchPlan).where(
             ResearchPlan.project_id == project_id, ResearchPlan.status == "approved"
@@ -1186,30 +1544,34 @@ async def overview(
         content = {i.key: i for i in PlanContent.model_validate(approved.content).investigations}
         for state in await item_states(session, approved, ws):
             if state["eligible"] or state["job"]:
-                item = content[state["key"]]
+                planned = content[state["key"]]
                 next_items.append(
                     {
                         **state,
-                        "title": item.title,
-                        "question": item.question,
-                        "max_usd": str(item.limits.max_usd),
+                        "title": planned.title,
+                        "question": planned.question,
+                        "max_usd": str(planned.limits.max_usd),
                     }
                 )
-    latest_findings = (await findings(session, project_id, verification="verified", limit=8))[
-        "items"
-    ]
-    gaps = await knowledge_gaps(session, project_id)
+    all_gaps = await knowledge_gaps(session, project_id, include_closed=True)
+    gaps = [g for g in all_gaps if g["status"] != "closed"]
     recent_runs = await runs(session, project_id, limit=6)
-    docs = [
-        d
-        for d in await documents(session, project_id, artifact_dir)
-        if d["type"] in {"report", "summary", "programme_summary"} and d["available"]
-    ][:6]
+    active_runs = [r for r in recent_runs if r["status"] in LIVE]
+    active_jobs = [
+        j
+        for j in await jobs(session, project_id, 50)
+        if j["status"] in {"queued", "running", "paused"}
+    ]
+    outputs = await documents(session, project_id, artifact_dir)
+    docs = [d for d in outputs if d["type"] in {"summary", "programme_summary"} and d["available"]][
+        :6
+    ]
     spend = await session.scalar(
         select(func.coalesce(func.sum(UsageRecord.cost), 0)).where(
             UsageRecord.project_id == project_id
         )
     )
+    permissions = permissions_status(project, installation_rules)
     return {
         "project": {
             "id": str(project.id),
@@ -1221,6 +1583,18 @@ async def overview(
         "workspace": ws.model_dump(mode="json"),
         "investigations": invs,
         "criteria": dict(criteria),
+        "established": established,
+        "unanswered": unanswered,
+        "continuations": continuations,
+        "ready_to_close": [
+            {
+                "investigation_id": i["id"],
+                "investigation_title": i["title"],
+                "investigation_question": i["question"],
+            }
+            for i in invs
+            if i["ready_to_close"] and i["lifecycle"] not in {"completed", "closed"}
+        ],
         "plan": (
             {
                 "id": str(approved.id),
@@ -1232,12 +1606,22 @@ async def overview(
         ),
         "draft_plans": drafts or 0,
         "next": next_items,
-        "latest_findings": latest_findings,
         "open_gaps": gaps[:12],
         "open_gap_count": len(gaps),
+        "gap_status": dict(Counter(g["status"] for g in all_gaps)),
+        "report_count": sum(d["type"] == "report" and d["available"] for d in outputs),
+        "active_runs": active_runs,
+        "active_jobs": active_jobs,
         "recent_runs": recent_runs,
         "documents": docs,
         "recorded_usd": _usd(spend),
+        "notices": project_notices(
+            project,
+            tasks,
+            sum(i["adopted_executions"] for i in invs),
+            approved is not None,
+            permissions,
+        ),
     }
 
 
@@ -1266,7 +1650,7 @@ async def reviews(session: AsyncSession, project_id: uuid.UUID | None = None) ->
                 "project_id": str(task.project_id),
                 "project": names.get(task.project_id),
                 "investigation_id": str(task.id),
-                "title": task.text,
+                "title": task.provenance.get("title") or task.text,
                 "reason": (task.provenance.get("proposal") or {}).get("reason")
                 if reason == "proposal"
                 else reason,
@@ -1288,7 +1672,7 @@ async def reviews(session: AsyncSession, project_id: uuid.UUID | None = None) ->
                     "project_id": str(task.project_id),
                     "project": names.get(task.project_id),
                     "investigation_id": str(task.id),
-                    "title": task.text,
+                    "title": task.provenance.get("title") or task.text,
                     "reason": f"Coverage {task.provenance.get('coverage')}; a person may close it",
                     "context": {},
                     "actions": ["close"],
@@ -1399,6 +1783,7 @@ async def consolidation(session: AsyncSession, project_id: uuid.UUID) -> dict[st
     latest recorded answer and gaps, and the unique verified evidence behind them (a
     fact reused by several criteria is counted once). Not a synthesis."""
     project = await _project(session, project_id)
+    plan_titles = await _plan_titles(session, project)
     out = []
     unique: set[str] = set()
     for task in await session.scalars(
@@ -1412,6 +1797,7 @@ async def consolidation(session: AsyncSession, project_id: uuid.UUID) -> dict[st
         out.append(
             {
                 "id": str(task.id),
+                "title": _title(task, plan_titles)[0],
                 "question": task.text,
                 "role": task.provenance.get("role"),
                 "lifecycle": task.status,

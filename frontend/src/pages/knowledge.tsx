@@ -1,26 +1,16 @@
 import * as React from "react";
-import { Link, NavLink, Route, Routes, useNavigate, useParams } from "react-router-dom";
+import { NavLink, Route, Routes, useSearchParams } from "react-router-dom";
 import { ChevronLeft, ChevronRight, Search } from "lucide-react";
-import { api, type EvidenceDetail } from "@/api/client";
-import { useCommand, useConflicts, useConsolidation, useEvidence, useFindings, useGaps, useSources } from "@/api/hooks";
-import {
-  CoverageBadge,
-  Empty,
-  errorText,
-  ExternalLink,
-  KV,
-  LifecycleBadge,
-  PageHeader,
-  Query,
-  Section,
-  Stat,
-  Unavailable,
-  useNotify,
-  VerificationBadge,
-} from "@/components/common";
-import { Alert, Badge, Button, Field, Input, Select, Table, TBody, TD, TH, THead, TR, Textarea } from "@/components/ui";
-import { cn, label, short, when } from "@/lib/utils";
-import { CriteriaTable } from "./project";
+import { api, type Sources } from "@/api/client";
+import { useCommand, useConflicts, useConsolidation, useFindings, useGaps, useOverview, useSources } from "@/api/hooks";
+import { Empty, errorText, ExternalLink, KV, Query, Section, useNotify } from "@/components/common";
+import { countsOf, Distribution } from "@/components/charts";
+import { EvidenceGrowth } from "@/components/growth";
+import { InvestigationDigest } from "@/components/assessments";
+import { ExpandText, Metric, Toggle, useViewState } from "@/components/reading";
+import { FindingRow, GapRow } from "@/components/records";
+import { Alert, Button, Card, Field, Input, Select, Textarea } from "@/components/ui";
+import { cn, label, preview, when } from "@/lib/utils";
 import { lines } from "./projects";
 
 export function KnowledgeTab({ pid }: { pid: string }) {
@@ -32,21 +22,21 @@ export function KnowledgeTab({ pid }: { pid: string }) {
     ["conflicts", "Contradictions and assumptions"],
   ];
   return (
-    <div className="flex flex-col gap-4">
-      <div className="flex flex-wrap gap-1">
+    <div className="flex flex-col gap-6">
+      <nav aria-label="Knowledge sections" className="flex flex-wrap gap-1">
         {tabs.map(([p, t]) => (
           <NavLink
             key={p}
             to={p ? `${base}/${p}` : base}
             end
             className={({ isActive }) =>
-              cn("rounded-md px-3 py-1 text-xs text-muted-foreground hover:bg-accent", isActive && "bg-accent font-medium text-foreground")
+              cn("rounded-md px-3 py-2 text-sm text-muted-foreground hover:bg-accent", isActive && "bg-accent font-medium text-foreground")
             }
           >
             {t}
           </NavLink>
         ))}
-      </div>
+      </nav>
       <Routes>
         <Route index element={<FindingsView pid={pid} />} />
         <Route path="sources" element={<SourcesView pid={pid} />} />
@@ -59,7 +49,7 @@ export function KnowledgeTab({ pid }: { pid: string }) {
 
 function Pager({ total, offset, limit, onChange }: { total: number; offset: number; limit: number; onChange: (o: number) => void }) {
   return (
-    <div className="flex items-center justify-between pt-3 text-xs text-muted-foreground">
+    <div className="flex items-center justify-between pt-3 text-sm text-muted-foreground">
       <span>
         {total ? offset + 1 : 0}–{Math.min(offset + limit, total)} of {total}
       </span>
@@ -85,134 +75,90 @@ function useDebounced<T>(value: T, ms = 300): T {
 }
 
 function FindingsView({ pid }: { pid: string }) {
-  const [text, setText] = React.useState("");
-  const [verification, setVerification] = React.useState("verified");
-  const [offset, setOffset] = React.useState(0);
-  const q = useDebounced(text);
-  React.useEffect(() => setOffset(0), [q, verification]);
+  const [text, setText] = useViewState<string>("text", "");
+  const [params, setParams] = useSearchParams();
+  const [savedVerification, setVerification] = useViewState<string>("verification", "verified");
+  const [savedOffset, setOffset] = useViewState<number>("offset", 0);
+  const linked = params.get("verification") === "verified";
+  const verification = linked ? "verified" : savedVerification;
+  const offset = linked ? 0 : savedOffset;
+  const [showGrowth, setGrowth] = useViewState<boolean>("growth", false);
+  const q = useDebounced(linked ? "" : text);
+  function changeFilter(search: string, verdict: string, page: number) {
+    if (linked) setParams({}, { replace: true });
+    setText(search);
+    setVerification(verdict);
+    setOffset(page);
+  }
   const findings = useFindings(pid, { q, verification, offset, limit: 50 });
   return (
-    <Section
-      title="Findings"
-      description="Claims with their evidence. A verified finding has a recorded verifier verdict against its passage; it is still model-assessed evidence, not a conclusion."
-      actions={
-        <div className="flex gap-2">
-          <div className="relative">
-            <Search className="absolute left-2 top-2.5 size-4 text-muted-foreground" />
-            <Input placeholder="Search findings" value={text} onChange={(e) => setText(e.target.value)} className="h-8 w-56 pl-7 text-xs" />
-          </div>
-          <Select value={verification} onChange={(e) => setVerification(e.target.value)} className="h-8 text-xs" aria-label="Verification">
-            <option value="verified">Verified</option>
-            <option value="rejected">Rejected</option>
-            <option value="">All</option>
-          </Select>
-        </div>
-      }
-    >
-      <Query q={findings}>
-        {(f) => (
-          <>
-            <div className="mb-3 flex gap-2 text-xs text-muted-foreground">
-              {Object.entries(f.counts).map(([k, n]) => (
-                <span key={k}>
-                  {label(k)} {n}
-                </span>
-              ))}
+    <div className="space-y-5">
+      <Toggle open={showGrowth} onChange={setGrowth}>{showGrowth ? "Hide evidence growth" : "Evidence growth"}</Toggle>
+      {showGrowth && <EvidenceGrowth pid={pid} />}
+      <Section
+        title="Findings"
+        description="Verification reflects a model’s assessment of the source passage."
+        actions={
+          <div className="flex flex-wrap gap-2">
+            <div className="relative">
+              <Search className="absolute left-2 top-2.5 size-4 text-muted-foreground" />
+              <Input aria-label="Search findings" placeholder="Search findings" value={linked ? "" : text} onChange={(e) => changeFilter(e.target.value, verification, 0)} className="w-full pl-8 sm:w-56" />
             </div>
-            {f.items.length ? (
-              <Table>
-                <THead>
-                  <TR>
-                    <TH>Finding</TH>
-                    <TH>Verdict</TH>
-                    <TH>Source</TH>
-                    <TH>Period</TH>
-                  </TR>
-                </THead>
-                <TBody>
+            <Select value={verification} onChange={(e) => changeFilter(linked ? "" : text, e.target.value, 0)} aria-label="Verification">
+              <option value="verified">Verified</option>
+              <option value="rejected">Rejected</option>
+              <option value="">All</option>
+            </Select>
+          </div>
+        }
+      >
+        <Query q={findings}>
+          {(f) => (
+            <>
+              <div className="mb-5">
+                <Distribution name="Project findings" counts={f.counts} />
+              </div>
+              {f.items.length ? (
+                <ul className="divide-y">
                   {f.items.map((x) => (
-                    <TR key={x.evidence_id}>
-                      <TD className="max-w-2xl">
-                        <Link to={`/evidence/${x.evidence_id}`} className="hover:underline">
-                          {x.text}
-                        </Link>
-                        <div className="text-[11px] text-muted-foreground">
-                          {x.kind} · {x.stance}
-                        </div>
-                      </TD>
-                      <TD>
-                        <VerificationBadge value={x.verification} />
-                      </TD>
-                      <TD className="max-w-[18rem] text-xs">
-                        <ExternalLink href={x.source.url}>{x.source.publisher || x.source.title}</ExternalLink>
-                      </TD>
-                      <TD className="text-xs">{x.time_period ?? "—"}</TD>
-                    </TR>
+                    <FindingRow key={x.evidence_id} finding={x} showVerdict={!verification || x.verification !== verification} />
                   ))}
-                </TBody>
-              </Table>
-            ) : (
-              <Empty title="No findings match" />
-            )}
-            <Pager total={f.total} offset={offset} limit={50} onChange={setOffset} />
-          </>
-        )}
-      </Query>
-    </Section>
+                </ul>
+              ) : (
+                <Empty title="No findings match" />
+              )}
+              <Pager total={f.total} offset={offset} limit={50} onChange={(n) => changeFilter(linked ? "" : text, verification, n)} />
+            </>
+          )}
+        </Query>
+      </Section>
+    </div>
   );
 }
 
 function SourcesView({ pid }: { pid: string }) {
-  const [text, setText] = React.useState("");
-  const [offset, setOffset] = React.useState(0);
+  const [text, setText] = useViewState<string>("text", "");
+  const [offset, setOffset] = useViewState<number>("offset", 0);
   const q = useDebounced(text);
-  React.useEffect(() => setOffset(0), [q]);
   const sources = useSources(pid, { q, offset, limit: 50 });
   return (
     <Section
       title="Sources"
-      description="Retrieved sources with their recorded retrieval state. Acquisition always respected configured permissions and robots.txt."
       actions={
         <div className="relative">
           <Search className="absolute left-2 top-2.5 size-4 text-muted-foreground" />
-          <Input placeholder="Search sources" value={text} onChange={(e) => setText(e.target.value)} className="h-8 w-56 pl-7 text-xs" />
+          <Input aria-label="Search sources" placeholder="Search sources" value={text} onChange={(e) => { setText(e.target.value); setOffset(0); }} className="w-full pl-8 sm:w-56" />
         </div>
       }
     >
       <Query q={sources}>
         {(s) => (
           <>
-            <Table>
-              <THead>
-                <TR>
-                  <TH>Source</TH>
-                  <TH>Retrieval</TH>
-                  <TH>Verified evidence</TH>
-                  <TH>Versions</TH>
-                  <TH>Retrieved</TH>
-                </TR>
-              </THead>
-              <TBody>
-                {s.items.map((x) => (
-                  <TR key={x.id}>
-                    <TD className="max-w-2xl">
-                      <div className="text-sm">{x.title}</div>
-                      <ExternalLink href={x.url}>
-                        <span className="text-[11px]">{x.url}</span>
-                      </ExternalLink>
-                      {x.license_constraints ? <div className="text-[11px] text-amber-700">{x.license_constraints}</div> : null}
-                    </TD>
-                    <TD>
-                      <Badge tone={x.retrieval_status === "retrieved" ? "green" : "amber"}>{label(x.retrieval_status)}</Badge>
-                    </TD>
-                    <TD className="tabular-nums">{x.verified_evidence}</TD>
-                    <TD className="tabular-nums">{x.versions}</TD>
-                    <TD className="whitespace-nowrap text-xs text-muted-foreground">{when(x.retrieved_at)}</TD>
-                  </TR>
-                ))}
-              </TBody>
-            </Table>
-            {!s.items.length ? <Empty title="No sources match" /> : null}
+            {s.items.length ? (
+              <ul className="divide-y">
+                {s.items.map((source) => <SourceRow key={source.id} source={source} />)}
+              </ul>
+            ) : <Empty title="No sources match" />}
             <Pager total={s.total} offset={offset} limit={50} onChange={setOffset} />
           </>
         )}
@@ -221,60 +167,70 @@ function SourcesView({ pid }: { pid: string }) {
   );
 }
 
+function SourceRow({ source: s }: { source: Sources["items"][number] }) {
+  const [open, setOpen] = useViewState<boolean>(`source:${s.id}`, false);
+  return (
+    <li className="space-y-2 py-4 first:pt-1 wrap-anywhere">
+      <div className="flex flex-wrap items-start justify-between gap-x-4">
+        <Toggle open={open} onChange={setOpen} className="max-w-[82ch] items-start gap-2 text-base font-normal text-foreground [&_svg]:mt-1">
+          {open ? s.title : preview(s.title, 120)}
+        </Toggle>
+        <span className={cn("py-1 text-sm", s.retrieval_status === "retrieved" ? "text-muted-foreground" : "text-amber-700 dark:text-amber-400")}>
+          {label(s.retrieval_status)}
+        </span>
+      </div>
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 pl-6 text-sm text-muted-foreground">
+        <ExternalLink href={s.url}>{open ? s.url : preview(s.publisher || s.url, 65)}</ExternalLink>
+        <span>Verified evidence ({s.verified_evidence})</span>
+      </div>
+      {s.license_constraints && <p className="pl-6 text-sm text-amber-700 dark:text-amber-400">{s.license_constraints}</p>}
+      {open && <KV className="pl-6 pt-2" items={[
+        ["Publisher", s.publisher],
+        ["Published", when(s.published_at)],
+        ["Retrieved", when(s.retrieved_at)],
+        ["Versions", s.versions],
+      ]} />}
+    </li>
+  );
+}
+
 function GapsList({ pid }: { pid: string }) {
   const gaps = useGaps(pid);
-  const [status, setStatus] = React.useState("open");
+  const overview = useOverview(pid);
+  const titles = new Map(overview.data?.investigations.map((i) => [i.id, i.title]));
+  const [params, setParams] = useSearchParams();
+  const [savedStatus, setStatus] = useViewState<string>("gap-filter", "outstanding");
+  const status = params.get("status") === "open" ? "outstanding" : savedStatus;
+  const statuses = new Set(["open", ...(gaps.data ?? []).map((g) => g.status), "exhausted", "closed"]);
   return (
     <Section
       title="Knowledge gaps"
-      description="From each investigation's latest research plan. Gaps are what the evidence does not yet document."
+      description="Latest research plans, including their retained history of closed gaps."
       actions={
-        <Select value={status} onChange={(e) => setStatus(e.target.value)} className="h-8 text-xs" aria-label="Gap status">
-          <option value="open">Open</option>
-          <option value="">All</option>
-          <option value="exhausted">Exhausted</option>
-          <option value="closed">Closed</option>
+        <Select value={status} aria-label="Gap status" onChange={(e) => {
+          setStatus(e.target.value);
+          if (params.has("status")) setParams({}, { replace: true });
+        }}>
+          <option value="outstanding">All outstanding</option>
+          <option value="">All statuses</option>
+          {[...statuses].map((value) => <option key={value} value={value}>{label(value)}</option>)}
         </Select>
       }
     >
       <Query q={gaps}>
         {(rows) => {
-          const shown = rows.filter((g) => !status || g.status === status);
-          if (!shown.length) return <Empty title="No gaps" />;
+          const shown = rows.filter((g) => status === "outstanding" ? g.status !== "closed" : !status || g.status === status);
           return (
-            <Table>
-              <THead>
-                <TR>
-                  <TH>Gap</TH>
-                  <TH>Investigation</TH>
-                  <TH>Status</TH>
-                  <TH>Attempts</TH>
-                  <TH>Evidence</TH>
-                </TR>
-              </THead>
-              <TBody>
-                {shown.map((g) => (
-                  <TR key={`${g.investigation_id}-${g.id}`}>
-                    <TD className="max-w-xl">
-                      <div className="text-sm">{g.text}</div>
-                      <div className="font-mono text-[10px] text-muted-foreground">
-                        {g.id} · criterion {g.criterion_id ?? "—"}
-                      </div>
-                    </TD>
-                    <TD className="max-w-xs text-xs">
-                      <Link to={`/projects/${pid}/investigations/${g.investigation_id}`} className="line-clamp-2 hover:underline">
-                        {g.investigation}
-                      </Link>
-                    </TD>
-                    <TD>
-                      <Badge tone={g.status === "open" ? "amber" : g.status === "exhausted" ? "red" : "neutral"}>{label(g.status)}</Badge>
-                    </TD>
-                    <TD className="tabular-nums">{g.attempts ?? "—"}</TD>
-                    <TD className="tabular-nums">{g.evidence ?? "—"}</TD>
-                  </TR>
-                ))}
-              </TBody>
-            </Table>
+            <div className="space-y-5">
+              {!!rows.length && <Distribution name="Plan gaps" counts={countsOf(rows.map((g) => g.status))} />}
+              {!shown.length && <Empty title="No gaps" />}
+            <ul className="divide-y">
+              {shown.map((g) => (
+                <GapRow key={`${g.investigation_id}-${g.id}`} gap={g} scope={g.investigation_id} showStatus={!status || status === "outstanding"}
+                  investigation={{ to: `/projects/${pid}/investigations/${g.investigation_id}`, name: titles.get(g.investigation_id) || g.investigation }} />
+              ))}
+            </ul>
+            </div>
           );
         }}
       </Query>
@@ -288,12 +244,12 @@ function ConflictsView({ pid }: { pid: string }) {
     <Query q={q}>
       {(c) => (
         <div className="grid gap-5 xl:grid-cols-2">
-          <Section title="Contradictions" description="Recorded contradictions between claims.">
+          <Section title="Contradictions">
             {c.contradictions.length ? (
               <ul className="flex flex-col gap-2 text-sm">
                 {c.contradictions.map((x, i) => (
-                  <li key={i} className="rounded-md border p-2">
-                    {String(x.description ?? x.text ?? JSON.stringify(x))}
+                  <li key={i} className="py-2 text-base">
+                    <ExpandText id={`contradiction:${x.id ?? i}`} text={String(x.description ?? x.text ?? JSON.stringify(x))} />
                   </li>
                 ))}
               </ul>
@@ -305,8 +261,8 @@ function ConflictsView({ pid }: { pid: string }) {
             {c.assumptions.length ? (
               <ul className="flex flex-col gap-2 text-sm">
                 {c.assumptions.map((x, i) => (
-                  <li key={i} className="rounded-md border p-2">
-                    {String(x.text ?? JSON.stringify(x))}
+                  <li key={i} className="py-2 text-base">
+                    <ExpandText id={`assumption:${x.id ?? i}`} text={String(x.text ?? JSON.stringify(x))} />
                   </li>
                 ))}
               </ul>
@@ -320,153 +276,34 @@ function ConflictsView({ pid }: { pid: string }) {
   );
 }
 
-/* ------------------------------------------------------------------ evidence */
-
-export function EvidencePage() {
-  const { eid = "" } = useParams();
-  const navigate = useNavigate();
-  const q = useEvidence(eid);
-  return (
-    <Query q={q} rows={6}>
-      {(e) => <EvidenceView e={e} back={() => navigate(-1)} />}
-    </Query>
-  );
-}
-
-function EvidenceView({ e, back }: { e: EvidenceDetail; back: () => void }) {
-  const verdict = (e.verdict ?? {}) as Record<string, unknown>;
-  const passage = (e.passage ?? {}) as Record<string, unknown>;
-  const document = (e.document ?? {}) as Record<string, unknown>;
-  const source = e.source_detail as Record<string, unknown>;
-  return (
-    <>
-      <PageHeader
-        title={e.text}
-        crumbs={[{ label: "Back" }, { label: `Evidence ${short(e.evidence_id)}` }]}
-        description={
-          <div className="mt-1 flex flex-wrap gap-1.5">
-            <VerificationBadge value={e.verification} />
-            <Badge tone="outline">{e.kind}</Badge>
-            <Badge tone="outline">{e.stance}</Badge>
-          </div>
-        }
-        actions={
-          <Button variant="outline" size="sm" onClick={back}>
-            <ChevronLeft /> Back
-          </Button>
-        }
-      />
-      <div className="grid gap-5 xl:grid-cols-[3fr_2fr]">
-        <div className="flex flex-col gap-5">
-          <Section title="Source passage" description={`${e.locator} · extracted by ${label(e.extraction_method)}`}>
-            {passage.text ? (
-              <blockquote className="whitespace-pre-wrap border-l-4 pl-3 text-sm text-muted-foreground">{String(passage.text)}</blockquote>
-            ) : (
-              <Unavailable text="passage not stored" />
-            )}
-            {e.excerpt && e.excerpt !== passage.text ? (
-              <div className="mt-3 text-xs">
-                <span className="text-muted-foreground">Excerpt: </span>
-                {e.excerpt}
-              </div>
-            ) : null}
-          </Section>
-          <Section title="Verifier verdict" description="The verifier's recorded assessment of this passage against the claim.">
-            {e.verdict ? (
-              <KV
-                items={[
-                  ["Supported", String(verdict.supported ?? "—")],
-                  ["Support basis", label(String(verdict.support_basis ?? verdict.support ?? "—"))],
-                  ["Rationale", String(verdict.rationale ?? "—")],
-                  ["Original source", String(verdict.original_source ?? "—")],
-                  ["Time matches", String(verdict.time_matches ?? "—")],
-                  ["Scope matches", String(verdict.scope_matches ?? "—")],
-                  ["Jurisdiction matches", String(verdict.jurisdiction_matches ?? "—")],
-                ]}
-              />
-            ) : (
-              <Unavailable text="no verdict recorded" />
-            )}
-          </Section>
-          {e.other_evidence.length ? (
-            <Section title="Other evidence for this claim">
-              <ul className="flex flex-col gap-1 text-sm">
-                {e.other_evidence.map((o, i) => (
-                  <li key={i}>
-                    <Link to={`/evidence/${String(o.id)}`} className="text-primary hover:underline">
-                      {short(String(o.id))}
-                    </Link>{" "}
-                    <VerificationBadge value={String(o.verification_status ?? o.verification ?? "")} />
-                  </li>
-                ))}
-              </ul>
-            </Section>
-          ) : null}
-        </div>
-        <div className="flex flex-col gap-5">
-          <Section title="Source">
-            <KV
-              items={[
-                ["Title", e.source.title],
-                ["Publisher", e.source.publisher ?? <Unavailable />],
-                ["Original URL", <ExternalLink href={String(source.original_url ?? e.source.url)} />],
-                ["Published", source.published_at ? when(String(source.published_at)) : <Unavailable />],
-                ["Retrieved", when(String(source.retrieved_at ?? ""))],
-                ["Retrieval", label(String(source.retrieval_status ?? ""))],
-                ["Licence constraints", source.license_constraints ? String(source.license_constraints) : <Unavailable text="none recorded" />],
-              ]}
-            />
-          </Section>
-          <Section title="Provenance">
-            <KV
-              items={[
-                ["Claim", short(e.claim_id)],
-                ["Jurisdiction", e.jurisdiction ?? "—"],
-                ["Period", e.time_period ?? "—"],
-                ["Units", e.units ?? "—"],
-                ["Found in run", e.found_in_run ? <Link to={`/runs/${e.found_in_run}`} className="text-primary hover:underline">{short(e.found_in_run)}</Link> : "—"],
-                ["Document", document.id ? `${short(String(document.id))} · ${Number(document.byte_size ?? 0).toLocaleString()} bytes` : "—"],
-                ["Document retrieved", document.retrieved_at ? when(String(document.retrieved_at)) : "—"],
-              ]}
-            />
-          </Section>
-        </div>
-      </div>
-    </>
-  );
-}
-
 /* ------------------------------------------------------------------ consolidation */
 
 export function ConsolidationTab({ pid }: { pid: string }) {
   const q = useConsolidation(pid);
+  const [about, setAbout] = useViewState<boolean>("about", false);
   return (
     <Query q={q}>
       {(c) => (
-        <div className="flex flex-col gap-5">
-          <Alert tone="info" title="Inventory, not a synthesis">
-            {c.synthesis_note}
-          </Alert>
-          <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-            <Stat label="Investigations" value={c.investigations.length} />
-            <Stat label="Criteria" value={c.investigations.reduce((a, i) => a + i.criteria.length, 0)} />
-            <Stat label="Evidence cited" value={c.unique_evidence_cited} hint="Distinct, across criteria" />
-            <Stat label="Verified claims cited" value={c.unique_verified_claims_cited} />
-          </div>
-          {c.investigations.map((i) => (
-            <Section
-              key={i.id}
-              title={<span className="line-clamp-2">{i.question}</span>}
-              actions={
-                <div className="flex gap-1">
-                  <LifecycleBadge value={i.lifecycle} />
-                  <CoverageBadge value={i.coverage} />
-                </div>
-              }
-            >
-              <CriteriaTable criteria={i.criteria} />
-            </Section>
-          ))}
+        <div className="flex flex-col gap-7">
+          <Card className="grid grid-cols-2 gap-5 px-4 py-5 sm:grid-cols-4 sm:px-6">
+            <Metric title="Investigations" value={c.investigations.length} />
+            <Metric title="Criteria" value={c.investigations.reduce((a, i) => a + i.criteria.length, 0)} />
+            <Metric title="Distinct evidence cited" value={c.unique_evidence_cited} />
+            <Metric title="Verified claims cited" value={c.unique_verified_claims_cited} />
+          </Card>
+          <Section title="Research inventory" description="Recorded findings by investigation. Each preview shows one criterion answer."
+            actions={<Toggle open={about} onChange={setAbout}>About this inventory</Toggle>}>
+            {!!c.investigations.length && <div className="mb-5">
+              <Distribution name="Criteria" counts={countsOf(c.investigations.flatMap((i) => i.criteria.map((criterion) => criterion.status)))} />
+            </div>}
+            {about && <p className="mb-5 max-w-[80ch] text-sm text-muted-foreground">{c.synthesis_note}</p>}
+            <div className="divide-y">
+              {c.investigations.map((i) => (
+                <InvestigationDigest key={i.id} pid={pid} investigation={i} criteria={i.criteria} />
+              ))}
+            </div>
+            {!c.investigations.length && <Empty title="No investigations yet" />}
+          </Section>
           <AssessmentNotes pid={pid} notes={c.assessments} />
         </div>
       )}
@@ -476,62 +313,74 @@ export function ConsolidationTab({ pid }: { pid: string }) {
 
 function AssessmentNotes({ pid, notes }: { pid: string; notes: Record<string, unknown>[] }) {
   const notify = useNotify();
+  const [editing, setEditing] = useViewState<boolean>("assessment-form", false);
   const [text, setText] = React.useState("");
   const [rationale, setRationale] = React.useState("");
   const [assumptions, setAssumptions] = React.useState("");
   const save = useCommand((body: object) => api.post(`/projects/${pid}/assessments`, body));
   return (
-    <Section title="Your assessment notes" description="Your own interpretation, rationale and assumptions, recorded and attributed to you. The engine does not generate these.">
+    <Section title="Your assessment notes" description="Notes are recorded and attributed to you." actions={<Toggle open={editing} onChange={setEditing}>{editing ? "Hide form" : "Add assessment"}</Toggle>}>
       <div className="flex flex-col gap-4">
         {notes.length ? (
           <ul className="flex flex-col gap-3">
             {notes.map((n, i) => {
               const d = (n.details ?? n) as Record<string, unknown>;
               return (
-                <li key={i} className="rounded-md border p-3 text-sm">
-                  <div className="whitespace-pre-wrap">{String(d.text ?? "")}</div>
-                  {d.rationale ? <div className="mt-1 text-xs text-muted-foreground">Rationale: {String(d.rationale)}</div> : null}
-                  {(d.assumptions as string[] | undefined)?.length ? (
-                    <div className="mt-1 text-xs text-muted-foreground">Assumptions: {(d.assumptions as string[]).join("; ")}</div>
+                <li key={i} className="space-y-1 py-3 text-base wrap-anywhere">
+                  <ExpandText id={`note:${n.at ?? i}`} text={String(d.text ?? "")} />
+                  {d.rationale ? (
+                    <div className="text-sm text-muted-foreground">
+                      Rationale · <ExpandText id={`rationale:${n.at ?? i}`} text={String(d.rationale)} />
+                    </div>
                   ) : null}
-                  <div className="mt-1 text-[11px] text-muted-foreground">{when(String(n.at ?? ""))}</div>
+                  {(d.assumptions as string[] | undefined)?.length ? (
+                    <div className="text-sm text-muted-foreground">
+                      Assumptions · <ExpandText id={`assumptions:${n.at ?? i}`} text={(d.assumptions as string[]).join(" · ")} />
+                    </div>
+                  ) : null}
+                  <div className="mt-1 text-sm text-muted-foreground">{when(String(n.at ?? ""))}</div>
                 </li>
               );
             })}
           </ul>
         ) : null}
-        <Field label="Assessment">
-          <Textarea rows={3} value={text} onChange={(e) => setText(e.target.value)} />
-        </Field>
-        <div className="grid gap-4 md:grid-cols-2">
-          <Field label="Rationale">
-            <Textarea rows={2} value={rationale} onChange={(e) => setRationale(e.target.value)} />
-          </Field>
-          <Field label="Assumptions" hint="One per line.">
-            <Textarea rows={2} value={assumptions} onChange={(e) => setAssumptions(e.target.value)} />
-          </Field>
-        </div>
-        {save.error ? <Alert tone="error">{errorText(save.error)}</Alert> : null}
-        <div className="flex justify-end">
-          <Button
-            disabled={!text.trim() || save.isPending}
-            onClick={() =>
-              save.mutate(
-                { text, rationale, assumptions: lines(assumptions).slice(0, 20) },
-                {
-                  onSuccess: () => {
-                    notify("success", "Assessment recorded");
-                    setText("");
-                    setRationale("");
-                    setAssumptions("");
-                  },
-                },
-              )
-            }
-          >
-            Record assessment
-          </Button>
-        </div>
+        {editing && (
+          <>
+            <Field label="Assessment">
+              <Textarea rows={3} value={text} onChange={(e) => setText(e.target.value)} />
+            </Field>
+            <div className="grid gap-4 md:grid-cols-2">
+              <Field label="Rationale">
+                <Textarea rows={2} value={rationale} onChange={(e) => setRationale(e.target.value)} />
+              </Field>
+              <Field label="Assumptions" hint="One per line.">
+                <Textarea rows={2} value={assumptions} onChange={(e) => setAssumptions(e.target.value)} />
+              </Field>
+            </div>
+            {save.error ? <Alert tone="error">{errorText(save.error)}</Alert> : null}
+            <div className="flex justify-end">
+              <Button
+                disabled={!text.trim() || save.isPending}
+                onClick={() =>
+                  save.mutate(
+                    { text, rationale, assumptions: lines(assumptions).slice(0, 20) },
+                    {
+                      onSuccess: () => {
+                        notify("success", "Assessment recorded");
+                        setText("");
+                        setRationale("");
+                        setAssumptions("");
+                        setEditing(false);
+                      },
+                    },
+                  )
+                }
+              >
+                Record assessment
+              </Button>
+            </div>
+          </>
+        )}
       </div>
     </Section>
   );

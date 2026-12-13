@@ -38,3 +38,6 @@ backup/
 /Adaptive_Research_Engine_Product_Overview.pdf
 # Private recorded regression inputs are preserved separately from the code checkpoint.
 **/tests/fixtures/
+
+# Claude Code local launch settings (point at private installations)
+.claude/

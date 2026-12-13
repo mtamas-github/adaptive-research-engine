@@ -37,6 +37,7 @@ import {
 } from "@/components/common";
 import { Alert, Badge, Button, Card, Field, Input, Select, Textarea } from "@/components/ui";
 import { cn, label, short, usd, when } from "@/lib/utils";
+import { PlanTree } from "@/components/plan-tree";
 import { JobsTable } from "./runs";
 import { lines } from "./projects";
 
@@ -60,36 +61,39 @@ export function PlansTab({ pid }: { pid: string }) {
       {(rows) => {
         const approved = rows.find((p) => p.status === "approved");
         return (
-          <Section
-            title="Plan revisions"
-            description="A plan is an editable proposal. Approving a revision records it; spending is only ever authorised per execution."
-            actions={
-              <Button size="sm" onClick={() => start(approved?.id)} disabled={create.isPending}>
-                <Plus /> {approved ? "New revision from approved plan" : "New plan draft"}
-              </Button>
-            }
-          >
-            {rows.length ? (
-              <div className="flex flex-col divide-y">
-                {rows.map((p) => (
-                  <Link key={p.id} to={`/projects/${pid}/plans/${p.id}`} className="flex flex-wrap items-center gap-3 py-2.5 hover:bg-muted/40">
-                    <span className="w-24 font-medium">Revision {p.revision}</span>
-                    <PlanBadge value={p.status} />
-                    <span className="text-sm text-muted-foreground">
-                      {p.investigations} investigation{p.investigations === 1 ? "" : "s"}
-                    </span>
-                    <span className="ml-auto text-xs text-muted-foreground">
-                      {p.approved_at ? `approved ${when(p.approved_at)}` : `updated ${when(p.updated_at)}`}
-                    </span>
-                  </Link>
-                ))}
-              </div>
-            ) : (
-              <Empty title="No plan yet">
-                Start a draft from the project objective. You can write investigations yourself or ask for a bounded AI pre-plan.
-              </Empty>
-            )}
-          </Section>
+          <div className="space-y-6">
+            <Section
+              title="Plan revisions"
+              description="A plan is an editable proposal. Approving a revision records it; spending is only ever authorised per execution."
+              actions={
+                <Button size="sm" onClick={() => start(approved?.id)} disabled={create.isPending}>
+                  <Plus /> {approved ? "New revision from approved plan" : "New plan draft"}
+                </Button>
+              }
+            >
+              {rows.length ? (
+                <div className="flex flex-col divide-y">
+                  {rows.map((p) => (
+                    <Link key={p.id} to={`/projects/${pid}/plans/${p.id}`} className="flex flex-wrap items-center gap-3 py-2.5 hover:bg-muted/40">
+                      <span className="w-24 font-medium">Revision {p.revision}</span>
+                      <PlanBadge value={p.status} />
+                      <span className="text-sm text-muted-foreground">
+                        {p.investigations} investigation{p.investigations === 1 ? "" : "s"}
+                      </span>
+                      <span className="ml-auto text-xs text-muted-foreground">
+                        {p.approved_at ? `approved ${when(p.approved_at)}` : `updated ${when(p.updated_at)}`}
+                      </span>
+                    </Link>
+                  ))}
+                </div>
+              ) : (
+                <Empty title="No plan yet">
+                  Start a draft from the project objective. You can write investigations yourself or ask for a bounded AI pre-plan.
+                </Empty>
+              )}
+            </Section>
+            {rows.length > 0 && <PlanTree pid={pid} revisions={rows} />}
+          </div>
         );
       }}
     </Query>

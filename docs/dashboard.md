@@ -89,14 +89,44 @@ Continuing needs fresh authority. The aggregate cap may be raised, never below w
 
 ## What the views show
 
-- **Overview:** coverage, criteria, gaps, latest findings, runs, documents, and the plan's next investigations.
+- **Overview** shows linked project totals, a research pipeline, activity by stage, criterion coverage, the five latest runs and outstanding research. Use the activity selector to compare investigation lifecycles, criteria, gap states or agent dispatches. Hide the charts to focus on recorded answers, current work and follow-ups. Findings, criteria and gaps expand independently. The browser tab remembers display choices and filters for each view.
+- **Plan** shows the investigations and dependencies of the selected revision. Expand an investigation to see its criteria. When a plan item has a linked investigation, each matching criterion can show its recorded gaps and cited evidence.
 - **Investigations:** lifecycle, coverage and execution state are shown as separate badges, never as a combined progress figure. Criteria come from each criterion's latest `round_assessed` event. Gaps come from the latest research plan.
 - **Knowledge:** findings, with each claim's evidence, passage, source, verifier verdict and the run that found it. Also sources, gaps, and recorded contradictions and assumptions.
-- **Documents:** pipeline reports, summaries, dossiers, programme summaries and stored documents. Files are resolved on the server inside the artifact directory.
+- **Documents:** grouped by investigation, then execution (newest first): executive summary, detailed research report and technical dossier, plus programme summaries. Planning runs and earlier-controller records are grouped separately. Files are resolved on the server inside the artifact directory.
 - **Run history and run detail:** model calls with bounds, costs and stored responses, plus searches, audit events, children, files and jobs.
 - **Resources:** recorded usage only, each usage row counted once. It is broken down by provider, model, agent, run kind, run and investigation. Programme totals include children by lineage. The ledger's financial summary is shown for reconciliation.
 - **Consolidation:** a deterministic inventory across investigations. The pipeline's synthesis covers one investigation or programme at a time, so no cross-investigation narrative is generated. People record their own assessment notes, which are attributed audit events.
 - **Review inbox:** proposals, blocked and ready-to-close investigations, interrupted runs and jobs, paused plan executions, integrity reviews, and denied or unreadable sources. Access restrictions are shown, never bypassed.
+
+## Reading the charts
+
+The dashboard uses the same measures for every project. The charts read existing records without generating summaries or submitting work.
+
+- **Pipeline** counts investigations, completed searches, fetch attempts, claims, verified evidence records, assessed criteria and available research reports. These stages have different units. A claim can have multiple evidence records. Source documents count recorded acquisition versions, including versions with retention restrictions.
+- **Coverage** divides the count of answered criteria by the investigation’s full criterion count. Partial criteria have their own segment. The remaining segment includes unanswered and unassessed criteria. Lifecycle and execution state are independent of coverage.
+- **Open plan gaps** include all outstanding items in the latest saved plans, including blocked and exhausted items. The closed count covers only resolutions retained in those plans. A reopened gap takes precedence over an earlier resolution. Gaps listed under a criterion come from its latest assessment.
+- **Evidence growth** in Knowledge groups records by their creation date in UTC. The verified series uses current verdicts for those records. It cannot reconstruct the date of each verdict. The daily table provides the exact cumulative totals.
+- **Resource charts** distinguish dispatch attempts from recorded spend. The investigation chart shows own spend. The table also shows child costs and programme totals.
+
+## Names
+
+An investigation is shown by a short title where one exists, with its full question on its detail page.
+
+- **Set by a person:** "Add a short title" on the investigation page. It is stored with the investigation and recorded as an `investigation_titled` audit event. It is display-only: not part of the investigation's identity or its briefs.
+- **From the plan:** otherwise, the title of the plan investigation with the same identity.
+- **Derived:** otherwise, the question's opening sentence when it is short and more text follows.
+
+Criteria are shown by their opening sentence (criteria are written as "Short heading. Full description ..."), with the full text one click away.
+
+## Projects set up from the command line
+
+Older projects created with `pipeline run` briefs show some things differently. The overview explains each; nothing is changed automatically.
+
+- **No objective or background.** Command-line briefs carry a question and criteria only. Fill these in under Configuration if wanted.
+- **No approved plan.** Command-line investigations run outside plans. A plan is needed only to submit new investigations from the dashboard.
+- **Adopted executions.** Runs a programme brief adopted (its `adopt` list) do not name the investigation in their own settings. The investigation records them in its `executions`, and the dashboard counts them there, marked "adopted", in investigations, documents, runs and resources.
+- **Acquisition permissions.** A brief may name its own reviewed `permissions_file`, which replaces the installation's rules for that run. Dashboard submissions use the project's own permissions file (Configuration → Reviewed permissions file), falling back to the installation's rules. Configuration shows which rules apply, the file the recorded brief names, and offers to fill it in; nothing is saved until a person saves the workspace.
 
 ## Tests
 
