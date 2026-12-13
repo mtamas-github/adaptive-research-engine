@@ -21,7 +21,7 @@ Application schema: `research`. Checkpoint schema: `checkpoints`. Every applicat
 | DocumentRevision / document_revisions | Immutable numbered revisions, input/template hashes, dependency manifest and Markdown/JSON artifact references; unique document/revision and document/event |
 | DocumentationEvent / documentation_events | Transactional task/wave/milestone outbox, idempotency key, retry status and sanitized failures |
 | ResearchTaskDependency / task_dependencies | Directed prerequisite edges; no self-edge or duplicate edge; transactionally checked for cycles |
-| ResearchRun / runs | Immutable configuration snapshot/hash, mode, waves, status, timing and stop reason; one active driver run per project |
+| ResearchRun / runs | Immutable configuration snapshot/hash, mode, waves, status, timing and stop reason; one active driver run per project; the executing driver (`owner`) and its lease (`owner_heartbeat_at`, `owner_expires_at`, migration `8d4f2b6a1c37`) |
 | AgentExecution / agent_executions | Unique `(run_id,operation_key)` receipt; started/completed/failed, prompt hash, provider/model, bounded retries, output reference and metadata |
 | Source / sources | Original/canonical URL, publisher/title, dates, jurisdiction/category, hash, snapshot location, retrieval/verification status and licensing constraints; unique project canonical URL |
 | SourceDocument / source_documents | Immutable source versions by content hash, external location, size and media type |

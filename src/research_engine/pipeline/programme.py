@@ -834,8 +834,8 @@ async def consider(
     accepted = 0
     async with stage.corpus.db.transaction() as session:
         task = await find(session, stage.brief.project_id, programme_key(stage.brief))
-        parent = await session.get(ResearchRun, stage.run.run_id, with_for_update=True)
-        if task is None or parent is None:
+        parent = await stage.repo.lock(session, stage.run)
+        if task is None:
             return created
         rows = await children(session, task)
         kids = [Child(r.id, r.status, {**r.provenance, "key": r.canonical_key}) for r in rows]

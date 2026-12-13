@@ -11,7 +11,12 @@ each execution of it is an ordinary pipeline run naming it in
   creates proposals as ``blocked``); a person closes, defers, cancels, blocks or
   reopens.
 
-Simple briefs (no ``programme`` section) never create an investigation task.
+A standalone brief (no ``programme`` section) is an investigation too
+(``role="standalone"``), identified by its objective: question, criteria and scope,
+never its limits, budgets, models or mode. Its executions continue its own research
+plan; evidence, search history and criterion assessments stay shared by the project.
+Starting a standalone brief is a person's request, so it reopens an investigation
+set aside; one a person cancelled stays cancelled.
 """
 
 from __future__ import annotations
@@ -88,6 +93,19 @@ def investigation_key(
 def programme_key(brief: Brief) -> str:
     return investigation_key(
         role="programme",
+        parent=None,
+        question=brief.question,
+        criterion_keys=(criterion_key(c) for c in brief.criteria),
+        jurisdiction=brief.jurisdiction,
+        languages=brief.required_languages,
+    )
+
+
+def standalone_key(brief: Brief) -> str:
+    """A research brief without a programme section. Its objective (question, criteria,
+    scope) is its identity; limits, budgets, models and mode are not."""
+    return investigation_key(
+        role="standalone",
         parent=None,
         question=brief.question,
         criterion_keys=(criterion_key(c) for c in brief.criteria),
@@ -209,6 +227,46 @@ async def open_programme(session: AsyncSession, brief: Brief, run: ResearchRun) 
     await _adopt(session, brief, task, brief.programme.adopt)
     await ensure_children(session, brief, task)
     transition(task, "running")
+    task.attempt_count += 1
+    task.provenance = {
+        **task.provenance,
+        "executions": [
+            *task.provenance.get("executions", []),
+            {"run_id": str(run.id), "started_at": _now()},
+        ],
+    }
+    run.settings = {**run.settings, "investigation_task": str(task.id)}
+    return task
+
+
+async def open_standalone(session: AsyncSession, brief: Brief, run: ResearchRun) -> ResearchTask:
+    """At a new execution of a standalone brief: find or create its investigation and
+    mark it running. The brief itself is a person's request to research, so an
+    investigation set aside (blocked, deferred, completed) reopens; one a person
+    cancelled does not."""
+    key = standalone_key(brief)
+    task = await find(session, brief.project_id, key)
+    if task is None:
+        task = _task(
+            brief.project_id,
+            key,
+            brief.question,
+            _record(
+                role="standalone",
+                question=brief.question,
+                criteria=brief.criteria,
+                jurisdiction=brief.jurisdiction,
+                languages=brief.required_languages,
+            ),
+        )
+        session.add(task)
+        await session.flush()
+    if task.status == "cancelled":
+        raise ConfigError(f"Investigation {task.id} was cancelled by a person")
+    if task.status != "running":  # running: an execution that ended without closing
+        if task.status not in RUNNABLE:
+            transition(task, "pending")
+        transition(task, "running")
     task.attempt_count += 1
     task.provenance = {
         **task.provenance,
@@ -453,6 +511,8 @@ async def _cancel_run(session: AsyncSession, run: ResearchRun) -> None:
     )
     run.status, run.stop_reason = "cancelled", "human_cancelled"
     run.ended_at, run.active_started_at = datetime.now(UTC), None
+    # A driver still working loses the run: its next dispatch or save stops.
+    run.owner, run.owner_heartbeat_at, run.owner_expires_at = None, None, None
     await release(session, run, "cancelled")
 
 

@@ -188,16 +188,18 @@ async def test_a_person_must_act_before_a_closed_or_blocked_programme_runs_again
 
 
 @INTEGRATION
-async def test_a_simple_brief_creates_no_investigation(harness):
+async def test_a_simple_brief_is_one_standalone_investigation(harness):
     await run(harness.brief(max_rounds=1), harness.deps(ScriptedModel(handlers()), two_page_web()))
     async with harness.database.transaction() as session:
-        kinds = [
-            t.provenance.get("kind")
+        tasks = [
+            t
             for t in await session.scalars(
                 select(ResearchTask).where(ResearchTask.project_id == harness.project.id)
             )
+            if t.provenance.get("kind") == "investigation"
         ]
-    assert "investigation" not in kinds
+    assert [(t.provenance["role"], t.status) for t in tasks] == [("standalone", "pending")]
+    assert len(tasks[0].provenance["executions"]) == 1
 
 
 @INTEGRATION

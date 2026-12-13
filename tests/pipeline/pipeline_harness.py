@@ -120,6 +120,41 @@ class Harness:
             fetch=web,
         )
 
+    async def cancel_unfinished(self) -> None:
+        """A person cancels the project's unfinished executions (``run cancel``), as
+        they must before starting another."""
+        from sqlalchemy import select
+
+        from research_engine.db.models import ResearchRun
+        from research_engine.pipeline.investigations import cancel
+
+        async with self.database.transaction() as session:
+            rows = (
+                await session.scalars(
+                    select(ResearchRun)
+                    .where(
+                        ResearchRun.project_id == self.project.id,
+                        ResearchRun.status.in_(("created", "running", "paused", "review")),
+                    )
+                    .with_for_update()
+                )
+            ).all()
+            for row in rows:
+                await cancel(session, row)
+
+    async def expire_leases(self) -> None:
+        """The drivers of this project's runs stopped (crashed) and their leases ran out."""
+        from sqlalchemy import func, update
+
+        from research_engine.db.models import ResearchRun
+
+        async with self.database.transaction() as session:
+            await session.execute(
+                update(ResearchRun)
+                .where(ResearchRun.project_id == self.project.id, ResearchRun.owner.is_not(None))
+                .values(owner_expires_at=func.now() - func.make_interval(0, 0, 0, 0, 0, 0, 1))
+            )
+
 
 async def acquire_without_processing(harness: Harness) -> tuple[ScriptedModel, FakeWeb, Any]:
     """A full run whose research dispatch allowance ends after planning.

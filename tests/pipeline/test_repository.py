@@ -9,7 +9,7 @@ from sqlalchemy import select
 
 from research_engine.db.models import ResearchRun
 from research_engine.pipeline.brief import Mode
-from research_engine.pipeline.errors import ConfigError
+from research_engine.pipeline.errors import ConfigError, RunRefused
 from research_engine.pipeline.repository import Repository
 
 pytestmark = pytest.mark.integration
@@ -54,14 +54,14 @@ async def test_a_finished_run_returns_its_stored_outcome(harness):
     assert again.active_seconds == 12.5
 
 
-async def test_a_new_run_supersedes_an_unfinished_one(harness):
+async def test_a_new_run_is_refused_while_one_is_unfinished(harness):
     repo = Repository(harness.database)
-    abandoned = await repo.open(harness.brief())
+    unfinished = await repo.open(harness.brief())
 
-    current = await repo.open(harness.brief())
+    with pytest.raises(RunRefused):
+        await repo.open(harness.brief())
 
     async with harness.database.transaction() as session:
-        old = await session.get(ResearchRun, abandoned.run_id)
         active = (
             await session.scalars(
                 select(ResearchRun.id).where(
@@ -70,7 +70,6 @@ async def test_a_new_run_supersedes_an_unfinished_one(harness):
                 )
             )
         ).all()
-    assert old is not None and (old.status, old.stop_reason) == ("cancelled", "superseded")
-    assert list(active) == [current.run_id]
-    with pytest.raises(ConfigError):
-        await repo.open(harness.brief(), abandoned.run_id)
+    assert list(active) == [unfinished.run_id]
+    resumed = await repo.open(harness.brief(), unfinished.run_id)  # its own driver
+    assert resumed.run_id == unfinished.run_id

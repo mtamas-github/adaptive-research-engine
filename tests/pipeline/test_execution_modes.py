@@ -51,6 +51,7 @@ async def test_synthesis_only_marks_criteria_stale_instead_of_reassessing(harnes
     first = ScriptedModel(handlers(), crash_on=("assessor", 1))
     with pytest.raises(SimulatedCrash):
         await run(harness.brief(), harness.deps(first, two_page_web()))
+    await harness.cancel_unfinished()
 
     model = ScriptedModel(handlers())
     outcome = await run(harness.brief(mode=Mode.SYNTHESIS_ONLY), harness.deps(model, FakeWeb()))

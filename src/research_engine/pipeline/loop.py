@@ -20,6 +20,7 @@ Each round, in a fixed order:
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
@@ -61,7 +62,7 @@ from research_engine.pipeline.outcome import (
 )
 from research_engine.pipeline.plan import due, research_plan
 from research_engine.pipeline.policy import policy_digest
-from research_engine.pipeline.repository import Repository
+from research_engine.pipeline.repository import HEARTBEAT_SECONDS, Repository, new_owner
 from research_engine.pipeline.retain import RetainSummary, retain
 from research_engine.pipeline.stage import Stage
 from research_engine.pipeline.verify import verify
@@ -100,6 +101,10 @@ class Deps:
     # When set, the report, executive summary and dossier of every run (children
     # included) are written to ``<artifact_dir>/pipeline/<run>.{md,summary.md,dossier.md}``.
     artifact_dir: Path | None = None
+    # The driver executing runs with these deps (``repository.new_owner``). Set once
+    # per top-level execution; its child runs share it, and so its ownership.
+    owner: str | None = None
+    heartbeat_seconds: float = HEARTBEAT_SECONDS
 
 
 async def run(
@@ -117,7 +122,30 @@ async def run(
     - The research outcome is persisted before the writer runs; the report is written
       from the reloaded corpus. Only an integrity failure sets a review reason.
     """
-    repo = Repository(deps.db)
+    if deps.owner is None:  # the top-level execution: own, renew and release
+        deps = replace(deps, owner=new_owner())
+        repo = Repository(deps.db, deps.owner)
+        heartbeat = asyncio.create_task(_heartbeat(repo, deps.heartbeat_seconds))
+        try:
+            return await _execute(brief, deps, repo, run_id)
+        finally:
+            heartbeat.cancel()
+            await asyncio.gather(heartbeat, return_exceptions=True)
+            await repo.release()
+    return await _execute(brief, deps, Repository(deps.db, deps.owner), run_id)
+
+
+async def _heartbeat(repo: Repository, seconds: float) -> None:
+    """Renew this driver's leases while it executes. A lease that already expired is
+    not revived: the driver then stops at its next dispatch or save."""
+    while True:
+        await asyncio.sleep(seconds)
+        await repo.renew()
+
+
+async def _execute(
+    brief: Brief, deps: Deps, repo: Repository, run_id: uuid.UUID | None
+) -> RunOutcome:
     state = await repo.open(brief, run_id)
     if state.outcome is not None:
         return save_files(from_json(state.outcome), deps.artifact_dir)
@@ -213,7 +241,7 @@ async def research(stage: Stage, knowledge: Knowledge) -> tuple[StopReason, int,
 
 async def load_plan(stage: Stage, knowledge: Knowledge) -> Plan:
     """The run's own plan when resuming (or reporting); else the plan of the
-    previous run of the same investigation (or project), continued; seeded so every
+    previous run of the same investigation, continued; seeded so every
     incomplete criterion has a gap."""
     saved = await stage.repo.saved_plan(stage.run)
     if saved is not None:

@@ -130,7 +130,7 @@ Fixes required by the assumption checks:
 | Verification queue (`pending_links`) and "links still unverified" | Project-wide | Only links of claims serving the view's criteria. A verification set is one claim in one document, so the whole set stays together (A5) |
 | Selected links (`link_states.criterion_ids`) | Criterion **ids**, which repeat across briefs | New rows store criterion **keys**; old rows with ids are read as before. Pending links are filtered to the view's criteria (A3) |
 | Search allocation counts | By criterion id across all runs | By criterion key (`record_keys`) (A4) |
-| Carried queries from an earlier run (`previous_carried`) | The project's latest run | The previous execution of the same investigation; a child gets none; a simple run is unchanged |
+| Carried queries from an earlier run (`previous_carried`) | The project's latest run | The previous execution of the same investigation; a child gets none; a standalone brief is its own investigation (since 13 December 2026) |
 | Parent extraction | All project passages | Excludes documents retrieved by this programme's child runs (§3) |
 
 Kept project-wide on purpose:
@@ -429,7 +429,7 @@ Commits: `a4eb96e` (P1), `56e47d4` (P2), `6e3cbcd` (P3). Validated with simulate
 | I9 | Child search and fetch ceilings ≤ the programme's remaining counts; totals include child rows |
 | I10 | Exposure is in memory; after T3 and on every resume totals are rebuilt from rows (`Ledger.absorb`, `Ledger.reopen`) |
 
-**Lifecycle as implemented:** automation moves tasks only `pending` ↔ `running`, `running` → `failed` (a cancelled or failed child run), `running` → `blocked (proposal)`, and creates proposals as `blocked`. A superseded or cancelled execution releases its task to `pending`. Everything else is a person's action through `research-engine investigation …`.
+**Lifecycle as implemented:** automation moves tasks only `pending` ↔ `running`, `running` → `failed` (a cancelled or failed child run), `running` → `blocked (proposal)`, and creates proposals as `blocked`. A cancelled execution releases its task to `pending` (executions are no longer superseded). Everything else is a person's action through `research-engine investigation …`.
 
 **Behaviour to know:**
 - Children run after their programme's round is saved, at most once per execution, one at a time. Children admitted in the last round are reintegrated, but no further assessment runs before the report, so those criteria appear as stale.

@@ -724,6 +724,7 @@ async def test_unrelated_unverified_work_is_left_alone(harness):
             )
         )
     assert pending
+    await harness.cancel_unfinished()
     await run(brief(harness, CHILD_K), harness.deps(model(), web()))
     async with harness.database.transaction() as session:
         still = set(

@@ -610,3 +610,85 @@ unfixed.
    - a source from outside the target jurisdiction is cited;
    - the project's own website appears as an opportunity;
    - dossier counts are programme totals (parent plus child), not per-run figures.
+
+## 16. Execution safety (13 December 2026, offline)
+
+Three backend corrections ahead of the dashboard and worker. They were validated on
+disposable databases with simulated providers. No paid research was run and the
+business database was not migrated.
+
+**No automatic superseding.**
+- A new run is refused (`RunRefused`) while the project has an unfinished top-level
+  run. The message names that run and its status.
+- A person resumes the run, or cancels it with `run cancel`, first.
+- Opening a run, new or resumed, takes the project row lock (`FOR NO KEY UPDATE`), so
+  concurrent starts are decided one at a time.
+- A violation of the one-active-run index, from any writer, becomes the same refusal.
+- A waiting programme's authorised child still starts, and recovery is unchanged.
+
+**Execution ownership** (`runs.owner`, `owner_heartbeat_at`, `owner_expires_at`;
+migration `8d4f2b6a1c37`, additive and nullable).
+- Each top-level `pipeline.loop.run` call is one driver:
+  - it gets an owner identity (host, process, random);
+  - it renews its leases every 60 s and releases them when it stops;
+  - the lease lasts 300 s, judged by database time.
+- Opening or resuming acquires ownership in the same transaction. A resume is refused
+  (`ExecutionOwned`) while another driver's lease is live.
+- After expiry, a resume takes the run over. The previous driver's unsettled
+  dispatches are first charged at their bounds and marked interrupted, so an
+  ambiguous paid call is never sent again blindly.
+- Every dispatch (`begin`) and every save, finish and programme transition (`lock`)
+  checks for a live lease held by its own driver. A stale driver gets `OwnershipLost`
+  and stops.
+- A stale driver's late receipt is recorded but never charged twice. It does not
+  write the run's active time.
+- A programme run and its child run share one owner:
+  - a child opens or resumes only under its waiting programme's live owner;
+  - resuming the programme after expiry takes the child over with it;
+  - the heartbeat renews both rows together.
+- `run cancel` works whatever the owner. It clears the owner, so the old driver stops
+  at its next dispatch or save.
+- The CLI uses this mechanism through `loop.run`. A future worker must call the same
+  `loop.run`, or the same `Repository` with one owner per execution.
+
+**Investigation identity for every brief.**
+- A standalone brief (no programme section) is an investigation task with
+  `role="standalone"`.
+- Its key is the question, criterion keys, jurisdiction and languages. Limits,
+  budgets, models and mode are not part of it.
+- `previous_plan` continues only the same investigation. The fallback to the
+  project's latest run is removed.
+- A historical run without an investigation is associated only when its question and
+  criterion keys are exactly this run's, and it is neither a programme nor a child
+  run.
+- Evidence, search history and criterion assessments, which are keyed by criterion
+  text, stay shared across the project.
+- Starting a standalone brief reopens its investigation if it was set aside. One a
+  person cancelled stays cancelled.
+
+**Regression tests:** `tests/pipeline/test_execution_ownership.py` covers:
+- refusal, and concurrent starts;
+- translation of an index violation into the refusal;
+- concurrent resumes, both while the lease is live and after expiry;
+- heartbeat;
+- stale-owner rejection of dispatch, saves, settlement and finish;
+- release on stop;
+- cancellation;
+- parent–child recovery through the programme owner;
+- investigation A, then B, then A again;
+- identical criterion labels across investigations;
+- knowledge reuse without plan contamination;
+- historical association.
+
+**Known limits.**
+- The heartbeat is an asyncio task in the driver process. If the event loop is
+  blocked for longer than the lease, the run can be taken over, and the stalled
+  driver then stops at its next dispatch or save.
+- A provider call already in flight at takeover is not cancelled. It is charged at
+  its bound and its result is discarded.
+- A heartbeat that fails on a database error is not retried. The lease then expires
+  and the driver stops.
+- Historical association cannot tell apart two historical investigations with the
+  same question and criteria but a different jurisdiction or language set: run
+  settings did not record those.
+

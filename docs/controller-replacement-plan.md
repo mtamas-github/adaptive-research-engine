@@ -340,7 +340,7 @@ Before each run, the reviewer writes a short rubric of the facts a competent ans
   - The model port now takes `instructions` (the role prompt). The pipeline owns prompts, so the prompt is part of the call identity and the admission bound.
   - A failed call with a 4xx status is settled at zero, because the provider refused it before processing. Any other failure is charged at its bound.
   - A non-retryable provider error is not retried and raises `ProviderUnavailable`.
-  - Only one run per project may be active, which the existing schema enforces. A new run therefore supersedes an unfinished one: it is settled, cancelled with stop reason `superseded`, audited, and can no longer be resumed. Its knowledge stays in the project.
+  - Only one run per project may be active, which the existing schema enforces. A new run therefore superseded an unfinished one: it was settled, cancelled with stop reason `superseded`, audited, and could no longer be resumed. Its knowledge stayed in the project. *(Replaced on 13 December 2026: a new run is now refused while one is unfinished; see `deterministic-execution-audit.md` §16.)*
   - Active time is written with every settlement, so a crash loses at most the time since the last call.
 - Unit tests: `test_ledger.py` (8, no database), `test_caller.py` (16) and `test_repository.py` (5). `make check`: 334 passed, 9 skipped, 35 xfailed (the scenarios, until phase 3).
 - The production `research` database was not touched.

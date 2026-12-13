@@ -813,7 +813,7 @@ async def _pipeline_run(
 ) -> None:
     from research_engine.pipeline.adapters import OpenAIModel, SafeFetch, TavilySearch
     from research_engine.pipeline.brief_file import load_brief
-    from research_engine.pipeline.errors import ConfigError
+    from research_engine.pipeline.errors import ConfigError, RunCancelled
     from research_engine.pipeline.loop import Deps
     from research_engine.pipeline.loop import run as run_pipeline
 
@@ -847,7 +847,7 @@ async def _pipeline_run(
         outcome = await run_pipeline(
             loaded.brief, deps, run_id=identifier(run_id) if run_id else None
         )
-    except ConfigError as error:
+    except (ConfigError, RunCancelled) as error:  # refused, owned elsewhere, cancelled
         console.print(f"[red]{error}[/red]")
         raise typer.Exit(2) from None
     finally:

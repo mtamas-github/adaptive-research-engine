@@ -18,9 +18,23 @@ class ConfigError(EngineError):
     failed to fit within the profile's context size. Raised before any dispatch."""
 
 
+class RunRefused(ConfigError):
+    """A new execution was refused: the project already has an unfinished one, named
+    in the message. A person resumes or cancels it first; nothing is superseded."""
+
+
+class ExecutionOwned(ConfigError):
+    """Another driver owns this execution and its lease has not expired."""
+
+
 class RunCancelled(EngineError):
-    """The run was cancelled (or superseded) while its driver was still working.
-    The driver stops at its next dispatch or save; nothing is recorded as its outcome."""
+    """The run was cancelled while its driver was still working. The driver stops at
+    its next dispatch or save; nothing is recorded as its outcome."""
+
+
+class OwnershipLost(RunCancelled):
+    """This driver no longer owns the run: its lease expired, or another driver took
+    the run over after it expired. It dispatches, saves and finishes nothing more."""
 
 
 class ResourceLimit(EngineError):

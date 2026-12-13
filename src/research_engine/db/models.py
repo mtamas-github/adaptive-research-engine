@@ -171,6 +171,11 @@ class ResearchRun(ProjectRecord, Base):
     active_seconds: Mapped[float | None] = mapped_column(Float)
     active_started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     wave: Mapped[int] = mapped_column(default=0)
+    # Execution ownership (``pipeline.repository``): the driver executing the run, and
+    # its lease. A programme run and its open child run share one owner.
+    owner: Mapped[str | None] = mapped_column(String(200))
+    owner_heartbeat_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    owner_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     __table_args__ = (
         UniqueConstraint("project_id", "id"),
         CheckConstraint(

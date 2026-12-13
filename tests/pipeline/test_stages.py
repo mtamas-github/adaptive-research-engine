@@ -56,6 +56,7 @@ async def stage(
     brief = brief or harness.brief()
     web = web or two_page_web()
     model = model or ScriptedModel({"extractor": extract_each_passage(), "verifier": verify_all()})
+    await harness.cancel_unfinished()  # a new run follows the previous one
     repo = Repository(harness.database)
     run = await repo.open(brief)
     ledger = Ledger(brief.limits, totals=run.totals, active_seconds=run.active_seconds)

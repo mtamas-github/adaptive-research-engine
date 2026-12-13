@@ -48,6 +48,10 @@ async def open_caller(
     **profile_overrides: Any,
 ) -> Setup:
     brief = brief or harness.brief()
+    if run_id is None:
+        await harness.cancel_unfinished()  # a new run follows the previous one
+    else:
+        await harness.expire_leases()  # resuming after the previous driver stopped
     repo = Repository(harness.database)
     run = await repo.open(brief, run_id)
     ledger = Ledger(brief.limits, totals=run.totals, active_seconds=run.active_seconds)
