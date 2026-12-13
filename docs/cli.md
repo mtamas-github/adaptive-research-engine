@@ -34,6 +34,13 @@ New research runs only through `pipeline run`. The strategic controller's comman
 | `research-engine run status RUN` | Status, settings, stop reason and timings |
 | `research-engine run cancel RUN` | Cancel an unfinished run, including a programme waiting on a child. Unsettled calls are charged at their bounds; a driver still running stops before its next call |
 
+## Dashboard
+
+| Command | Purpose |
+|---|---|
+| `research-engine serve [--host 127.0.0.1] [--port 8000]` | Serve the dashboard API and the built frontend; see [the dashboard guide](dashboard.md) |
+| `research-engine worker run [--once]` | Execute queued dashboard jobs, one at a time; never retries an interrupted job |
+
 ## Child investigations
 
 | Command | Purpose |

@@ -768,3 +768,68 @@ class TaskRevision(ProjectRecord, Base):
             ["project_id", "task_id"], ["research.tasks.project_id", "research.tasks.id"]
         ),
     )
+
+
+class ResearchPlan(ProjectRecord, Base):
+    """A revision of a project's research plan (the dashboard's upfront planning).
+
+    ``content`` holds the objective, scope and proposed investigations. A draft is
+    edited in place; approval freezes it, and an amendment is a new revision based on
+    an earlier one. Approval authorises no spending."""
+
+    __tablename__ = "plans"
+    revision: Mapped[int]
+    status: Mapped[str] = mapped_column(String(20), default="draft")
+    content: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict)
+    based_on: Mapped[uuid.UUID | None]
+    approved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    approved_by: Mapped[str | None] = mapped_column(String(200))
+    __table_args__ = (
+        UniqueConstraint("project_id", "id"),
+        UniqueConstraint("project_id", "revision"),
+        CheckConstraint(
+            "status IN ('draft','approved','superseded','discarded')", name="plan_status"
+        ),
+        Index(
+            "uq_approved_project_plan",
+            "project_id",
+            unique=True,
+            postgresql_where=text("status = 'approved'"),
+        ),
+    )
+
+
+class ExecutionJob(ProjectRecord, Base):
+    """A durable request for the worker: an execution of a frozen brief, the resume of
+    an interrupted run, a bounded plan draft, or a sequence over an approved plan.
+
+    The job references the authoritative run; it duplicates no evidence or accounting.
+    ``owner``/``expires_at`` are the worker's lease on the job."""
+
+    __tablename__ = "jobs"
+    kind: Mapped[str] = mapped_column(String(20))
+    status: Mapped[str] = mapped_column(String(20), default="queued")
+    idempotency_key: Mapped[str] = mapped_column(String(200), unique=True)
+    request: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict)
+    authority: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict)
+    run_id: Mapped[uuid.UUID | None]
+    plan_id: Mapped[uuid.UUID | None]
+    item_key: Mapped[str | None] = mapped_column(String(80))
+    sequence_id: Mapped[uuid.UUID | None]
+    cancel_requested: Mapped[bool] = mapped_column(default=False)
+    owner: Mapped[str | None] = mapped_column(String(200))
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    ended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    error: Mapped[str | None] = mapped_column(Text)
+    result: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict)
+    __table_args__ = (
+        UniqueConstraint("project_id", "id"),
+        CheckConstraint("kind IN ('execute','resume','plan','sequence')", name="job_kind"),
+        CheckConstraint(
+            "status IN ('queued','running','completed','failed','cancelled','interrupted',"
+            "'paused')",
+            name="job_status",
+        ),
+        Index("ix_jobs_status_created", "status", "created_at"),
+    )

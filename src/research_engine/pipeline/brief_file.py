@@ -173,7 +173,13 @@ def _parent(
 
 
 def load_brief(path: Path, config: Configuration) -> LoadedBrief:
-    entry = BriefFile.model_validate(yaml.safe_load(path.read_text()))
+    return brief_from_data(yaml.safe_load(path.read_text()), path, config)
+
+
+def brief_from_data(data: object, path: Path, config: Configuration) -> LoadedBrief:
+    """A brief from its YAML data; ``path`` anchors relative parent and adopted brief
+    files (the dashboard stores frozen briefs as data)."""
+    entry = BriefFile.model_validate(data)
     denied = frozenset(h.lower() for h in entry.sources.denied_hosts)
     acquisition = config.acquisition
     if entry.sources.permissions_file:

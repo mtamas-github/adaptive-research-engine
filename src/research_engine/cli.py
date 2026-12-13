@@ -54,6 +54,7 @@ for group_name in (
     "documents",
     "domain",
     "investigation",
+    "worker",
 ):
     group = typer.Typer(no_args_is_help=True)
     app.add_typer(group, name=group_name)
@@ -963,3 +964,39 @@ def investigation_reopen(task_id: str) -> None:
 def investigation_block(task_id: str, reason: str = typer.Option(...)) -> None:
     """Block an investigation: awaiting_input or access_blocked."""
     execute(_investigation_action(task_id, "block", reason))
+
+
+@app.command("serve")
+def serve(
+    host: str = typer.Option("127.0.0.1", help="Bind address; keep it private."),
+    port: int = 8000,
+) -> None:
+    """Serve the research management dashboard API (and the built frontend)."""
+    import uvicorn
+
+    uvicorn.run("research_engine.api.app:default_app", factory=True, host=host, port=port)
+
+
+@for_group["worker"].command("run")
+def worker_run(once: bool = typer.Option(False, help="Run at most one job, then exit.")) -> None:
+    """Run the research worker: claims queued dashboard jobs, one at a time."""
+    import signal
+
+    from research_engine.worker.main import build
+
+    async def work() -> None:
+        worker = build()
+        stop = asyncio.Event()
+        loop = asyncio.get_running_loop()
+        for sig in (signal.SIGINT, signal.SIGTERM):
+            loop.add_signal_handler(sig, stop.set)
+        try:
+            if once:
+                await worker.step()
+            else:
+                console.print("Worker running; Ctrl-C stops it once the current job ends.")
+                await worker.run_forever(stop)
+        finally:
+            await worker.db.close()
+
+    execute(work())

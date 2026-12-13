@@ -49,6 +49,10 @@ A pipeline run writes its deliverables itself when it ends, under `ARE_ARTIFACT_
 
 `--allow-paid` is an explicit spending opt-in, not a budget increase or automatic premium-model approval; premium profiles need `--approve-model`. A child investigation runs only after `investigation approve` or `investigation authorise` with its own amount. `run cancel RUN_ID` cancels an unfinished run (and a waiting programme's child); its unsettled calls are charged at their bounds, and a driver still running stops before its next call. Business decisions still require human approval; research-only execution does not run commercial analysis. Project documents remain available through the `documents` commands. See [the CLI reference](docs/cli.md).
 
+## Research management dashboard
+
+`make dashboard` serves a local web dashboard on `127.0.0.1:8000`, and `make worker` executes the jobs it queues. It reads projects, investigations, evidence, documents, runs and recorded resource use. A person can draft and approve plans, then submit bounded executions under explicit spending authority. Plan approval never authorises spending, and the worker never retries paid work. See [the dashboard guide](docs/dashboard.md).
+
 ## History
 
 Code and incident tooling from before the controller replacement remain at git tag `pre-replacement` (`legacy/`). `docs/canonical-engine.md`, `docs/planning-and-strategy.md`, `docs/workflow.md` and `projects/m3-clean-acceptance/` describe the retired controller and its acceptance procedure as they were; their records stay readable and exportable.

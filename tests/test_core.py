@@ -120,7 +120,7 @@ def test_task_state_transitions():
 
 
 def test_models_and_project_constraints():
-    assert len(Base.metadata.tables) == 36  # + document_links, link_states
+    assert len(Base.metadata.tables) == 38  # + document_links, link_states, plans, jobs
     for table in Base.metadata.tables.values():
         if table.name != "projects":
             assert "project_id" in table.c

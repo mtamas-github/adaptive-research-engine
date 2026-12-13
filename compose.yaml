@@ -15,5 +15,49 @@ services:
       interval: 2s
       timeout: 3s
       retries: 30
+
+  # The dashboard: `docker compose --profile dashboard up -d`. Plain `docker compose up`
+  # (and `make db-up`) still starts only PostgreSQL. Both services read the same
+  # configuration, artifacts and document storage from the host; set the DASHBOARD_*
+  # paths to an installation kept outside this repository. Ports bind to localhost only.
+  api:
+    profiles: [dashboard]
+    build: .
+    image: adaptive-research-engine:dashboard
+    command: ["research-engine", "serve", "--host", "0.0.0.0", "--port", "8000"]
+    env_file:
+      - path: ${DASHBOARD_ENV_FILE:-.env}
+        required: false
+    environment: &engine-env
+      ARE_DATABASE_URL: postgresql+asyncpg://research:${POSTGRES_PASSWORD:-research}@postgres:5432/${DASHBOARD_DATABASE:-research}
+      ARE_API_TOKEN: ${ARE_API_TOKEN:-}
+    ports:
+      - "127.0.0.1:${DASHBOARD_PORT:-8000}:8000"
+    volumes: &engine-volumes
+      - ${DASHBOARD_CONFIG_DIR:-./config}:/app/config:ro
+      - ${DASHBOARD_ARTIFACT_DIR:-./artifacts}:/data/artifacts
+      - ${DASHBOARD_STORAGE_DIR:-./data/documents}:/data/documents
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: unless-stopped
+  # One worker runs one job at a time. It holds provider credentials (from the env file);
+  # the API never calls a provider.
+  worker:
+    profiles: [dashboard]
+    image: adaptive-research-engine:dashboard
+    command: ["research-engine", "worker", "run"]
+    env_file:
+      - path: ${DASHBOARD_ENV_FILE:-.env}
+        required: false
+    environment: *engine-env
+    volumes: *engine-volumes
+    depends_on:
+      postgres:
+        condition: service_healthy
+      api:
+        condition: service_started
+    stop_grace_period: 2m
+    restart: unless-stopped
 volumes:
   research_postgres:

@@ -1,0 +1,104 @@
+@import "tailwindcss";
+
+:root {
+  --background: oklch(0.985 0.002 250);
+  --foreground: oklch(0.21 0.02 260);
+  --card: oklch(1 0 0);
+  --card-foreground: oklch(0.21 0.02 260);
+  --muted: oklch(0.965 0.004 250);
+  --muted-foreground: oklch(0.50 0.02 260);
+  --border: oklch(0.91 0.006 250);
+  --input: oklch(0.88 0.008 250);
+  --primary: oklch(0.42 0.12 262);
+  --primary-foreground: oklch(0.99 0 0);
+  --secondary: oklch(0.95 0.01 255);
+  --secondary-foreground: oklch(0.28 0.04 262);
+  --accent: oklch(0.95 0.02 255);
+  --accent-foreground: oklch(0.28 0.06 262);
+  --destructive: oklch(0.55 0.2 27);
+  --destructive-foreground: oklch(0.99 0 0);
+  --ring: oklch(0.55 0.12 262);
+  --sidebar: oklch(0.97 0.005 255);
+  --radius: 0.5rem;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --background: oklch(0.17 0.01 260);
+    --foreground: oklch(0.94 0.005 250);
+    --card: oklch(0.21 0.012 260);
+    --card-foreground: oklch(0.94 0.005 250);
+    --muted: oklch(0.25 0.012 260);
+    --muted-foreground: oklch(0.70 0.015 255);
+    --border: oklch(0.30 0.012 260);
+    --input: oklch(0.34 0.012 260);
+    --primary: oklch(0.70 0.12 262);
+    --primary-foreground: oklch(0.17 0.01 260);
+    --secondary: oklch(0.27 0.015 260);
+    --secondary-foreground: oklch(0.92 0.01 255);
+    --accent: oklch(0.28 0.03 262);
+    --accent-foreground: oklch(0.94 0.01 255);
+    --destructive: oklch(0.62 0.19 25);
+    --destructive-foreground: oklch(0.98 0 0);
+    --ring: oklch(0.70 0.12 262);
+    --sidebar: oklch(0.19 0.012 260);
+  }
+}
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-ring: var(--ring);
+  --color-sidebar: var(--sidebar);
+  --radius-sm: calc(var(--radius) - 2px);
+  --radius-md: var(--radius);
+  --radius-lg: calc(var(--radius) + 2px);
+  --font-sans: "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+
+@layer base {
+  * {
+    @apply border-border;
+  }
+  html,
+  body,
+  #root {
+    @apply h-full;
+  }
+  body {
+    @apply bg-background text-foreground antialiased;
+  }
+}
+
+/* Untrusted Markdown: typographic styling only, no raw HTML is ever rendered. */
+.prose-doc { @apply text-sm leading-6; }
+.prose-doc h1 { @apply text-xl font-semibold mt-6 mb-3; }
+.prose-doc h2 { @apply text-lg font-semibold mt-6 mb-2 pb-1 border-b; }
+.prose-doc h3 { @apply text-base font-semibold mt-4 mb-2; }
+.prose-doc h4 { @apply text-sm font-semibold mt-3 mb-1; }
+.prose-doc p { @apply my-2; }
+.prose-doc ul { @apply list-disc pl-6 my-2; }
+.prose-doc ol { @apply list-decimal pl-6 my-2; }
+.prose-doc li { @apply my-0.5; }
+.prose-doc a { @apply text-primary underline underline-offset-2 break-all; }
+.prose-doc code { @apply rounded bg-muted px-1 py-0.5 text-[0.85em]; }
+.prose-doc pre { @apply rounded-md bg-muted p-3 overflow-x-auto text-xs; }
+.prose-doc blockquote { @apply border-l-4 pl-3 text-muted-foreground my-3; }
+.prose-doc table { @apply w-full text-xs my-3 border-collapse; }
+.prose-doc th { @apply border bg-muted px-2 py-1 text-left font-medium; }
+.prose-doc td { @apply border px-2 py-1 align-top; }
+.prose-doc hr { @apply my-4; }

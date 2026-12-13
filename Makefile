@@ -1,4 +1,5 @@
-.PHONY: install db-up db-init test-db check test test-unit test-integration doctor
+.PHONY: install db-up db-init test-db check test test-unit test-integration doctor \
+	frontend-install frontend-build frontend-check frontend-types dashboard dashboard-dev worker
 
 # Disposable test database in the same container. Never the production `research` DB.
 # A database is accepted only if its name ends in _test, the URL names exactly it, and
@@ -43,3 +44,22 @@ test-integration:
 	ARE_TEST_DATABASE_URL='$(TEST_DATABASE_URL)' uv run pytest -m integration
 doctor:
 	uv run research-engine doctor
+
+# Research management dashboard. `dashboard` serves the API and the built frontend on
+# 127.0.0.1:8000; `dashboard-dev` runs the Vite dev server (proxying /api) on :5173.
+# The worker executes queued dashboard jobs, one at a time.
+frontend-install:
+	cd frontend && npm ci
+frontend-build:
+	cd frontend && npm run build
+frontend-check:
+	cd frontend && npm run typecheck && npm test
+# Regenerate the TypeScript API types from a running API (API_URL, default :8000).
+frontend-types:
+	cd frontend && npm run gen:api
+dashboard:
+	uv run research-engine serve
+dashboard-dev:
+	cd frontend && npm run dev
+worker:
+	uv run research-engine worker run
