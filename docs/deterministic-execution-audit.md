@@ -367,10 +367,21 @@ marked worked) and at the end of each round, so a resumed run neither plans
 again nor repeats work. A later execution continues the plan of the same
 investigation; earlier runs without a plan contribute their unsent queries.
 
-**Research history and children (research-efficiency).** The planner request lists,
-under each criterion with open gaps, its earlier searches (any execution) that no
-gap's approaches show, within a sixth of the planner context; the discovery
-summary sheds site statistics and unreachable originals before searches. After a
+**Research history and children (research-efficiency).** The planner request is
+packed by fixed priorities. Mandatory parts are never dropped (a request that
+cannot hold them fails loudly): question, criteria, scope, source scope and
+permissions, available actions, gaps, investigations and pending work. Research
+history then has up to 40% of the context: each gap's approaches (newest three
+searches per approach, at most 1,500 characters per gap, productive approaches
+dropped before unproductive ones), each child's research (its outcomes before
+its older searches), and, under each criterion with open gaps, its other earlier
+searches. Unread links come next; the discovery statistics take what is left.
+Earlier executions' searches are listed once, not again in the discovery summary,
+and whatever is cut is counted. Queued work is revalidated before dispatch: work
+of a resolved gap or a gap with a disposition leaves the plan (its links are
+released), and a search carried from an earlier execution is held back when its
+approach or site was cooling right after it was last tried; the gap is planned
+again, with that `earlier_state` in view. After a
 child runs, the programme criteria it informs are reassessed (a `refresh`
 assessment, not a round) before the programme plans, and each child that ran
 carries a bounded `research` block: its searches with outcomes and, per criterion,
